@@ -1,0 +1,10 @@
+# generated
+/build/
+__pycache__/
+.DS_Store
+# game data never goes into git (disc images, converted files, sidecars, screenshots)
+*.gcm
+*.iso
+*.ge
+*.das
+*.drs
