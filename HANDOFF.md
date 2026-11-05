@@ -2,7 +2,7 @@
 
 This is the state of the Resident Evil 4 PSP port: what works, how it is built, what is broken, and what to do next. Read it once in full. `README.md` holds the technical reference: memory map, glue, GX on the GE, converters, and dated state notes. `.claude/skills/` holds the workflows you will repeat.
 
-This repo replaces `~/workspace/private/ports/re4_psp`, which was not a git repo and had grown to 14 GB, 12 GB of it old PPSSPP logs in `build/run`. The old folder is still there, untouched. Don't work in it. The user decides when to delete it.
+This repo replaces `~/workspace/private/ports/re4_psp` (not a git repo, 14 GB, mostly old PPSSPP logs), which was deleted on 2026-11-05 at the user's request. Everything still needed was moved here: code, docs, converted data, and the reference screenshots in `build/cmp` and `build/notes`.
 
 ## 1. The goal and the rules
 
