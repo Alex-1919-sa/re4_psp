@@ -1,0 +1,1401 @@
+// game/id_sys (D:/Bio4/Prog/id_sys.cpp): the "ID" 2D sprite system that draws the HUD, menus and
+// sub-screen graphics from ID tool tables. IdSys is the main-screen instance, and sscrn owns IdSub.
+#include "light.h"
+#include "id_sys.h"
+#include "global.h"
+#include "main_mem.h"
+#include "main_sub.h"
+#include "db_log.h"
+#include "camera.h"
+#include "view.h"
+#include "math_sub.h"
+#include "texture.h"
+#include "trans_ot.h"
+#include <stdlib.h>
+#include <dolphin/os.h>
+#include "path.h"
+#include "trans.h"
+#include "ge_imm.h"
+GXTexObj* IdGeTex(u8 id, u8 no);   // id_tex.cpp
+
+
+Mtx IDSystem::m_scrn_mat;
+
+struct IdBlend {
+    int mode;
+    int src;
+    int dst;
+    int op;
+};
+struct IdBlend2 {
+    int type;
+    int src;
+    int dst;
+    int op;
+};
+
+// Bit tables indexed by table type (ck / disp).
+static inline int IdBitChk(u32* tbl, u8 n) { return FlagChkVar(tbl, (u32) n) ? 1 : 0; }
+#define ID_UNIT(i) ((ID_UNIT*) ((i) * sizeof(ID_UNIT) + (u32) m_IdUnit))
+
+// Allocates the pool of n IdUnits (memory group 13) and clears it.
+void IDSystem::gameInit(int maxId)
+{
+#line 66 "D:/Bio4/Prog/id_sys.cpp"
+    m_IdUnit = (ID_UNIT*) MEM_ALLOC(maxId * sizeof(ID_UNIT), 1, 0xD);
+    m_maxId = maxId;
+    if (m_IdUnit == 0) {
+        m_maxId = 0;
+        if (maxId != 0) {
+            pLog->err(0, 0, "IDSystem::gameInit() malloc failed");
+        }
+    }
+    roomInit();
+}
+
+// Frees every unit (be_flag 0xFF) and clears the per-class display-off and set bit tables.
+void IDSystem::roomInit()
+{
+    int i;
+
+    m_nId = 0;
+    for (i = 0; i < m_maxId; i++) {
+        memclr_asm(&m_IdUnit[i], sizeof(ID_UNIT));
+        m_IdUnit[i].be_flag = 0xFF;
+    }
+    memclr_asm(m_disp_off, sizeof(m_disp_off));
+    memclr_asm(m_set_flag, sizeof(m_set_flag));
+}
+
+// Releases the unit pool.
+void IDSystem::free()
+{
+    Mem_free(m_IdUnit);
+    m_IdUnit = 0;
+    m_maxId = 0;
+}
+
+// 1 when a table of class `type` is currently set (m_set_flag bit).
+int IDSystem::setCk(ID_CLASS classNo)
+{
+    u8 t = classNo;
+    return IdBitChk(m_set_flag, t);
+}
+
+// Shows (sw 1) or hides (sw 0) every unit of class `classNo` at draw time (m_disp_off bit).
+void IDSystem::dispSw(ID_CLASS classNo, int sw)
+{
+    switch (sw) {
+    case 1:
+        FlagOffVar(m_disp_off, (u32) ((u8) classNo));
+        break;
+    case 0:
+        FlagOnVar(m_disp_off, (u32) ((u8) classNo));
+        break;
+    }
+}
+
+// Frees a unit (and, for a group, all its children); warns when it is still queued in the OT.
+void IDSystem::unitPush(ID_UNIT* pIdUnit)
+{
+    int i;
+
+    if (pIdUnit->be_flag == 0xFF) {
+        return;
+    }
+    if (pIdUnit->type == 1) {
+        for (i = 0; i < m_maxId; i++) {
+            ID_UNIT* c = ID_UNIT(i);
+            if (c->be_flag != 0xFF && pIdUnit == c->pParent) {
+                unitPush(c);
+            }
+        }
+    }
+    if (pIdUnit->be_flag & 0x10) {
+        pLog->err(0, 0, "unitPush(0x%p):[%02x,%02x] ID_UNIT wait for being Drawn.", pIdUnit, pIdUnit->classNo, pIdUnit->unitNo);
+    }
+    pIdUnit->be_flag = 0xFF;
+    m_nId--;
+}
+
+// Takes a free unit, cleared with default UVs and be_flag 0xD (alive, move, visible); 0 when full.
+ID_UNIT* IDSystem::unitPull()
+{
+    int i;
+    ID_UNIT* u = m_IdUnit;
+
+    for (i = 0; i < m_maxId; i++, u++) {
+        if (u->be_flag == 0xFF) {
+            memclr_asm(u, sizeof(ID_UNIT));
+            u->be_flag = 0xD;
+            u->u0 = 0.0f;
+            u->u1 = 1.0f;
+            u->v0 = 0.0f;
+            u->v1 = 1.0f;
+            m_nId++;
+            return u;
+        }
+    }
+    return 0;
+}
+
+// Assigns tree depth `level` to a unit and level+1 to its children; tracks m_levelMax.
+void IDSystem::unitLevel(ID_UNIT* u, u8 level)
+{
+    int i;
+
+    if (u->type == 1) {
+        for (i = 0; i < m_maxId; i++) {
+            ID_UNIT* c = ID_UNIT(i);
+            if (c->be_flag != 0xFF && u == c->pParent) {
+                unitLevel(c, level + 1);
+            }
+        }
+    }
+    if (level > m_levelMax) {
+        m_levelMax = level;
+    }
+    u->levelNo = level;
+}
+
+// Links child under parent and renumbers its level.
+void IDSystem::unitParent(ID_UNIT* pParent, ID_UNIT* pChild)
+{
+    pChild->pParent = pParent;
+    unitLevel(pChild, pParent->levelNo + 1);
+}
+
+// Finds the live unit with mark id `markNo` of class `classNo`; logs and returns a static dummy when absent.
+ID_UNIT* IDSystem::unitPtr(u8 markNo, ID_CLASS classNo)
+{
+    static ID_UNIT tmpId;
+    int i;
+    ID_UNIT* u = m_IdUnit;
+
+    for (i = 0; i < m_maxId; i++, u++) {
+        if (u->be_flag != 0xFF && markNo == u->markNo && (u8) classNo == u->classNo) {
+            return u;
+        }
+    }
+    pLog->err(0, 0, "IDSystem::unitPtr(m[%02x],c[%02x]): Not found.", markNo, classNo);
+    return &tmpId;
+}
+
+// v2 record match: mode 0 compares the record id, mode 1 (child pass) its parent number.
+int cmp_id_no(ID_DATA_V2* p_id_v2, u8 dst_no, int attr)
+{
+    u8 no;
+
+    switch (attr) {
+    case 0:
+    default:
+        no = p_id_v2->id;
+        break;
+    case 1:
+        no = p_id_v2->parentNo;
+        break;
+    }
+    return no == dst_no;
+}
+
+// Instantiates the units of id table `data` whose id matches (`id` 0xFF for all) as class `type`.
+// It reads both 1.x and 2.x tables, and mode 1 is the recursive pass over a v2 id's children.
+void IDSystem::set(ID_FILE_HEADER* data, u8 markNo, ID_CLASS classNo, u8 otType, u8 otNo, u32 Attr)
+{
+    ID_FILE_HEADER* hdr = data;
+    ID_DATA_V2* p2 = (ID_DATA_V2*) ((u8*) data + 8);
+    ID_DATA_V1* p1 = (ID_DATA_V1*) ((u8*) data + 8);
+    int ver;
+    int sysVer;
+    int i;
+    int j;
+    ID_UNIT* u;
+    ID_UNIT* c;
+    u32 a;
+
+    setCk(classNo);
+    FlagOnVar(m_set_flag, (u32) ((u8) classNo));
+
+    ver = (int) (f32) strtod((char*) data, 0);
+    sysVer = (int) (f32) strtod("2.00", 0);
+    if (ver < sysVer) {
+        OSReport("IDSystem::set(): Dat ver.%d < Sys ver.%d\n", ver, sysVer);
+    }
+
+    for (i = 0; i < hdr->UnitNum; i++) {
+        switch (ver) {
+        case 1:
+            if (markNo == 0xFF || p1->id == markNo) {
+                u = unitPull();
+                if (u == 0) {
+                    pLog->err(0, 0, "IDSystem::set() work full (0x%02x miss)", hdr->UnitNum - i);
+                } else {
+                    u->be_flag = p1->flags;
+                    u->markNo = p1->id;
+                    u->unitNo = p1->no;
+                    u->levelNo = p1->level;
+                    u->parentNo = p1->parentNo;
+                    u->rowNo = p1->rowNo;
+                    u->type = p1->kind;
+                    u->texId = p1->texId;
+                    u->vtxType = p1->vtxType;
+                    u->loop_flag = p1->loop;
+                    u->size_flag = p1->scaleType;
+                    u->rot_flag = p1->rotAxis;
+                    u->rev_flag = p1->dir;
+                    u->pos0 = p1->pos;
+                    u->ver[0] = p1->vtx[0];
+                    u->ver[1] = p1->vtx[1];
+                    u->ver[2] = p1->vtx[2];
+                    u->ver[3] = p1->vtx[3];
+                    u->size_W = p1->sizeX;
+                    u->size_H = p1->sizeY;
+                    u->col0[0] = p1->col0[0];
+                    u->col0[1] = p1->col0[1];
+                    u->col0[2] = p1->col0[2];
+                    u->col0[3] = p1->col0[3];
+                    u->col1[0] = 0;
+                    u->col1[1] = 0;
+                    u->col1[2] = 0;
+                    u->col1[3] = 0;
+                    u->rot0 = p1->rot;
+                    u->blend_type = p1->blendType;
+                    u->trans_type = p1->transType;
+                    u->maskId = p1->maskId;
+                    u->tex_flag = p1->flags_7F;
+                    u->pow = p1->transSub;
+                    a = p1->ofs[0];
+                    if (a) {
+                        u->path0 = (void*) (a + (u32) data);
+                    } else {
+                        u->path0 = 0;
+                    }
+                    a = p1->ofs[1];
+                    if (a) {
+                        u->path1 = (void*) (a + (u32) data);
+                    } else {
+                        u->path1 = 0;
+                    }
+                    a = p1->ofs[2];
+                    if (a) {
+                        u->curve[0] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[0] = 0;
+                    }
+                    a = p1->ofs[3];
+                    if (a) {
+                        u->curve[1] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[1] = 0;
+                    }
+                    a = p1->ofs[4];
+                    if (a) {
+                        u->curve[2] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[2] = 0;
+                    }
+                    a = p1->ofs[5];
+                    if (a) {
+                        u->curve[3] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[3] = 0;
+                    }
+                    c = 0;
+                    if (!DbgFlagChk(pG, DBG_TEST_MODE)) {
+                        u->be_flag |= 0xD;
+                    }
+                    u->be_flag |= 0x2;
+                    if (p1->parentNo != 0xFF) {
+                        for (j = 0; j < m_maxId; j++) {
+                            c = &m_IdUnit[j];
+                            if (c->be_flag != 0xFF && (c->be_flag & 0x2) && p1->parentNo == c->unitNo) {
+                                u->pParent = c;
+                                break;
+                            }
+                        }
+                    } else {
+                        u->pParent = c;
+                    }
+                    if (u->path0 != 0) {
+                        if (FuncPathParametrize(u->path0, u->path1) == 0) {
+                            pLog->err(0, 0, "IDSystem::set():[%02x,%02x] Path parametrization error!", u->classNo, u->unitNo);
+                            u->path0 = 0;
+                        }
+                    }
+                    u->classNo = classNo;
+                    u->otType = otType;
+                    u->otNo = otNo;
+                    if (p1->level > m_levelMax) {
+                        m_levelMax = p1->level;
+                    }
+                }
+            }
+            p1++;
+            break;
+        case 2:
+            if (markNo == 0xFF || cmp_id_no(p2, markNo, Attr) != 0) {
+                u = unitPull();
+                if (u == 0) {
+                    pLog->err(0, 0, "IDSystem::set() work full (0x%02x miss)", hdr->UnitNum - i);
+                } else {
+                    u->be_flag = p2->flags;
+                    u->markNo = p2->id;
+                    u->unitNo = p2->no;
+                    u->levelNo = p2->level;
+                    u->parentNo = p2->parentNo;
+                    u->rowNo = p2->rowNo;
+                    u->type = p2->kind;
+                    u->texId = p2->texId;
+                    u->vtxType = p2->vtxType;
+                    u->loop_flag = p2->loop;
+                    u->size_flag = p2->scaleType;
+                    u->rot_flag = p2->rotAxis;
+                    u->rev_flag = p2->dir;
+                    u->pos0 = p2->pos;
+                    u->ver[0] = p2->vtx[0];
+                    u->ver[1] = p2->vtx[1];
+                    u->ver[2] = p2->vtx[2];
+                    u->ver[3] = p2->vtx[3];
+                    u->size_W = p2->sizeX;
+                    u->size_H = p2->sizeY;
+                    u->col0[0] = p2->col0[0];
+                    u->col0[1] = p2->col0[1];
+                    u->col0[2] = p2->col0[2];
+                    u->col0[3] = p2->col0[3];
+                    u->col1[0] = p2->col1[0];
+                    u->col1[1] = p2->col1[1];
+                    u->col1[2] = p2->col1[2];
+                    u->col1[3] = p2->col1[3];
+                    u->rot0 = p2->rot;
+                    u->blend_type = p2->blendType;
+                    u->trans_type = p2->transType;
+                    u->maskId = p2->maskId;
+                    u->tex_flag = p2->flags_7F;
+                    u->pow = p2->transSub;
+                    a = p2->ofs[0];
+                    if (a) {
+                        u->path0 = (void*) (a + (u32) data);
+                    } else {
+                        u->path0 = 0;
+                    }
+                    a = p2->ofs[1];
+                    if (a) {
+                        u->path1 = (void*) (a + (u32) data);
+                    } else {
+                        u->path1 = 0;
+                    }
+                    a = p2->ofs[2];
+                    if (a) {
+                        u->curve[0] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[0] = 0;
+                    }
+                    a = p2->ofs[3];
+                    if (a) {
+                        u->curve[1] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[1] = 0;
+                    }
+                    a = p2->ofs[4];
+                    if (a) {
+                        u->curve[2] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[2] = 0;
+                    }
+                    a = p2->ofs[5];
+                    if (a) {
+                        u->curve[3] = (HERMITE_1_PTR*) (a + (u32) data);
+                    } else {
+                        u->curve[3] = 0;
+                    }
+                    c = 0;
+                    if (!DbgFlagChk(pG, DBG_TEST_MODE)) {
+                        u->be_flag |= 0xD;
+                    }
+                    u->be_flag |= 0x2;
+                    if (p2->parentNo != 0xFF) {
+                        for (j = 0; j < m_maxId; j++) {
+                            c = &m_IdUnit[j];
+                            if (c->be_flag != 0xFF && (c->be_flag & 0x2) && p2->parentNo == c->unitNo) {
+                                u->pParent = c;
+                                break;
+                            }
+                        }
+                    } else {
+                        u->pParent = c;
+                    }
+                    if (u->path0 != 0) {
+                        if (FuncPathParametrize(u->path0, u->path1) == 0) {
+                            pLog->err(0, 0, "IDSystem::set():[%02x,%02x] Path parametrization error!", u->classNo, u->unitNo);
+                            u->path0 = 0;
+                        }
+                    }
+                    u->classNo = classNo;
+                    u->otType = otType;
+                    u->otNo = otNo;
+                    if (p2->level > m_levelMax) {
+                        m_levelMax = p2->level;
+                    }
+                    if (markNo != 0xFF) {
+                        set(data, p2->no, classNo, otType, otNo, 1);
+                    }
+                }
+            }
+            p2++;
+            break;
+        }
+    }
+
+    if (Attr != 1) {
+        for (i = 0; i < m_maxId; i++) {
+            ID_UNIT* c = &m_IdUnit[i];
+            if (c->be_flag != 0xFF && (c->be_flag & 0x2)) {
+                c->be_flag &= ~0x2;
+            }
+        }
+    }
+}
+
+// Frees the units of class `type` with mark id `id` (0xFF = whole class; type 0xFF = everything)
+// and clears the class set bit.
+void IDSystem::kill(u8 markNo, ID_CLASS classNo)
+{
+    int i;
+    ID_UNIT* u = m_IdUnit;
+
+    for (i = 0; i < m_maxId; i++, u++) {
+        if (u->be_flag == 0xFF) {
+            continue;
+        }
+        if (classNo == 0xFF) {
+            unitPush(u);
+        } else if ((u8) classNo == u->classNo) {
+            if (markNo == 0xFF) {
+                unitPush(u);
+            } else if (markNo == u->markNo) {
+                unitPush(u);
+            }
+        }
+    }
+    FlagOffVar(m_set_flag, (u32) ((u8) classNo));
+}
+
+// Rewinds every live unit's four timers by one step against their direction (holds the animation
+// while paused).
+void IDSystem::stop()
+{
+    int i;
+    ID_UNIT* u = m_IdUnit;
+
+    for (i = 0; i < m_maxId; i++, u++) {
+        if (!(u->be_flag & 0x1)) {
+            continue;
+        }
+        {
+            if (u->rev_flag & 0x1) {
+                u->timer[0]++;
+            } else {
+                u->timer[0]--;
+            }
+            if (u->rev_flag & 0x2) {
+                u->timer[1]++;
+            } else {
+                u->timer[1]--;
+            }
+            if (u->rev_flag & 0x4) {
+                u->timer[2]++;
+            } else {
+                u->timer[2]--;
+            }
+            if (u->rev_flag & 0x8) {
+                u->timer[3]++;
+            } else {
+                u->timer[3]--;
+            }
+        }
+    }
+}
+
+// Per-frame (unless Stop_flg 0x40): rebuilds the screen matrix from the camera fov, then for each
+// tree level runs the five movers on every moving unit (position/path, size curve, colour curve,
+// rotation, texture animation).
+void IDSystem::move()
+{
+    int lv;
+    int i;
+
+    if (SpfFlagChk(pG, SPF_ID_SYSTEM)) {
+        return;
+    }
+    Vec v = { 0.0f, 0.0f, 1.0f };
+    f32 dist = 240.0 / tan(pG->Camera.param.Fovy * 0.5f * (PI / 180.0f));
+    PSMTXIdentity(m_scrn_mat);
+    PSVECScale(&v, &v, -dist);
+    m_scrn_mat[0][3] = v.x;
+    m_scrn_mat[1][3] = v.y;
+    m_scrn_mat[2][3] = v.z;
+
+    for (lv = 0; lv <= m_levelMax; lv++) {
+        ID_UNIT* u = m_IdUnit;
+        for (i = 0; i < m_maxId; i++, u++) {
+            if (u->be_flag == 0xFF || !(u->be_flag & 0x1)) {
+                continue;
+            }
+            if ((u->be_flag & 0x4) && lv == u->levelNo) {
+                idSysMove00(u);
+                idSysMove01(u);
+                idSysMove02(u);
+                idSysMove03(u);
+                idSysMove04(u);
+            }
+        }
+    }
+}
+
+// Starts (1) or freezes (0) the animation of a unit and its children (be_flag 0x4).
+void IDSystem::beMove(ID_UNIT* pParent, int on_off)
+{
+    int i;
+    ID_UNIT* c = m_IdUnit;
+
+    for (i = 0; i < m_maxId; i++, c++) {
+        if (c->be_flag == 0xFF || !(c->be_flag & 0x1)) {
+            continue;
+        }
+        if (pParent == c->pParent) {
+            beMove(c, on_off);
+        }
+    }
+    switch (on_off) {
+    case 1:
+        pParent->be_flag |= 0x4;
+        break;
+    case 0:
+        pParent->be_flag &= ~0x4;
+        break;
+    }
+}
+
+// Sets all four curve timers of a unit and its children to `time` (frames).
+void IDSystem::setTime(ID_UNIT* pParent, s16 time)
+{
+    int i;
+    ID_UNIT* c = m_IdUnit;
+
+    for (i = 0; i < m_maxId; i++, c++) {
+        if (c->be_flag == 0xFF || !(c->be_flag & 0x1)) {
+            continue;
+        }
+        if (pParent == c->pParent) {
+            setTime(c, time);
+        }
+    }
+    pParent->timer[3] = time;
+    pParent->timer[2] = time;
+    pParent->timer[1] = time;
+    pParent->timer[0] = time;
+}
+
+// Recomputes the position of a unit and its children immediately (idSysMove00).
+void IDSystem::movePos(ID_UNIT* pParent)
+{
+    int i;
+    ID_UNIT* c;
+
+    idSysMove00(pParent);
+    c = m_IdUnit;
+    for (i = 0; i < m_maxId; i++, c++) {
+        if (c->be_flag == 0xFF || !(c->be_flag & 0x1)) {
+            continue;
+        }
+        if (pParent == c->pParent) {
+            movePos(c);
+        }
+    }
+}
+
+// Advance one curve timer: returns 1 when the curve just ended (or looped).
+#define ID_TIMER_STEP(u, n, bit)                                                              \
+    h = u->curve[n];                                                                          \
+    if (u->dir & bit) {                                                                       \
+        u->timer[n]--;                                                                        \
+        if ((s16) u->timer[n] <= 0) {                                                         \
+            if (u->loop & bit) {                                                              \
+                u->timer[n] = (u16) h->key[h->num - 1].t;                                     \
+            } else {                                                                          \
+                u->end |= bit;                                                                \
+            }                                                                                 \
+        }                                                                                     \
+    } else {                                                                                  \
+        u->timer[n]++;                                                                        \
+        if ((f32) u->timer[n] >= h->key[h->num - 1].t) {                                      \
+            if (u->loop & bit) {                                                              \
+                u->timer[n] = 0;                                                              \
+            } else {                                                                          \
+                u->end |= bit;                                                                \
+                u->timer[n] = (u16) h->key[h->num - 1].t;                                     \
+            }                                                                                 \
+        }                                                                                     \
+    }
+
+// Mover 0: position = scr + path point at the curve-0 parameter (timer[0] stepped forward/back
+// with loop/end flags), then rebuilds the quad vertices from sizeX/size_H and vtxType (anchor).
+void idSysMove00(ID_UNIT* u)
+{
+    Vec tmp;
+    f32 t;
+
+    if (u->path0 != 0 && ((u8*) u->path0)[7] != 0) {
+        int num;
+        if (u->curve[0] != 0 && (num = u->curve[0]->nPoint) != -1) {
+            t = Hermite_1CurveCalc(u->curve[0], (f32) (s16) u->timer[0]);
+            u->anima_state &= ~0x1;
+            if (!(u->rev_flag & 0x1)) {
+                u->timer[0]++;
+                f32 endT = u->curve[0]->Point[num - 1].T;
+                if ((f32) (s16) u->timer[0] >= endT) {
+                    if (u->loop_flag & 0x1) {
+                        u->timer[0] = 0;
+                    } else {
+                        u->anima_state |= 0x1;
+                        u->timer[0] = (u16) endT;
+                    }
+                }
+            } else {
+                u->timer[0]--;
+                if ((s16) u->timer[0] <= 0) {
+                    if (u->loop_flag & 0x1) {
+                        u->timer[0] = (u16) u->curve[0]->Point[num - 1].T;
+                    } else {
+                        u->anima_state |= 0x1;
+                        u->timer[0] = 0;
+                    }
+                }
+            }
+        } else {
+            t = 0.0f;
+        }
+        if (FuncPathCalc(u->path0, u->path1, t, &u->pos) == 0 ||
+            FuncPathCalc(u->path0, u->path1, 0.0f, &tmp) == 0) {
+            memclr_asm(&u->pos, sizeof(Vec));
+        } else {
+            u->pos.x -= tmp.x;
+            u->pos.y -= tmp.y;
+            u->pos.z -= tmp.z;
+        }
+    } else {
+        memclr_asm(&u->pos, sizeof(Vec));
+    }
+    PSVECAdd(&u->pos, &u->pos0, &u->pos);
+    if (u->type != 1) {
+        IdCalcVertex(u);
+    }
+}
+
+// Builds the four quad vertices from sizeX/size_H with the anchor selected by vtxType & 0xF
+// (0 centre, 1..4 corners).
+void IdCalcVertex(ID_UNIT* u)
+{
+    switch (u->vtxType & 0xF) {
+    case 0:
+        u->ver[0].x = -u->size_W * 0.5f;
+        u->ver[0].y = u->size_H * 0.5f;
+        u->ver[0].z = 0.0f;
+        u->ver[1].x = u->size_W * 0.5f;
+        u->ver[1].y = u->size_H * 0.5f;
+        u->ver[1].z = 0.0f;
+        u->ver[2].x = u->size_W * 0.5f;
+        u->ver[2].y = -u->size_H * 0.5f;
+        u->ver[2].z = 0.0f;
+        u->ver[3].x = -u->size_W * 0.5f;
+        u->ver[3].y = -u->size_H * 0.5f;
+        u->ver[3].z = 0.0f;
+        break;
+    case 1:
+        u->ver[0].x = u->ver[0].y = u->ver[0].z = 0.0f;
+        u->ver[1].x = u->size_W;
+        u->ver[1].y = 0.0f;
+        u->ver[1].z = 0.0f;
+        u->ver[2].x = u->size_W;
+        u->ver[2].y = -u->size_H;
+        u->ver[2].z = 0.0f;
+        u->ver[3].x = 0.0f;
+        u->ver[3].y = -u->size_H;
+        u->ver[3].z = 0.0f;
+        break;
+    case 2:
+        u->ver[0].x = -u->size_W;
+        u->ver[0].y = 0.0f;
+        u->ver[0].z = 0.0f;
+        u->ver[1].x = u->ver[1].y = u->ver[1].z = 0.0f;
+        u->ver[2].x = 0.0f;
+        u->ver[2].y = -u->size_H;
+        u->ver[2].z = 0.0f;
+        u->ver[3].x = -u->size_W;
+        u->ver[3].y = -u->size_H;
+        u->ver[3].z = 0.0f;
+        break;
+    case 3:
+        u->ver[0].x = -u->size_W;
+        u->ver[0].y = u->size_H;
+        u->ver[0].z = 0.0f;
+        u->ver[1].x = 0.0f;
+        u->ver[1].y = u->size_H;
+        u->ver[1].z = 0.0f;
+        u->ver[2].x = u->ver[2].y = u->ver[2].z = 0.0f;
+        u->ver[3].x = -u->size_W;
+        u->ver[3].y = 0.0f;
+        u->ver[3].z = 0.0f;
+        break;
+    case 4:
+        u->ver[0].x = 0.0f;
+        u->ver[0].y = u->size_H;
+        u->ver[0].z = 0.0f;
+        u->ver[1].x = u->size_W;
+        u->ver[1].y = u->size_H;
+        u->ver[1].z = 0.0f;
+        u->ver[2].x = u->size_W;
+        u->ver[2].y = 0.0f;
+        u->ver[2].z = 0.0f;
+        u->ver[3].x = u->ver[3].y = u->ver[3].z = 0.0f;
+        break;
+    }
+}
+
+// Mover 1: scale from curve 1 applied to the vertices (size_flag 0x10 x only, 0x20 y only, else both).
+void idSysMove01(ID_UNIT* u)
+{
+    f32 s;
+    int i;
+    int num;
+
+    if (u->curve[1] == 0 || (num = u->curve[1]->nPoint) == 0) {
+        return;
+    }
+    s = Hermite_1CurveCalc(u->curve[1], (f32) (s16) u->timer[1]);
+    u->anima_state &= ~0x2;
+    if (!(u->rev_flag & 0x2)) {
+        u->timer[1]++;
+        f32 endT = u->curve[1]->Point[num - 1].T;
+        if ((f32) (s16) u->timer[1] >= endT) {
+            if (u->loop_flag & 0x2) {
+                u->timer[1] = 0;
+            } else {
+                u->anima_state |= 0x2;
+                u->timer[1] = (u16) endT;
+            }
+        }
+    } else {
+        u->timer[1]--;
+        if ((s16) u->timer[1] <= 0) {
+            if (u->loop_flag & 0x2) {
+                u->timer[1] = (u16) u->curve[1]->Point[num - 1].T;
+            } else {
+                u->anima_state |= 0x2;
+                u->timer[1] = 0;
+            }
+        }
+    }
+    if (u->size_flag & 0x10) {
+        for (i = 0; i < 4; i++) {
+            u->ver[i].x *= s;
+        }
+    } else if (u->size_flag & 0x20) {
+        for (i = 0; i < 4; i++) {
+            u->ver[i].y *= s;
+        }
+    } else {
+        for (i = 0; i < 4; i++) {
+            PSVECScale(&u->ver[i], &u->ver[i], s);
+        }
+    }
+}
+
+// Mover 2: colour from curve 2 (interpolates col0 -> col1 when col1 is set, else alpha only), then
+// multiplied by the parent's colour.
+void idSysMove02(ID_UNIT* u)
+{
+    f32 r;
+    int num;
+
+    if (u->curve[2] != 0 && (num = u->curve[2]->nPoint) != 0) {
+        r = Hermite_1CurveCalc(u->curve[2], (f32) (s16) u->timer[2]);
+        if (*(u32*) u->col1 != 0) {
+            u->col[0] = (1.0f - r) * u->col0[0] + r * u->col1[0];
+            u->col[1] = (1.0f - r) * u->col0[1] + r * u->col1[1];
+            u->col[2] = (1.0f - r) * u->col0[2] + r * u->col1[2];
+            u->col[3] = (1.0f - r) * u->col0[3] + r * u->col1[3];
+            if (u->col[0] > 255.0f) {
+                u->col[0] = 255.0f;
+            }
+            if (u->col[1] > 255.0f) {
+                u->col[1] = 255.0f;
+            }
+            if (u->col[2] > 255.0f) {
+                u->col[2] = 255.0f;
+            }
+            if (u->col[3] > 255.0f) {
+                u->col[3] = 255.0f;
+            }
+            if (u->col[0] < 0.0f) {
+                u->col[0] = 0.0f;
+            }
+            if (u->col[1] < 0.0f) {
+                u->col[1] = 0.0f;
+            }
+            if (u->col[2] < 0.0f) {
+                u->col[2] = 0.0f;
+            }
+            if (u->col[3] < 0.0f) {
+                u->col[3] = 0.0f;
+            }
+        } else {
+            u->col[3] = r;
+            u->col[0] = (f32) u->col0[0];
+            u->col[1] = (f32) u->col0[1];
+            u->col[2] = (f32) u->col0[2];
+        }
+        u->anima_state &= ~0x3;
+        if (!(u->rev_flag & 0x4)) {
+            u->timer[2]++;
+            f32 endT = u->curve[2]->Point[num - 1].T;
+            if ((f32) (s16) u->timer[2] >= endT) {
+                if (u->loop_flag & 0x4) {
+                    u->timer[2] = 0;
+                } else {
+                    u->anima_state |= 0x3;
+                    u->timer[2] = (u16) endT;
+                }
+            }
+        } else {
+            u->timer[2]--;
+            if ((s16) u->timer[2] <= 0) {
+                if (u->loop_flag & 0x4) {
+                    u->timer[2] = (u16) u->curve[2]->Point[num - 1].T;
+                } else {
+                    u->anima_state |= 0x3;
+                    u->timer[2] = 0;
+                }
+            }
+        }
+    } else {
+        u->col[0] = (f32) u->col0[0];
+        u->col[1] = (f32) u->col0[1];
+        u->col[2] = (f32) u->col0[2];
+        u->col[3] = (f32) u->col0[3];
+    }
+    if (u->pParent != 0) {
+        ID_UNIT* p = u->pParent;
+        u->col[0] = (f32) (u8) (u->col[0] * p->col[0] / 255.0f);
+        u->col[1] = (f32) (u8) (u->col[1] * p->col[1] / 255.0f);
+        u->col[2] = (f32) (u8) (u->col[2] * p->col[2] / 255.0f);
+        u->col[3] = (f32) (u8) (u->col[3] * p->col[3] / 255.0f);
+    }
+}
+
+// Mover 3: rotation = rot0 plus the curve-3 angle on the axis selected by rot_flag (degrees),
+// builds l_mat and, under a group parent, concatenates the parent matrix.
+void idSysMove03(ID_UNIT* u)
+{
+    Vec rot;
+    f32 a;
+    int num;
+
+    u->rot = u->rot0;
+    if (u->curve[3] != 0 && (num = u->curve[3]->nPoint) != 0) {
+        a = Hermite_1CurveCalc(u->curve[3], (f32) (s16) u->timer[3]);
+        u->anima_state &= ~0x4;
+        if (!(u->rev_flag & 0x8)) {
+            u->timer[3]++;
+            f32 endT = u->curve[3]->Point[num - 1].T;
+            if ((f32) (s16) u->timer[3] >= endT) {
+                if (u->loop_flag & 0x8) {
+                    u->timer[3] = 0;
+                } else {
+                    u->anima_state |= 0x4;
+                    u->timer[3] = (u16) endT;
+                }
+            }
+        } else {
+            u->timer[3]--;
+            if ((s16) u->timer[3] <= 0) {
+                if (u->loop_flag & 0x8) {
+                    u->timer[3] = (u16) u->curve[3]->Point[num - 1].T;
+                } else {
+                    u->anima_state |= 0x4;
+                    u->timer[3] = 0;
+                }
+            }
+        }
+        switch (u->rot_flag) {
+        case 0:
+            u->rot.x = a;
+            break;
+        case 1:
+            u->rot.y = a;
+            break;
+        case 2:
+            u->rot.z = a;
+            break;
+        }
+    }
+    rot.x = u->rot.x * PI / 180.0f;
+    rot.y = u->rot.y * PI / 180.0f;
+    rot.z = u->rot.z * PI / 180.0f;
+    RotMatrix(u->l_mat, &rot);
+    PSMTXTransApply(u->l_mat, u->l_mat, u->pos.x, u->pos.y, u->pos.z);
+    if (u->pParent != 0 && u->pParent->type == 1) {
+        PSMTXConcat(u->pParent->mat, u->l_mat, u->mat);
+    } else {
+        PSMTXCopy(u->l_mat, u->mat);
+    }
+}
+
+// Mover 4: texture animation: steps texNo (and the mask frame) through the TexAnm pattern list every
+// frame unless tex_flag holds them (0x2 / 0x4); hides the unit when the texture id is unknown.
+void idSysMove04(ID_UNIT* u)
+{
+    TexAnm* anm;
+
+    if (u->texId == 0xFF) {
+        return;
+    }
+    if (IdGetAnmAddr(u->texId, &anm) == 0) {
+        u->be_flag &= ~0x8;
+        pLog->err(0, 0, "idSysMove04():(c[%02x],u[%02x]) texId[%02x] No such Texture.", u->classNo, u->unitNo, u->texId);
+        return;
+    }
+    if (!(u->tex_flag & 0x2)) {
+        u->texNo = u->tex_ptn_no;
+        u->tex_ptn_no++;
+        if (u->tex_ptn_no >= anm->numTex) {
+            u->tex_ptn_no = 0;
+        }
+    }
+    if (!(u->tex_flag & 0x1)) {
+        return;
+    }
+    {
+        if (IdGetAnmAddr(u->maskId, &anm) == 0) {
+            pLog->err(0, 0, "idSysMove04():[%02x,%02x] maskId[%x] No such Texture.", u->classNo, u->unitNo, u->maskId);
+            return;
+        }
+        if (!(u->tex_flag & 0x4)) {
+            u->maskNo = u->mask_ptn_no;
+            u->mask_ptn_no++;
+            if (u->mask_ptn_no >= anm->numTex) {
+                u->mask_ptn_no = 0;
+            }
+        }
+    }
+}
+
+#ifdef __psp__
+// PSP port (2026-11-19): unitTrans rescanned every unit (0x138 bytes each) for the children of each queued unit,
+// O(n^2) per frame (~0.4 ms on the device). trans() builds, once per pass, the children of each unit in index order
+// and the units with be_flag bits 0 and 3; unitTrans walks those in the same order as the scans and rechecks
+// be_flag at each visit (during the pass be_flag only gains 0x10, which can turn a unit into 0xFF).
+#define IDF_MAX 1024
+static IDSystem* s_idf_sys;
+static u16 s_idf_live[IDF_MAX];
+static int s_idf_nlive;
+static u16 s_idf_first[IDF_MAX + 1];
+static u16 s_idf_child[IDF_MAX];
+static int idf_build(ID_UNIT* base, int n)
+{
+    static u16 cnt[IDF_MAX];
+    if (n <= 0 || n > IDF_MAX) {
+        return 0;
+    }
+    memset(cnt, 0, n * sizeof(u16));
+    s_idf_nlive = 0;
+    for (int i = 0; i < n; i++) {
+        ID_UNIT* g = base + i;
+        if ((g->be_flag & 9) == 9) {
+            s_idf_live[s_idf_nlive++] = (u16) i;
+        }
+        u32 pi = (u32) (g->pParent - base);
+        if (g->pParent != 0 && pi < (u32) n) {
+            cnt[pi]++;
+        }
+    }
+    s_idf_first[0] = 0;
+    for (int i = 0; i < n; i++) {
+        s_idf_first[i + 1] = s_idf_first[i] + cnt[i];
+        cnt[i] = s_idf_first[i];
+    }
+    for (int i = 0; i < n; i++) {
+        ID_UNIT* g = base + i;
+        u32 pi = (u32) (g->pParent - base);
+        if (g->pParent != 0 && pi < (u32) n) {
+            s_idf_child[cnt[pi]++] = (u16) i;
+        }
+    }
+    return 1;
+}
+#endif
+
+// Per-frame draw (unless Disp_flg 0x2000 hides the HUD): queues every visible root unit whose class
+// is not switched off (Disp_flg 0x10000 also skips OT type 0x13).
+void IDSystem::trans()
+{
+    int i;
+    ID_UNIT* u;
+
+    if (DpfFlagChk(pG, DPF_ID_SYSTEM)) {
+        return;
+    }
+    if (DbgFlagChk(pG, DBG_COCKPIT_TOOL)) {
+        return;
+    }
+#ifdef __psp__
+    s_idf_sys = idf_build(m_IdUnit, m_maxId) ? this : 0;
+#endif
+    u = m_IdUnit;
+    for (i = 0; i < m_maxId; i++, u++) {
+        if (DpfFlagChk(pG, DPF_COCKPIT) && u->otType == 0x13) {
+            continue;
+        }
+        if (FlagChkVar(m_disp_off, (u32) u->classNo)) {
+            continue;
+        }
+        if (u->be_flag == 0xFF || !(u->be_flag & 0x1)) {
+            continue;
+        }
+        if ((u->be_flag & 0x8) && u->pParent == 0) {
+            unitTrans(u);
+        }
+    }
+#ifdef __psp__
+    s_idf_sys = 0;
+#endif
+}
+
+// Queues a unit (and, for groups, its children first) into the OT with IdGeneralTrans.
+void IDSystem::unitTrans(ID_UNIT* pIdUnit)
+{
+    ID_UNIT* c = m_IdUnit; // declared before i: decides the r25/r26 split of the i+1 / c+1 loop temps
+    int i;
+    int j;
+#ifdef __psp__
+    u32 pidx = (u32) (pIdUnit - m_IdUnit);
+    if (s_idf_sys == this && pIdUnit != 0 && pidx < (u32) m_maxId) {
+        if (pIdUnit->type == 1) {
+            for (int k = s_idf_first[pidx]; k < s_idf_first[pidx + 1]; k++) {
+                ID_UNIT* q = m_IdUnit + s_idf_child[k];
+                if (q->be_flag != 0xFF && (q->be_flag & 9) == 9) {
+                    unitTrans(q);
+                }
+            }
+        } else if (pIdUnit->type == 2) {
+            for (int k = 0; k < s_idf_nlive; k++) {
+                u32 ci = s_idf_live[k];
+                ID_UNIT* q = m_IdUnit + ci;
+                if (q->be_flag == 0xFF || (q->be_flag & 9) != 9) {
+                    continue;
+                }
+                for (int m = s_idf_first[ci]; m < s_idf_first[ci + 1]; m++) {
+                    ID_UNIT* g = m_IdUnit + s_idf_child[m];
+                    if (g->be_flag != 0xFF) {
+                        unitTrans(g);
+                    }
+                }
+            }
+        }
+        pIdUnit->be_flag |= 0x10;
+        AddOtDirect(pIdUnit->otType, pIdUnit, (void (*)()) IdGeneralTrans, pIdUnit->otNo, 0x1000, 0, 0.0f);
+        return;
+    }
+#endif
+
+    for (i = 0; i < m_maxId; i++, c++) {
+        if (c->be_flag == 0xFF || !(c->be_flag & 0x1)) {
+            continue;
+        }
+        if (c->be_flag & 0x8) {
+            switch (pIdUnit->type) {
+            case 1:
+                if (pIdUnit == c->pParent) {
+                    unitTrans(c);
+                }
+                break;
+            case 2: {
+                ID_UNIT* g = m_IdUnit;
+                for (j = 0; j < m_maxId; j++, g++) {
+                    if (g->be_flag != 0xFF && c == g->pParent) {
+                        unitTrans(g);
+                    }
+                }
+                break;
+            }
+            }
+        }
+    }
+    if (pIdUnit != 0) {
+        pIdUnit->be_flag |= 0x10;
+        AddOtDirect(pIdUnit->otType, pIdUnit, (void (*)()) IdGeneralTrans, pIdUnit->otNo, 0x1000, 0, 0.0f);
+    }
+}
+
+// OT callback: draws the unit by trans_type (0 common quad, 1 negative with pow <= 1, 2 negative
+// mode 2, 3.. shimmer), or a plain colour quad when it has no texture.
+void IdGeneralTrans(ID_UNIT* u)
+{
+    u->be_flag &= ~0x10;
+    if (u->texId == 0xFF) {
+        return;
+    }
+#ifdef __psp__
+    // PSP: a common unit with material alpha <= 1 draws nothing (alpha test GREATER 1 on texture x material alpha).
+    if ((u->trans_type == 0 || u->trans_type > 3) && (u8) u->col[3] <= 1) {
+        return;
+    }
+#endif
+    switch (u->trans_type) {
+    case 0:
+        IdCommonTrans(u);
+        break;
+    case 1:
+        if (u->pow <= 1) {
+            IdNegativeTrans(u, u->pow);
+        } else {
+            IdNegativeTrans(u, 2);
+        }
+        break;
+    case 2:
+    case 3:
+        IdShimmerTrans(u, u->pow, u->trans_type);
+        break;
+    default:
+        IdCommonTrans(u);
+        break;
+    }
+}
+
+// PSP: GE state of the id quads by blend_type: GX (1,4,5) alpha, (1,4,1) additive alpha, (1,1,1) add, (1,2,1)
+// dst x src + dst, (1,2,0) dst x src; alpha > 1, no z (IdTexSet), texture x material colour
+static const GeMode s_id_mode[5] = {
+    { GE_ALPHA, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 }, { GE_ADDA, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },
+    { GE_ADD, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },   { GE_MULD, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },
+    { GE_MUL, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },
+};
+
+// PSP: the unit's material colour (col[] 0..255) as a GE vertex colour
+static inline u32 IdGeCol(ID_UNIT* u)
+{
+    return ge_rgba((u8) u->col[0], (u8) u->col[1], (u8) u->col[2], (u8) u->col[3]);
+}
+
+// PSP: the unit's mask texture (tex_flag 0x1; TEV stage 1 on the GameCube: alpha = mask alpha x material alpha) in
+// *obj, its TLUT in slot 1; NULL without one
+static GXTexObj* IdGeMask(ID_UNIT* u, GXTexObj* obj)
+{
+    if (!(u->tex_flag & 0x1)) {
+        return NULL;
+    }
+    TEX_WK* wk = IdGetTexWk(u->maskId, 1);
+    if (wk == 0) {
+        return NULL;
+    }
+    TEXDescriptor* td = TEXGet(wk->Tpl_addr, u->maskNo);
+    TEXHeader* th = td->textureHeader;
+    if (th->format == 8 || th->format == 9) {
+        GXTlutObj tlut;
+        GXInitTexObjCI(obj, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
+        GXInitTlutObj(&tlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
+        ge_imm_tlut(&tlut, 1);
+    } else {
+        GXInitTexObj(obj, th->data, th->width, th->height, th->format, 0, 0, 0);
+    }
+    return obj;
+}
+
+// PSP: the screen-copy quads (negative / shimmer): positions through screen x unit matrix, uv projected from the
+// position through tm (the GX texgen 0x1E on the position); samples an EFB copy (skipped until copies exist)
+static void IdGeCopyQuad(ID_UNIT* u, const GeMode* m, u32 c, Mtx tm, GXTexObj* tex, GXTexObj* mask)
+{
+    Mtx mv;
+    PSMTXConcat(IDSystem::m_scrn_mat, u->mat, mv);
+    GeVtx* v = ge_imm(m, GE_QUADS, 4, tex, mask);
+    for (int i = 0; i < 4; i++) {
+        Vec* p = &u->ver[i];
+        f32 q = tm[2][0] * p->x + tm[2][1] * p->y + tm[2][2] * p->z + tm[2][3];
+        q = q != 0.0f ? 1.0f / q : 0.0f;
+        ge_xf(&v[i], mv, p->x, p->y, p->z);
+        v[i].u = (tm[0][0] * p->x + tm[0][1] * p->y + tm[0][2] * p->z + tm[0][3]) * q;
+        v[i].v = (tm[1][0] * p->x + tm[1][1] * p->y + tm[1][2] * p->z + tm[1][3]) * q;
+        v[i].c = c;
+    }
+}
+
+// Standard textured quad draw: blend table by blend_type, texture + colour channel, optional mask
+// texture stage (tex_flag 0x1, CI formats with TLUT), the unit's l_mat under the screen matrix.
+void IdCommonTrans(ID_UNIT* u)
+{
+    // PSP: one GE quad: positions through screen x unit matrix on the CPU, the unit's texture (+ mask), material colour
+    CameraCurrentProjection();
+    GXTexObj* tex = IdGeTex(u->texId, u->texNo);
+    if (tex == NULL) {
+        return;
+    }
+    GXTexObj mobj;
+    GXTexObj* mask = IdGeMask(u, &mobj);
+    Mtx m;
+    PSMTXConcat(IDSystem::m_scrn_mat, u->mat, m);
+    GeVtx* v = ge_imm(&s_id_mode[u->blend_type], GE_QUADS, 4, tex, mask);
+    u32 c = IdGeCol(u);
+    const f32 uv[4][2] = { { u->u0, u->v0 }, { u->u1, u->v0 }, { u->u1, u->v1 }, { u->u0, u->v1 } };
+    for (int i = 0; i < 4; i++) {
+        ge_xf(&v[i], m, u->ver[i].x, u->ver[i].y, u->ver[i].z);
+        v[i].u = uv[i][0];
+        v[i].v = uv[i][1];
+        v[i].c = c;
+    }
+}
+
+
+// Frame-buffer quad: copies the screen behind the unit into the id buffer and draws it back through
+// the unit's texture (mode selects the TEV combine: invert / multiply).
+void IdNegativeTrans(ID_UNIT* u, u32 pow)
+{
+    void* buf;
+
+    // PSP: the GameCube combine (colour = material x (1 - copy x 2^pow), alpha = material x texture alpha) needs two
+    // textures in one pass; approximated as copy x material colour with the GE doubling for pow > 0 (lost: the
+    // inversion and the unit texture's alpha)
+    CameraCurrentProjection();
+    buf = IdGetBufferAddr(1);
+    GXSetTexCopySrc(0, 0, (u32) Screen.width, (u32) Screen.height);
+    GXSetTexCopyDst((u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 1);
+    GXCopyTex(buf, 0);
+    GXTexObj obj;
+    GXInitTexObj(&obj, buf, (u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 0, 0, 0);
+    Mtx tm2;
+    Mtx pm;
+    Mtx tm;
+    C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
+    PSMTXConcat(IDSystem::m_scrn_mat, u->mat, tm);
+    PSMTXConcat(pm, tm, tm2);
+    GeMode m = s_id_mode[u->blend_type];
+    if (pow != 0) {
+        m.tfx |= GE_DBL;
+    }
+    IdGeCopyQuad(u, &m, IdGeCol(u), tm2, &obj, NULL);
+}
+
+
+// Heat-shimmer quad: the screen copy is drawn through an indirect stage warped by the unit's
+// texture with strength alpha * (1 + sub/32) scaled by depth; type selects signed/replace warp.
+void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
+{
+    IdBlend2 blend[5] = {
+        { 1, 4, 5, 0 }, { 1, 4, 1, 0 }, { 1, 1, 1, 0 }, { 1, 2, 1, 0 }, { 1, 2, 0, 0 },
+    };
+    GXColor col;
+    void* buf;
+    f32 scale;
+    int nStage;
+    int nGen = 0;
+    f32 dot;
+
+    scale = (f32) u_pow * (1.0f / 32.0f) + 1.0f;
+    // PSP: the indirect warp has no GE equivalent: drawn as the unwarped copy x material colour (+ mask alpha)
+    CameraCurrentProjection();
+    GXTexObj obj;
+    Vec zv;
+    Vec* pz = &zv;
+
+    buf = IdGetBufferAddr(2);
+    GXSetTexCopySrc(0, 0, (u32) Screen.width, (u32) Screen.height);
+    GXSetTexCopyDst((u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 1);
+    GXCopyTex(buf, 0);
+    GXInitTexObj(&obj, buf, (u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 0, 0, 0);
+    GXInitTexObjLOD(&obj, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
+    g_Get_tex_obj = obj;
+    Mtx tm2;
+    Mtx pm;
+    Mtx tm;
+    C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
+    PSMTXConcat(IDSystem::m_scrn_mat, u->mat, tm);
+    PSMTXConcat(pm, tm, tm2);
+    {
+        f32 indMtx[2][3];
+        Vec d3;
+        Vec d2;
+        d2.x = ((Vec*) indMtx)->x;
+        d2.y = ((Vec*) indMtx)->y;
+        d2.z = ((Vec*) indMtx)->z;
+        zv.x = 0.0f;
+        zv.y = 0.0f;
+        zv.z = -1.0f;
+        d3 = d2;
+        dot = PSVECDotProduct(pz, &d3);   // the warp strength (unused on the PSP)
+    }
+    if (Refract_type != 2 && Refract_type != 3) {
+        pLog->err(0, 0, "IdShimmerTrans:[%02x,%02x] BLUR_TYPE[%x] invalid", u->classNo, u->unitNo, Refract_type);
+    }
+    GXTexObj mobj;
+    IdGeCopyQuad(u, &s_id_mode[u->blend_type], IdGeCol(u), tm2, &obj, IdGeMask(u, &mobj));
+}
+
+
+// Allocates the 0x46000-byte screen-copy buffer (memory group 13) for negative/shimmer draws.
+void IdAllocBuffer()
+{
+#line 2779 "D:/Bio4/Prog/id_sys.cpp"
+    g_pIdBuff = MEM_ALLOC(0x46000, 1, 0xD);
+}
+
+// Frees the screen-copy buffer.
+void IdFreeBuffer()
+{
+    if (g_pIdBuff != 0) {
+        Mem_free(g_pIdBuff);
+    }
+    g_pIdBuff = 0;
+}
+
+// Debug-heap variant of IdAllocBuffer.
+void IdDebugAllocBuffer()
+{
+    g_pIdBuff = Debug_alloc(0x46000, 1);
+}
+
+// Frees the debug-heap buffer.
+void IdDebugFreeBuffer()
+{
+    Debug_free(g_pIdBuff);
+    g_pIdBuff = 0;
+}
+
+// Buffer for a screen copy of kind `type`: the private id buffer in the sub-screen / stopped states,
+// otherwise draw temp buffer 0xF.
+void* IdGetBufferAddr(int type)
+{
+    if (DbgFlagChk(pG, DBG_ID_TOOL) || (StaFlagChk(pG, STA_SUB_SCRN)) || (StaFlagChk(pG, STA_TITLE))) {
+        IdSetBufferType(type);
+        return g_pIdBuff;
+    }
+    return GetDrawTmpBufAddr(0xF);
+}
+
+// Records which copy kind currently owns the id buffer.
+void IdSetBufferType(int type)
+{
+    IdBuffType = type;
+}
+
+// Debug display helper stripped from the DOL; its statics remain in .sdata.
+static inline const char* IdDebugName()
+{
+    static char unknown[2] = "?";
+    static char name[8] = "";
+    return unknown[0] ? name : unknown;
+}
+
+IDSystem IdSys;
+void* g_pIdBuff = 0;
+int IdBuffType;
+
+// The split object's .sdata is 8-aligned (the linker pads 0x80314BB4 -> 0x80314BB8 before it).
+asm(".section .sdata; .balign 8");

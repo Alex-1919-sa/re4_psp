@@ -1,0 +1,432 @@
+// game/esp09.cpp: effect id 0x09, a fading position trail kept in a ring buffer, drawn as a GX line
+// strip without a texture or as camera-facing quads with one.
+
+#include "atari.h"
+#include "light.h"
+#include "gx.h"
+#include "global.h"
+#include "math_sub.h"
+#include "esp.h"
+#include "main_sub.h"
+#include "view.h"
+#include "ge_imm.h"
+
+
+typedef struct tagESP09_WK {
+    s8 maxPoints;         // 0x00 number of trail points (2..6)
+    u8 flg;     // 0x01 bit0: screen space, bit1: record a point every other frame (gen->Work8[1])
+    u8 pad_2[10];
+    u8 Hide_flg;    // 0x0C set by the Z-buffer test (screen space trail)
+    u8 nPos;       // 0x0D ring buffer index of the newest point
+    s16 Width;    // 0x0E line width
+    Vec Pos[6];   // 0x10 position history (screen space: z = distance to the camera)
+} ESP09_WK;
+
+// Position trail drawn as a line strip (or, with a texture, as a strip of quads).
+class cEsp09 : public cEsp {
+public:
+    ESP09_WK m_Free;  // 0xF8
+
+    virtual void move();
+    virtual int SetFreeWork(cEspSeqTbl* gen, u32* seed);
+};
+
+void Esp09_ClearPrevPos(cEsp09* esp);
+void Esp09_Trans_Setup(cEsp09* esp);
+void Esp09_2DTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a);
+void Esp09_3DTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a);
+void Esp09_PolyTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a);
+void Esp09_StripDrawPoly(cEsp09* esp, int no, Vec* v, u8 r, u8 g, u8 b, u8* a);
+f32 GetVecLen(Vec* a, Vec* b);
+void Esp09_HideCheck(cEsp* esp);
+void EspGeMode(cEsp* esp, GeMode* m);
+
+// PSP: the trail's GE state (Esp09_Trans_Setup) and its vertex position (2D: screen; 3D: world through the view)
+static GeMode s_m09;
+static inline void Esp09Pos(cEsp09* esp, GeVtx* v, Vec* p)
+{
+    if (esp->m_Free.flg & 1) {
+        v->x = p->x;
+        v->y = p->y;
+        v->z = p->z;
+    } else {
+        ge_xf(v, pG->Camera.v_mat, p->x, p->y, p->z);
+    }
+}
+
+// EspCreateTbl[0x09] factory.
+cEsp* Esp09_Create()
+{
+    return new cEsp09;
+}
+
+// Fill the whole history with the current position.
+void Esp09_ClearPrevPos(cEsp09* pEsp)
+{
+    ESP09_WK* w = &pEsp->m_Free;
+    CAMERA* cam = &pG->Camera;
+    Vec* p = &w->Pos[0];
+    Vec tmp;
+    f32 len;
+    int i;
+
+    if (pEsp->m_Id != 9 || w->maxPoints <= 1 || w->maxPoints > 6) {
+        pLog->err(0, 0, "Esp09:ERROR![ID:%d / nPnt:%d]", pEsp->m_Id, w->maxPoints);
+        return;
+    }
+    for (i = 0; i < w->maxPoints; i++) {
+        if (pEsp->parent == pEffParentWorld) {
+            *p = pEsp->m_Pos;
+        } else {
+            PSMTXMultVec(pEsp->parent->mat, &pEsp->m_Pos, p);
+        }
+        len = GetVecLen(p, &cam->param.Campos);
+        if (w->flg & 1) {
+            tmp = *p;
+            GetScreenPos(&tmp, p);
+            p->z = len;
+        }
+        p++;
+    }
+}
+
+// Base update, then Rno0 0 (first frame) fills the history with the current position, Rno0 1
+// advances the ring index (every frame or every other with flg bit1; m_Type != 0 uses only 3
+// slots) and stores the current world (or screen, flg bit0) position. Recomputes the line width
+// for untextured trails and queues Esp09_HideCheck after the render.
+void cEsp09::move()
+{
+    ESP09_WK* w = &m_Free;
+    CAMERA* cam = &pG->Camera;
+    Vec* p;
+    Vec tmp;
+    f32 len = 0.0f;
+
+    if (!CommonMove()) {
+        return;
+    }
+    switch (m_Rno0) {
+    case 0:
+        w->Hide_flg = 1;
+        Esp09_ClearPrevPos(this);
+        m_Rno0++;
+        break;
+    case 1:
+        if (w->flg & 2) {
+            m_Rno1++;
+            if (m_Rno1 & 1) {
+                w->nPos++;
+            }
+        } else {
+            w->nPos++;
+        }
+        if (m_Type != 0) {
+            if (w->nPos > 2) {
+                w->nPos = 0;
+            }
+        } else {
+            if (w->nPos > w->maxPoints - 1) {
+                w->nPos = 0;
+            }
+        }
+        p = &w->Pos[w->nPos];
+        if (m_Parts_no > ESP_PARTS_SCREEN) {
+            *p = m_Pos;
+        } else {
+            PSMTXMultVec(parent->mat, &m_Pos, p);
+        }
+        len = GetVecLen(p, &cam->param.Campos);
+        if (w->flg & 1) {
+            tmp = *p;
+            GetScreenPos(&tmp, p);
+            p->z = len;
+        }
+        break;
+    }
+    if (m_Tex_id == 0xFF) {
+        w->Width = (u16)(m_Size_base_x * m_Size_mul * (0.3f * 0.1f));
+        len /= 5000.0f;
+        if (len > 1.0f) {
+            w->Width = (f32)w->Width / len;
+        }
+    }
+    if (m_Be_flg & 1) {
+        EspAddOtAfterRender(this, Esp09_HideCheck);
+    }
+}
+
+// EspTransTbl[0x09]: common GX setup, then the textured quad strip, the 2D line strip or the 3D
+// line strip depending on Tex_id and flg bit0.
+void Esp09_Trans(cEsp09* esp)
+{
+    ESP09_WK* w = &esp->m_Free;
+    u8 r = (u8)esp->m_Col_r;
+    u8 g = (u8)esp->m_Col_g;
+    u8 b = (u8)esp->m_Col_b;
+    u8 a = (u8)esp->m_Col_a;
+
+    Esp09_Trans_Setup(esp);   // PSP: the line width (w->Width) has no GE equivalent: 1 px lines
+    if (esp->m_Tex_id != 0xFF) {
+        Esp09_PolyTrans(esp, r, g, b, a);
+    } else if (w->flg & 1) {
+        Esp09_2DTrans(esp, r, g, b, a);
+    } else {
+        Esp09_3DTrans(esp, r, g, b, a);
+    }
+}
+
+// Z / cull / TEV state, ortho projection (2D) or the camera projection (3D), blend mode; the vertex colour only (the
+// GameCube's EspChannelSet09 + PASSCLR). PSP: GE state in s_m09:
+// untextured (PASSCLR: GX drew even the textured trail with the vertex colour only), alpha > 1, z LEQUAL without
+// write, the room fog in 3D.
+void Esp09_Trans_Setup(cEsp09* esp)
+{
+    ESP09_WK* w = &esp->m_Free;
+
+    if (w->flg & 1) {
+        Mtx44 proj;
+
+        C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
+        GXSetProjection(proj, 1);
+    } else {
+        CameraCurrentProjection();
+    }
+    EspGeMode(esp, &s_m09);
+    s_m09.aref = 1;
+    s_m09.tfx = 0;
+    s_m09.fl = w->flg & 1 ? GE_NT : GE_NT | GE_FOG;
+}
+
+// Screen-space line strip through the ring buffer, newest first, alpha stepping down to 0 at
+// the tail; skipped while the trail is hidden behind geometry.
+void Esp09_2DTrans(cEsp09* pEsp, u8 r, u8 g, u8 b, u8 a)
+{
+    ESP09_WK* w = &pEsp->m_Free;
+    Vec p;
+    s8 n1 = w->maxPoints - 1;
+    u8 step = (u8)(pEsp->m_Col_a / (f32)n1);
+    int idx = w->nPos;
+    int i;
+
+    if (w->Hide_flg != 0) {
+        return;
+    }
+    GeVtx* v = ge_imm(&s_m09, GE_LINE_STRIP, w->maxPoints, 0, 0);
+    for (i = 0; i < w->maxPoints; i++, v++) {
+        p = w->Pos[idx];
+        p.z = 0.0f;
+        ge_v(v, p.x, p.y, p.z, 0.0f, 0.0f, ge_rgba(r, g, b, a));
+        a -= step;
+        idx--;
+        if (idx < 0) {
+            idx = n1;
+        }
+    }
+}
+
+// World-space line strip through the ring buffer, newest first, alpha fading toward the tail.
+void Esp09_3DTrans(cEsp09* pEsp, u8 r, u8 g, u8 b, u8 a)
+{
+    ESP09_WK* w = &pEsp->m_Free;
+    Vec* p;
+    s8 n1 = w->maxPoints - 1;
+    u8 step = (u8)(pEsp->m_Col_a / (f32)n1);
+    int idx = w->nPos;
+    int i;
+
+    GeVtx* v = ge_imm(&s_m09, GE_LINE_STRIP, w->maxPoints, 0, 0);
+    for (i = 0; i < w->maxPoints; i++, v++) {
+        p = &w->Pos[idx];
+        ge_xf(v, pG->Camera.v_mat, p->x, p->y, p->z);
+        v->c = ge_rgba(r, g, b, a);
+        a -= step;
+        idx--;
+        if (idx < 0) {
+            idx = n1;
+        }
+    }
+}
+
+// Textured trail: for each consecutive pair of history points builds a quad perpendicular to
+// the segment and the camera (or the screen plane in 2D, scaled by 500 / depth), width
+// interpolated Size_base_x -> Size_base_y (x 0.1) and shrunk by Size_plus per segment, and
+// draws it with Esp09_StripDrawPoly.
+void Esp09_PolyTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a)
+{
+    ESP09_WK* w = &esp->m_Free;
+    Vec d;
+    Vec up;
+    Vec q[2];
+    Vec v[4];
+    Vec* p;
+    Vec* p0;
+    Vec* pp;
+    Vec* s;
+    Vec* pn;
+    int idx = w->nPos;
+    s8 n1 = w->maxPoints - 1;
+    int i = 0;
+    int first = 0;
+    f32 spd;
+    f32 rate;
+    f32 half;
+
+    esp->m_Size_mul = 1.0f;
+    spd = esp->m_Size_plus;
+    // pn is recomputed from idx so loop.c strength-reduces it as a giv. The codeless asms, including
+    // the `"=m"` anchor at the loop top, exist only to give the target's global-alloc register order
+    // p r29 > pp r28 > esp r27 and its single `mr r29,r25`.
+    s = &w->Pos[idx];
+    p = s;
+    for (i = 0; i < n1; i++) {
+        asm("" : "=m"(d));  // COMPILER-DIFF: candidate (global-alloc priority): +1 insn in esp's range only
+        p0 = p;
+        idx--;
+        pp = p;
+        if (idx < 0) {
+            idx = n1;
+            asm("" : "=m"(d) : "r"(p), "r"(p));  // COMPILER-DIFF: candidate (global-alloc priority)
+        }
+        pn = &w->Pos[idx];
+        asm("" : "=r"(p) : "0"(pn));  // COMPILER-DIFF: candidate (cse canonical register): tied copy, regmove emits the mr
+        rate = (f32)i / (f32)n1;
+        half = (rate * esp->m_Size_base_y + (1.0f - rate) * esp->m_Size_base_x) * 0.1f;
+        PSVECSubtract(pn, p0, &d);
+        if (w->flg & 1) {
+            up.x = 0.0f;
+            up.y = 0.0f;
+            up.z = 1.0f;
+            half *= 500.0f / p0->z;
+        } else {
+            PSVECSubtract(&pG->Camera.param.Campos, p0, &up);
+        }
+        PSVECCrossProduct(&d, &up, &up);
+        if (up.x == 0.0f && up.y == 0.0f && up.z == 0.0f) {
+            continue;
+        }
+#line 463 "D:/Bio4/Prog/esp09.cpp"
+        VECNormalize(&up, &up);
+        half *= esp->m_Size_mul;
+        esp->m_Size_mul += spd;
+        spd *= esp->m_D_size_plus;
+        if (esp->m_Size_mul < 0.0f) {
+            i = n1;
+        }
+        PSVECScale(&up, &q[0], half);
+        PSVECScale(&up, &q[1], -half);
+        if (first == 0) {
+            PSVECAdd(pp, &q[0], &v[0]);
+            PSVECAdd(pp, &q[1], &v[1]);
+            asm("" : "=m"(d) : "r"(pp), "r"(pp), "r"(pp), "r"(pp), "m"(v[1].x));  // COMPILER-DIFF: candidate (global-alloc priority)
+            first = 1;
+        } else {
+            v[0] = v[3];
+            v[1] = v[2];
+        }
+        PSVECAdd(p, &q[0], &v[3]);
+        PSVECAdd(p, &q[1], &v[2]);
+        Esp09_StripDrawPoly(esp, i, v, r, g, b, &a);
+    }
+    p = s;  // dead: keeps s as cse's canonical register (the giv init copies from s, not p)
+}
+
+// Emits quad `no` of the textured trail with texture slice no / maxPoints along t, and steps the
+// caller's alpha down by one fade step for the far edge.
+void Esp09_StripDrawPoly(cEsp09* esp, int no, Vec* v, u8 r, u8 g, u8 b, u8* a)
+{
+    ESP09_WK* w = &esp->m_Free;
+    cAnm* anm;
+    int step = (u8)(esp->m_Col_a / (w->maxPoints - 1));
+
+    if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
+        pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
+        return;
+    }
+    // PSP: untextured like the GameCube's PASSCLR (its texture slice no / maxPoints along t was unused)
+    GeVtx* gv = ge_imm(&s_m09, GE_QUADS, 4, 0, 0);
+    u32 c = ge_rgba(r, g, b, *a);
+    Esp09Pos(esp, &gv[0], &v[0]);
+    gv[0].c = c;
+    Esp09Pos(esp, &gv[1], &v[1]);
+    gv[1].c = c;
+    *a -= step;
+    c = ge_rgba(r, g, b, *a);
+    Esp09Pos(esp, &gv[2], &v[2]);
+    gv[2].c = c;
+    Esp09Pos(esp, &gv[3], &v[3]);
+    gv[3].c = c;
+}
+
+// Distance between two points.
+f32 GetVecLen(Vec* a, Vec* b)
+{
+    Vec d;
+
+    PSVECSubtract(a, b, &d);
+    return PSVECMag(&d);
+}
+
+// Z-buffer test at the projected position: a hidden trail is cleared when it reappears.
+void Esp09_HideCheck(cEsp* esp0)
+{
+    static f32 Zscale = 1.0f;
+    static f32 Zoffset = 1.0f;
+    static s32 Zs_bias = -5000;
+    static s32 Zs_bias_2 = 0;  // unreferenced 4-byte .sdata word after Zs_bias (name unknown)
+    cEsp09* esp = (cEsp09*)esp0;
+    ESP09_WK* w = &esp->m_Free;
+    Vec v;
+    Vec s;
+    Mtx m;
+    u32 z;
+    s32 zi;
+    f32 nz;
+    f32 inv;
+    f32 m22;
+    f32 m23;
+    f32 zv;
+    u8 old = w->Hide_flg;
+
+    PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m);
+    PSMTXMultVec(m, &esp->m_Pos, &v);
+    PSMTX44MultVec(pG->Camera.ProjMat, &v, &s);
+    s.x = (s.x * 0.5f + 0.5f) * Screen.width;
+    s.y = (-s.y * 0.5f + 0.5f) * Screen.height;
+    nz = v.z + 150.0f;
+    inv = 1.0f / (ZFAR - ZNEAR);
+    m22 = -(ZNEAR) * inv;
+    m23 = -(ZFAR * ZNEAR) * inv;
+    zv = (1.0f / -nz) * ((m23 + m22 * nz) * Zscale) + Zoffset;
+    v.z = nz;
+    zi = (u32)(zv * 16777215.0f);
+    if (s.x >= 0.0f && s.x <= 639.0f && s.y >= 0.0f && s.y <= 527.0f) {
+        GXPixModeSync();
+        GXDrawDone();
+        GXPeekZ((u16)s.x, (u16)s.y, &z);
+        if (zi > (s32)(z - Zs_bias)) {
+            w->Hide_flg = 1;
+        } else {
+            w->Hide_flg = 0;
+        }
+    } else {
+        w->Hide_flg = 1;
+    }
+    if (w->Hide_flg == 0 && old == 1) {
+        Esp09_ClearPrevPos(esp);
+    }
+}
+
+// Point count 4 - Work8[0] clamped to 2..6, flags from Work8[1].
+int cEsp09::SetFreeWork(cEspSeqTbl* pSeq, u32* pRand_seed)
+{
+    ESP09_WK* w = &m_Free;
+
+    w->maxPoints = 4 - pSeq->Work8[0];
+    w->flg = pSeq->Work8[1];
+    if (w->maxPoints <= 1) {
+        w->maxPoints = 2;
+    } else if (w->maxPoints > 6) {
+        w->maxPoints = 6;
+    }
+    return 1;
+}

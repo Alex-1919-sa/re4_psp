@@ -1,0 +1,590 @@
+// em26 module (D:/Bio4/Prog/em26.cpp): a large stationary enemy that waits, roars and bites
+// (em26AtkCk against parts 4) when hurt enough; damage volumes of kind 1/4/5/7 kill it at once.
+
+#include "atari.h"
+#include "light.h"
+#include "dmg.h"
+#include "ctrl.h"
+#include "em26.h"
+#include "em10.h"
+#include "emhit.h"
+#include "em_set.h"
+#include "em_sub.h"
+#include "at_mod.h"
+#include "atari_init.h"
+#include "esp.h"
+#include "motion.h"
+#include "snd.h"
+#include "quake.h"
+#include "pad.h"
+#include "player.h"
+#include "rnd.h"
+#include "global.h"
+#include "math_sub.h"
+#include "db_log.h"
+#include <dolphin/os.h>
+#include "em_mod.h"
+#include "arc/em26.h"
+
+
+typedef void (*Em26Func)(cEm26*);
+
+static void em26_R0_Init(cEm26* em);
+static void em26_R0_Move(cEm26* em);
+static void em26_R1_Wait(cEm26* em);
+static void em26_R1_Atk(cEm26* em);
+static void em26_R0_Damage(cEm26* em);
+static void em26_R1_Dm_Small(cEm26* em);
+static void em26_R0_Die(cEm26* em);
+static void em26_R1_Die_Normal(cEm26* em);
+
+
+// Module entry (SN loader): registers Em26Init as the DOL's enemy constructor (EmInitFunc).
+extern "C" void _prolog()
+{
+    OSReport("em26 prolog Ok\n");
+    EmInitFunc = Em26Init;
+}
+
+// Module exit: nothing to undo.
+extern "C" void _epilog()
+{
+}
+
+// SN loader stub for unresolved imports: nothing.
+extern "C" void _unresolved()
+{
+}
+
+// EmInitFunc of the module: constructs the cEm26 class in the manager's work.
+void Em26Init(cEm* em)
+{
+    new (em) cEm26();
+}
+
+// Per-frame damage check (cEm26::move). An explosion or fire volume kills the cow at once, and a
+// weapon hit takes GetWepDmVal off hp. dmgTotal accumulates the damage for the bite.
+void em26DmCk(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+    YARARE_INFO* part;
+    int near;
+    int dmg;
+    u8 wep;
+
+    if (em->hp > 0) {
+        switch (DmgMgr.hitCheck(&em->pos, 0)) {
+        case DMG_TYPE_FIRE:
+        case DMG_TYPE_FLAME:
+        case DMG_TYPE_LAMP:
+        case DMG_TYPE_ENV_FIRE:
+            em->hp = 0;
+            EmSetDie(em);
+            w->flags |= 0x20;
+            em->setRno(3, 0, 0, 0);
+            return;
+        }
+    }
+    if (em->dmg.m_Flag == 0) {
+        return;
+    }
+    em->dmg.m_Flag = 0;
+    part = em->dmg.m_pDamageYarare;
+    near = 0;
+    if (part->len < 36000000.0f) {
+        near = 1;
+    }
+    wep = em->dmg.m_Wep;
+    if (wep == 0x14) {
+        return;
+    }
+    if (wep == 0x16) {
+        return;
+    }
+    if (wep == 0x17) {
+        return;
+    }
+    if (wep == 0x2A) {
+        return;
+    }
+    if (wep == 0xE) {
+        return;
+    }
+    em->dmg.m_Timer = 1;
+    if (wep == 0x10) {
+        em->dmg.m_Timer = 0x11;
+    }
+    {
+        u32 no = em->dmg.m_Wep;
+
+        dmg = 100;
+        if (no <= 0x2D) {
+            dmg = GetWepDmVal(em, no, near);
+        }
+    }
+    LifeDownSet(em, dmg, 0);
+    w->dmgTotal += dmg;
+    switch (em->dmg.m_Wep) {
+    case 0x2B:
+        EmDmBloodSet2(em, 0x1E, 0, 0, 0, 0);
+        break;
+    case 0x10:
+        EmDmBloodSet2(em, 0x1E, 6, 0, 0, 0);
+        break;
+    case 0xB:
+    case 0xC:
+    case 0x1B:
+    case 0x1D:
+    case 0x27:
+        EmDmBloodSet2(em, 0x1E, 5, 0, 0, 0);
+        break;
+    case 7:
+    case 8:
+    case 0x21:
+        if (near) {
+            CAMERA* cam = &pG->Camera;
+            cParts* p = em->getPartsPtr(0);
+
+            if ((cam->param.Campos.x - p->world.x) * (cam->param.Campos.x - p->world.x)
+                    + (cam->param.Campos.y - p->world.y) * (cam->param.Campos.y - p->world.y)
+                    + (cam->param.Campos.z - p->world.z) * (cam->param.Campos.z - p->world.z) < 4000000.0f) {
+                EmDmBloodSet2(em, 0x1E, 7, 0, 0, 0);
+            } else {
+                EmDmBloodSet2(em, 0x1E, 1, 0, 0, 0);
+            }
+        } else {
+            EmDmBloodSet2(em, 0x1E, 0, 0, 0, 0);
+        }
+        break;
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+    case 4:
+    case 9:
+    case 0xA:
+    case 0x11:
+    case 0x14:
+    case 0x15:
+    case 0x26:
+    case 0x28:
+        EmDmBloodSet2(em, 0x1E, 0, 0, 0, 0);
+        break;
+    case 5:
+    case 6:
+    case 0xD:
+    case 0xE:
+    case 0xF:
+    case 0x12:
+    case 0x13:
+    case 0x29:
+    case 0x2C:
+    case 0x2D:
+    default:
+        EmDmBloodSet2(em, 0x1E, 1, 0, 0, 0);
+        break;
+    }
+    SndCall(8, 0xA, &em->pos, em->id, 0, em);
+    if (em->hp <= 0) {
+        em->setRno(3, 0, 0, 0);
+    } else if (part->parts_no == 5 || part->parts_no == 0x18 || Rnd() % 5 == 0) {
+        em->setRno(2, 0, 0, 0);
+    }
+}
+
+Em26Func Em26_R0_move_tbl[4] = {
+    em26_R0_Init,
+    em26_R0_Move,
+    em26_R0_Damage,
+    em26_R0_Die,
+};
+
+static Em26Func Em26_R1_move_tbl[2] = {
+    em26_R1_Wait,
+    em26_R1_Atk,
+};
+
+static Em26Func Em26_R2_move_tbl[1] = {
+    em26_R1_Dm_Small,
+};
+
+static Em26Func Em26_R3_move_tbl[1] = {
+    em26_R1_Die_Normal,
+};
+
+// Parts index remap of the mirrored motions (cModel::motFlip).
+static u16 em26_flip_tbl[32] = {
+    0, 1, 2, 3, 4, 5, 0xA, 0xB, 0xC, 0xD, 6, 7, 8, 9, 0xE, 0x13,
+    0x14, 0x15, 0x16, 0xF, 0x10, 0x11, 0x12, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0,
+};
+
+// Bite attack (em26AtkCk): range, type, damage, ...
+static ATK_INFO em26_atk_info = { 600.0f, PL_DM_AUTO, 0x12C, 4, 0xA, 0 };
+
+// Per-frame update: damage check, clears the per-frame flags, the R0 table (Init / Move / Damage /
+// Die), then the collision and scenario check and the breath SE.
+void cEm26::move()
+{
+    Em26Work* w = EM26_WK(this);
+
+    if (r_no_0) {
+        em26DmCk(this);
+    }
+    w->flags &= ~0xF;
+    if (r_no_0) {
+        getPartsPtr(1)->scale.x = 1.0f;
+        getPartsPtr(2)->scale.x = 1.0f;
+    }
+    Em26_R0_move_tbl[r_no_0](this);
+    if (r_no_0 == 0xFF) {
+        EmMgr.destroy(this);
+        return;
+    }
+    partsWorldCalc();
+    EmAtCheck(this);
+    atari.move();
+    SatMgr.check(this, 0);
+}
+
+// R0 == 0: creation. Builds the model of type 0 / 1 (ARC 5/6 or 6/7), mirrors half of the cows (flag
+// bit4 -> the 0x41 motion flag), hp from the list (1000 default), IK / lock-on off, hit boxes on the
+// head 5 and tail 0x18, the room's ctrl11 / ctrl12, and starts Wait with the idle motion 8.
+static void em26_R0_Init(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    switch (em->type) {
+    case 0:
+    default:
+        if (em->modelInit(ARC(EM26_BIN_004), ARC(EM26_TPL_005)) == 0) {
+            pLog->err(0, 0, "em26() ModelInit failed.");
+            em->r_no_0 = 0xFF;
+            return;
+        }
+        break;
+    case 1:
+        if (em->modelInit(ARC(EM26_BIN_004), ARC(EM26_TPL_006)) == 0) {
+            pLog->err(0, 0, "em26() ModelInit failed.");
+            em->r_no_0 = 0xFF;
+            return;
+        }
+        break;
+    }
+    em->setStatus(EM_STATUS_ASHLEY_NO_HELP);
+    em->pXFlip = em26_flip_tbl;
+    if (Rnd() & 1) {
+        w->flags |= 0x10;
+    } else {
+        w->flags &= ~0x10;
+    }
+    {
+        static const Vec ofs = { 0.0f, 0.0f, 0.0f };
+        static const Vec size = { 2000.0f, 2000.0f, 2000.0f };
+
+        em->LightInfo.init2(0, 3, &ofs, &size, 2);
+    }
+    em->setTarget(5, 0.0f, 0.0f, 0.0f);
+    if (pG->stage_no == 0 && pG->room_no == 4) {
+        if (em->hp < 0) {
+            em->hp = 1000;
+        }
+    }
+    AtariInit(&em->atari, 0.0f, 750.0f, 650.0f, 350.0f, 1250.0f, 1250.0f, 750.0f, 0, 2, 0);   // COMPILER-DIFF: #1
+    em->Motion.Mot_flag |= 0x02200000;   // PSP port: PS2 off-screen pose skip (motion.cpp)
+    em->setStatus(EM_STATUS_IK_OFF);
+    em->setStatus(EM_STATUS_LOCKOFF);
+    em->atari.m_flag &= ~0x100;
+    em->atari.m_flag |= 0x10;
+    YarareInit(em, 0.0f, -150.0f, -150.0f, 500.0f, 1200.0f, 2, YAT_FLAG_ON | YAT_FLAG_Z_AXIS);
+    YarareAdd(em, &w->hit[0], 0.0f, -50.0f, -100.0f, 300.0f, 350.0f, 5, YAT_FLAG_ON | YAT_FLAG_Z_AXIS);
+    YarareAdd(em, &w->hit[1], 0.0f, 0.0f, -200.0f, 100.0f, 200.0f, 0x18, YAT_FLAG_ON | YAT_FLAG_Z_AXIS);
+    EspDataLoad((u32) ARC(EM26_EFF_007), EFF_EM26, 0);
+    w->flags = 0;
+    w->sndId = 0;
+    w->breathTimer = Rnd() % 60 + 30;
+    w->estTimer = Rnd() % 20 + 10;
+    w->pCtrl11 = GetCtrlCtrl11();
+    w->pCtrl12 = GetCtrlCtrl12();
+    w->x194 = 0;
+    em->setStatus(EM_STATUS_ACTIVE);
+    em->setRno(1, 0, 0, 0);
+    if (w->flags & 0x10) {
+        MotionSetCore(em, &em->Motion, ARC(EM26_MOT_008), 0, 0, 0x41, 0);
+    } else {
+        MotionSetCore(em, &em->Motion, ARC(EM26_MOT_008), 0, 0, 1, 0);
+    }
+    MotionMove(em, 0);
+    em26_R0_Move(em);
+}
+
+// R0 == 1: runs the R1 routine (Em26_R1_move_tbl: Wait, Atk).
+static void em26_R0_Move(cEm26* em)
+{
+    Em26_R1_move_tbl[em->r_no_1](em);
+}
+
+// R1 == 0 Wait: chews (ARC 8), now and then moos (ARC 9, voice 4) with the breath effect every
+// 90..120 frames; once it took more than 500 damage since the last attack and the player stands
+// within 1000 units of its head it bites (Atk 1).
+static void em26_R1_Wait(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    switch (em->r_no_2) {
+    case 0:
+        if (w->flags & 0x10) {
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_008), 0, 0, 0x45, 0);
+        } else {
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_008), 0, 0, 5, 0);
+        }
+        em->r_no_2++;
+    case 1:
+        if (MotionMove(em, 0) && (Rnd() & 3) == 0) {
+            em->r_no_2++;
+        } else {
+            em26BreathSe(em);
+        }
+        break;
+    case 2:
+        if (w->flags & 0x10) {
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_WAIT), 0, 0, 0x41, 0);
+        } else {
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_WAIT), 0, 0, 1, 0);
+        }
+        SndStop(w->sndId, 0);
+        w->sndId = SndCall(8, 4, &em->pos, em->id, 0, em);
+        em->r_no_2++;
+    case 3:
+        if (MotionMove(em, 0)) {
+            em->r_no_2 = 0;
+        }
+        break;
+    }
+    if (w->estTimer) {
+        w->estTimer--;
+    } else {
+        w->estTimer = Rnd() % 30 + 90;
+        EstSet(em, -1, 0, 0, EFF_EM26, 3, 0, ESP_CORE_KIND_NONE, em, 0);
+    }
+    if (w->dmgTotal > 500) {
+        cParts* p = em->getPartsPtr(4);
+
+        if ((p->world.x - pPL->pos.x) * (p->world.x - pPL->pos.x)
+                + (p->world.z - pPL->pos.z) * (p->world.z - pPL->pos.z) < 1000000.0f
+            && fabsf(em->pos.y - pPL->pos.y) < 500.0f) {
+            em->setRno(1, 1, 0, 0);
+        }
+    }
+}
+
+// R1 == 1 Atk: the head butt / bite to the side the player is on (ARC 0xE / 0xF), em26AtkCk on the
+// hit frames, then back to Wait with dmgTotal reset.
+static void em26_R1_Atk(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    switch (em->r_no_2) {
+    case 0: {
+        f32 ang = Muku(&em->pos, &pPL->pos, em->ang.y, PI);
+        int mode = 1;
+
+        if (w->flags & 0x10) {
+            mode = 0x41;
+        }
+        if (ang < 0.0f) {
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_ATK_00E), ARC(EM26_SEQ_ATK_016), 0, mode, 0);
+        } else {
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_ATK_00F), ARC(EM26_SEQ_ATK_017), 0, mode, 0);
+        }
+        w->atkHit = 0;
+        em->r_no_2++;
+    }
+    case 1:
+        if (em->Motion.Seq_old.Free & 1) {
+            em26AtkCk(em);
+        }
+        if (MotionMove(em, 0)) {
+            em->setRno(1, 0, 0, 0);
+        }
+        break;
+    }
+    if (w->estTimer) {
+        w->estTimer--;
+    } else {
+        w->estTimer = Rnd() % 20 + 10;
+        EstSet(em, -1, 0, 0, EFF_EM26, 3, 0, ESP_CORE_KIND_NONE, em, 0);
+    }
+}
+
+// R0 == 2: damage (flag bit3), runs Em26_R2_move_tbl (Dm_Small).
+static void em26_R0_Damage(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    w->flags |= 8;
+    Em26_R2_move_tbl[em->r_no_1](em);
+}
+
+// R0 2 / R1 == 0 Dm_Small: the flinch by hit zone (head ARC 0xA, tail 0xC, body 0xB / 0x10) with the
+// pain voice 8, then back to Wait.
+static void em26_R1_Dm_Small(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    switch (em->r_no_2) {
+    case 0: {
+        YARARE_INFO* part = em->dmg.m_pDamageYarare;
+        int mode = 1;
+        int kind;
+
+        SndStop(w->sndId, 0);
+        w->sndId = SndCall(8, 8, &em->pos, em->id, 0, em);
+        kind = part->parts_no == 5;
+        if (part->parts_no == 0x18) {
+            kind = 2;
+        }
+        if (w->flags & 0x10) {
+            mode = 0x41;
+        }
+        switch ((u32) kind) {
+        case 0:
+        default:
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_DM_SMALL_00A), 0, 0, mode, 0);
+            break;
+        case 1:
+            if (Rnd() & 1) {
+                MotionSetCore(em, &em->Motion, ARC(EM26_MOT_DM_SMALL_00B), 0, 0, mode, 0);
+            } else {
+                MotionSetCore(em, &em->Motion, ARC(EM26_MOT_DM_SMALL_010), 0, 0, mode, 0);
+            }
+            break;
+        case 2:
+            MotionSetCore(em, &em->Motion, ARC(EM26_MOT_DM_SMALL_00C), 0, 0, mode, 0);
+            break;
+        }
+        em->r_no_2++;
+    }
+    case 1:
+        if (MotionMove(em, 0)) {
+            em->setRno(1, 0, 0, 0);
+        }
+        break;
+    }
+}
+
+// R0 == 3: death (flag bit3), runs Em26_R3_move_tbl (Die_Normal).
+static void em26_R0_Die(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    w->flags |= 8;
+    Em26_R3_move_tbl[em->r_no_1](em);
+}
+
+// R0 3 / R1 == 0 Die_Normal: item drop (ITEMSET), the collapse motion ARC 0xD (blend by list slot)
+// with the death voice, the body thud effect / SE on landing; the corpse stays.
+static void em26_R1_Die_Normal(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    switch (em->r_no_2) {
+    case 0: {
+        void* seq;
+        int mode;
+
+        em->clearStatus(EM_STATUS_ACTIVE);
+        em->setStatus(EM_STATUS_ITEMSET);
+        EmSetDropItem(em);
+        EmSetDie(em);
+        switch (em->emset_no % 5) {
+        case 0:
+        default:
+            seq = ARC(EM26_SEQ_DIE_NORMAL_011);
+            break;
+        case 1:
+            seq = ARC(EM26_SEQ_DIE_NORMAL_012);
+            break;
+        case 2:
+            seq = ARC(EM26_SEQ_DIE_NORMAL_013);
+            break;
+        case 3:
+            seq = ARC(EM26_SEQ_DIE_NORMAL_014);
+            break;
+        case 4:
+            seq = ARC(EM26_SEQ_DIE_NORMAL_015);
+            break;
+        }
+        mode = 1;
+        if (w->flags & 0x10) {
+            mode = 0x41;
+        }
+        MotionSetCore(em, &em->Motion, ARC(EM26_MOT_DIE_NORMAL), seq, 0, mode, 0);
+        em->atari.m_flag &= ~0x200;
+        SndStop(w->sndId, 0);
+        w->sndId = SndCall(8, 8, &em->pos, em->id, 0, em);
+        EstSet(em, -1, 0, 0, EFF_EM26, 2, 0, ESP_CORE_KIND_NONE, em, 0);
+        em->r_no_2++;
+    }
+    case 1:
+        if (w->flags & 0x20) {
+            cModelInfo* info;
+
+            for (info = em->pModelInfo; info; info = info->pList) {
+                if (info->color[0] > 0x20) {
+                    info->color[0] -= 0x20;
+                }
+                info->color[2] = info->color[1] = info->color[0];
+            }
+        }
+        if (MotionMove(em, 0)) {
+            cParts* p = em->getPartsPtr(2);
+
+            EstSet(0, -1, &p->world, &em->ang, EFF_EM26, 4, 0, ESP_CORE_KIND_NONE, 0, 0);
+            em->r_no_2++;
+        }
+        break;
+    }
+}
+
+// Breath SE through the room's ctrl11 every breathTimer frames while alive.
+void em26BreathSe(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+
+    if (w->breathTimer) {
+        w->breathTimer--;
+    } else {
+        w->breathTimer = Rnd() % 60 + 30;
+        SndStop(w->sndId, 0);
+        w->sndId = SndCall(8, 6, &em->pos, em->id, 0, em);
+    }
+}
+
+// Bite hit test on the attack frames: the head part 4's sweep against the player (em26_atk_info: 600
+// range, 300 damage), once per attack (atkHit); a hit adds blood and vibration. 1 = hit.
+int em26AtkCk(cEm26* em)
+{
+    Em26Work* w = EM26_WK(em);
+    // Unreferenced constants the original keeps between em26_R1_Atk's pool and this one.
+    static const f32 em26_atk_ofs[5] = { -400.0f, 0.0f, 2000.0f, -500.0f, 400.0f };
+
+    if (w->atkHit) {
+        return 0;
+    }
+    {
+        ATK_INFO* atk = &em26_atk_info;
+        cParts* p = em->getPartsPtr(4);
+        int hit = EmAtkHitCk(atk, &p->world, &p->world_old, 0);
+
+        if (hit) {
+            if (hit & 1) {
+                EmPlBloodSet2(em, &p->world_old, 1, 0x1E, 8);
+                w->atkHit = 1;
+            }
+            QuakeExec(0, 0, 5, 22.0f, 2);
+            VibSetData((VibDataTbl*) CORE_ARC(CORE_VIBRATION), 7, 1);
+            return 1;
+        }
+    }
+    return 0;
+}

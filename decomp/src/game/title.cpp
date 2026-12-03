@@ -1,0 +1,1810 @@
+// game/title: title screen task — logos, demo movies, main menu, omake (Ada / Mercenaries) select and
+// the debug start menu (D:/Bio4/Prog/title.cpp).
+#include "types.h"
+#include "global.h"
+#include "map_obj.h"
+#include "light.h"
+#include "widget.h"
+#include "card.h"
+#include "atari.h"
+#include "sofdec.h"
+#include "id_sys.h"
+#include "fade.h"
+#include "dvd.h"
+#include "main_mem.h"
+#include "main_sub.h"
+#include "main.h"
+#include "pad.h"
+#include "joy.h"
+#include "scheduler.h"
+#include "snd.h"
+#include "mes.h"
+#include "view.h"
+#include "game.h"
+#include "item.h"
+#include "read.h"
+#include "option.h"
+#include "mercenaries.h"
+#include "room_jmp.h"
+#include "stage.h"
+#include "sce.h"
+#include "pl_sub.h"
+#include "eprintf.h"
+#include "title.h"
+#include <string.h>
+#include <dolphin/os.h>
+
+#define KEY_START 0x1000
+
+// Store through a reference (matching helper).
+#line 58
+// Store through a reference (matching helper).
+#line 62
+
+// stage_prev/room_prev written as one u16 through a plain pointer (aliases pG like G_ROOM_ID).
+#define G_ROOM_ID_PREV (*(u16*) &pG->stage_prev)
+
+// Core sub-files use CORE_ARC from global.h; title-screen data below has its own archive.
+
+
+// Fade colours: word constants passed by address (see sscrn.cpp).
+union FadeColor {
+    GXColor c;
+    u32 w;
+};
+
+
+// Read-error report of the original: the condition never holds, only the strings survive.
+#define READ_ERROR(msg)                                           \
+    if (0) {                                                      \
+        OSReport(msg);                                            \
+        OSReport("HALT %s(%d)\n", __FILE__, __LINE__);            \
+    }
+
+void titleInit(TITLE_WORK* w);
+void titleWait(TITLE_WORK* w);
+void titleNintendo(TITLE_WORK* w);
+void titleWarning(TITLE_WORK* w);
+void titleLogo(TITLE_WORK* w);
+void titleMain(TITLE_WORK* w);
+void titleSub(TITLE_WORK* w);
+void titleExit(TITLE_WORK* w);
+void titleSet(TITLE_WORK* w, int time);
+void titleMenuInit(TITLE_WORK* w);
+int titleMenuSelect(TITLE_WORK* w);
+void titleLevelInit(TITLE_WORK* w);
+int titleLevelSelect(TITLE_WORK* w);
+void titleLoop(TITLE_WORK* w);
+void id_color_copy(int src, int dst, u8 type);
+void stageSelectInit(TITLE_WORK* w);
+int stageSelect(TITLE_WORK* w);
+void titleDebugMenu(TITLE_WORK* w);
+
+int TTL_CANCEL_WARNING = 45;
+int TTL_CANCEL_CAPCOM = 120;
+int TTL_CANCEL_CRI = 245;
+static int TTL_CANCEL_DOLBY = 345;
+
+// The title screen task (scheduler slot after boot): allocates the save buffer, item manager, the
+// core / option data, then runs the title state machine (TITLE_WORK Rno0) every frame until
+// titleExit chains into GameTask.
+void Title_task()
+{
+    static void (*titleFuncTbl[8])(TITLE_WORK*) = {
+        titleInit, titleWait, titleNintendo, titleWarning, titleLogo, titleMain, titleSub, titleExit,
+    };
+    TITLE_WORK* w;
+
+    pSaveData = GameSave.alloc();
+    ItemMgr.init();
+    CoreDataRead();
+    OptionDataRead();
+#line 114 "D:/Bio4/Prog/title.cpp"
+    w = (TITLE_WORK*) MEM_CALLOC(sizeof(TITLE_WORK), 1, 13);
+    for (;;) {
+        titleFuncTbl[w->Rno0](w);
+        TaskSleep(1);
+    }
+}
+
+// State 0: 640 x 448 screen, starts reading the title sound bank, id buffers; Status_flg[2] 0x8000
+// = title mode (movies keep the heap).
+void titleInit(TITLE_WORK* w)
+{
+    int req;
+
+    ScreenReSize(640, 448);
+#line 147 "D:/Bio4/Prog/title.cpp"
+    req = DvdReadN("SS/cmn/title.snd", 0, 0, 0, 0, 0x8000, __FILE__, __LINE__);
+    READ_ERROR("title.snd read error!!");
+    // The work fields are written through the reference setters (the order and the ISet/FSet
+    // forms decide the store schedule; found by brute force).
+    (w->req = req);
+    w->Rno0 = 1;
+    w->xC = 0;
+    w->Rno1 = 0;
+    w->scroll = 0;
+    w->scroll_add = 1.5f;
+    StaFlagOn(pG, STA_TITLE);
+    IdAllocBuffer();
+}
+
+// Shows the title logo / background id layout (the alternate one once everything is unlocked,
+// unlock_flg 0x40000000) at animation time `time`.
+void titleSet(TITLE_WORK* w, int counter)
+{
+    IdSys.kill(0xFF, IDC_TITLE);
+    if (!ExtFlagChk(pSys, EXT_HARD_MODE)) {
+        IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 6), 0xFF, IDC_TITLE, 0x13, 6, 0);
+    } else {
+        IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 7), 0xFF, IDC_TITLE, 0x13, 6, 0);
+    }
+    IdSys.setTime(IdSys.unitPtr(0, IDC_TITLE), (s16) counter);
+}
+
+// State 1: waits for the memory card check and the sound bank, loads "SS/<lang>/title.dat" and its
+// textures, then goes to the Nintendo logo — or, when the title was already shown (pRK) straight
+// to the main menu (or the omake menu after an Ada / Mercenaries session).
+void titleWait(TITLE_WORK* w)
+{
+    static char title_dat[] = "SS/___/title.dat";
+
+    switch (w->Rno1) {
+    case 0:
+        if (CardCheckDone() == 1) {
+            int stat = Dvd.ReadCheck(w->req, 0, 0, 0);
+            if (stat == 1) {
+                FadeKill(0);
+                systemVISetBlack(0);
+                w->Rno1 = 1;
+            }
+        }
+        break;
+    case 1:
+        setLangExt3(title_dat + 3);
+#line 210 "D:/Bio4/Prog/title.cpp"
+        w->req = DvdReadN(title_dat, 0, 0, 0, 0, 4, __FILE__, __LINE__);
+        READ_ERROR("%s read error!!");
+        w->Rno1 = 2;
+        break;
+    case 2: {
+        int stat = Dvd.ReadCheck(w->req, 0, 0, (void**) &w->pIdDat);
+        if (stat == 1) {
+            pG->nPrim = 0x20000;
+            primInit();
+            IdTexRoomInit();
+            IdSys.roomInit();
+            IdTexDataLoad(TITLE_ARC_PTR(w->pIdDat, 4), TEX_OWNER_ID_TITLE);
+            {
+                register u8 z asm("r11");  // COMPILER-DIFF: #13 (REG_EQUIV zero reloaded into r11)
+                z = 0;
+                w->Rno0 = 2;
+                w->sndFlag = 1;
+                w->Rno1 = z;
+                w->counter = 0;
+                w->dbg_mode = 0;
+            }
+            if (pRK->logo_skip_enable != 0) {
+                w->Rno0 = 5;
+                w->counter = TTL_START_BIO4;
+                titleSet(w, TTL_START_BIO4);
+                if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+                    w->Rno1_bak = w->Rno1;
+                    w->Rno2_bak = w->Rno2;
+                    w->Rno3_bak = w->Rno3;
+                    w->counter_bak = w->counter;
+                    w->Rno0 = 6;
+                    w->Rno1 = 0;
+                }
+            }
+        }
+        {
+            CAMERA* cam = &pG->Camera;
+            C_MTXPerspective(cam->ProjMat, cam->param.Fovy, 4.0f / 3.0f, ZNEAR, ZFAR);
+            cam->Distance = PSVECDistance(&cam->param.Campos, &cam->param.Target);
+            C_MTXLookAt(cam->v_mat, &cam->param.Campos, &cam->Up, &cam->param.Target);
+        }
+        break;
+    }
+    }
+}
+
+// State 2: fades the Nintendo logo in and out (a second pad skips to the menu).
+void titleNintendo(TITLE_WORK* w)
+{
+    static int wait_cnt = 0;
+    FadeColor c0;
+    FadeColor c1;
+
+    if (PadCheckStatus(&Joy[1]) == 1) {
+        FadeKill(0);
+        w->Rno0 = 5;
+        w->Rno1 = 0;
+        w->counter = TTL_START_BIO4;
+        titleSet(w, TTL_START_BIO4);
+        return;
+    }
+    switch (w->Rno1) {
+    case 0:
+        IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 0xB), 0xFF, IDC_TITLE, 0x13, 6, 0);
+        c0.w = 0x000000FF;
+        c1.w = 0x00000000;
+        FadeSet(0x80000000, &c0.c, &c1.c, 15, 0, 0);
+        wait_cnt = 0;
+        w->Rno1++;
+        break;
+    case 1:
+        if (wait_cnt++ > 60) {
+            c0.w = 0x00000000;
+            c1.w = 0x000000FF;
+            FadeSet(0, &c0.c, &c1.c, 15, 0, 0);
+            w->Rno1++;
+        }
+        break;
+    case 2:
+        if ((Fade[0].flags & 1) == 0) {
+            FadeKill(0);
+            w->Rno1 = 0;
+            w->Rno0 = 3;
+            titleSet(w, w->counter);
+        }
+        break;
+    }
+}
+
+// State 3: the health warning for 105 frames; START (after 45) fades it early.
+void titleWarning(TITLE_WORK* w)
+{
+    ID_UNIT* u = IdSys.unitPtr(0, IDC_TITLE);
+    FadeColor c0;
+    FadeColor c1;
+
+    w->counter++;
+    if (PadCheckStatus(&Joy[1]) == 1) {
+        w->counter = TTL_START_BIO4;
+        w->Rno0 = 5;
+        w->Rno1 = 0;
+        IdSys.setTime(u, (s16) w->counter);
+        return;
+    }
+    switch (w->Rno1) {
+    case 0:
+        if (w->counter > TTL_START_CAPCOM) {
+            w->Rno1 = 0;
+            w->Rno0 = 4;
+        } else if (w->counter > TTL_CANCEL_WARNING) {
+            if (Key.trg & KEY_START) {
+                c0.w = 0x00000000;
+                c1.w = 0x000000FF;
+                FadeSet(0, &c0.c, &c1.c, 15, 0, 0);
+                w->Rno1 = 1;
+            }
+        }
+        break;
+    case 1:
+        if ((Fade[0].flags & 1) == 0) {
+            FadeKill(0);
+            w->counter = TTL_START_CAPCOM;
+            w->Rno1 = 0;
+            w->Rno0 = 4;
+            IdSys.setTime(u, (s16) w->counter);
+        }
+        break;
+    }
+}
+
+// State 4: the Capcom (to 230), CRI (330) and Dolby (585) logos on the id timeline, each
+// skippable with START after its TTL_CANCEL_* frame; the title BGM starts at LOGO_CALL_FRAME.
+void titleLogo(TITLE_WORK* w)
+{
+    ID_UNIT* u = IdSys.unitPtr(0, IDC_TITLE);
+    static u32 LOGO_CALL_FRAME = TTL_CANCEL_DOLBY;
+    FadeColor c0;
+    FadeColor c1;
+
+    w->counter++;
+    switch (w->Rno1) {
+    case 0:
+        if (w->counter > TTL_START_CRI) {
+            w->Rno1 = 2;
+        } else if (w->counter > TTL_CANCEL_CAPCOM) {
+            if (Key.trg & KEY_START) {
+                c0.w = 0x00000000;
+                c1.w = 0x000000FF;
+                FadeSet(0, &c0.c, &c1.c, 15, 0, 0);
+                w->Rno1 = 1;
+            }
+        }
+        break;
+    case 1:
+        if ((Fade[0].flags & 1) == 0) {
+            FadeKill(0);
+            w->counter = TTL_START_CRI;
+            w->Rno1 = 2;
+            IdSys.setTime(u, (s16) w->counter);
+        }
+        break;
+    case 2:
+        if (w->counter > TTL_START_DOLBY) {
+            w->Rno1 = 4;
+        } else if (w->counter > TTL_CANCEL_CRI) {
+            if (Key.trg & KEY_START) {
+                c0.w = 0x00000000;
+                c1.w = 0x000000FF;
+                FadeSet(0, &c0.c, &c1.c, 15, 0, 0);
+                w->Rno1 = 3;
+            }
+        }
+        break;
+    case 3:
+        if ((Fade[0].flags & 1) == 0) {
+            FadeKill(0);
+            w->counter = TTL_START_DOLBY;
+            w->Rno1 = 4;
+            IdSys.setTime(u, (s16) w->counter);
+        }
+        break;
+    case 4:
+        if (w->counter > TTL_START_BIO4) {
+            w->Rno1 = 6;
+        } else if (w->counter > TTL_CANCEL_DOLBY) {
+            if (Key.trg & KEY_START) {
+                c0.w = 0x00000000;
+                c1.w = 0x000000FF;
+                FadeSet(0, &c0.c, &c1.c, 15, 0, 0);
+                w->Rno1 = 5;
+            }
+        }
+        break;
+    case 5:
+        if ((Fade[0].flags & 1) == 0) {
+            FadeKill(0);
+            w->counter = TTL_START_BIO4;
+            w->Rno1 = 6;
+            IdSys.setTime(u, (s16) w->counter);
+        }
+        break;
+    case 6:
+        w->Rno0 = 5;
+        w->Rno1 = 0;
+        break;
+    }
+    if ((u32) w->counter > LOGO_CALL_FRAME && w->sndFlag == 1) {
+        SndCall(6, 4, 0, 0, 0, 0);
+        w->sndFlag = 0;
+    }
+}
+
+// Loads the main menu id layout: 5 entries (new game, Ada, Mercenaries, load, options) once all
+// is unlocked, else 3 (new game, load, options); cursor on "load".
+void titleMenuInit(TITLE_WORK* w)
+{
+    IdSys.kill(0xFF, IDC_TITLE_MENU);
+    if (ExtFlagChk(pSys, EXT_HARD_MODE)) {
+        IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 9), 0xFF, IDC_TITLE_MENU, 0x13, 5, 0);
+        w->menu_num = 5;
+        w->p_menu[0] = IdSys.unitPtr(1, IDC_TITLE_MENU);
+        w->p_menu[1] = IdSys.unitPtr(7, IDC_TITLE_MENU);
+        w->p_menu[2] = IdSys.unitPtr(9, IDC_TITLE_MENU);
+        w->p_menu[3] = IdSys.unitPtr(3, IDC_TITLE_MENU);
+        w->p_menu[4] = IdSys.unitPtr(5, IDC_TITLE_MENU);
+        w->cursor = 3;
+    } else {
+        IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 8), 0xFF, IDC_TITLE_MENU, 0x13, 5, 0);
+        w->menu_num = 3;
+        w->p_menu[0] = IdSys.unitPtr(1, IDC_TITLE_MENU);
+        w->p_menu[1] = IdSys.unitPtr(5, IDC_TITLE_MENU);
+        w->p_menu[2] = IdSys.unitPtr(3, IDC_TITLE_MENU);
+        w->cursor = 1;
+    }
+    w->scroll = 0;
+    w->scroll_add = 1.5f;
+}
+
+// Cursor movement shared by the main menu and the level select.
+#define TITLE_MENU_MOVE(w)                                                                 \
+    {                                                                                      \
+        int old = (w)->cursor;                                                             \
+        if (Key.trg & KEY_UP) {                                                            \
+            (w)->cursor = old - 1;                                                         \
+        }                                                                                  \
+        if (Key.trg & KEY_DOWN) {                                                          \
+            (w)->cursor++;                                                                 \
+        }                                                                                  \
+        (w)->cursor = (w)->cursor < 0 ? 0 : ((w)->cursor > (w)->menu_num - 1 ? (w)->menu_num - 1 : (w)->cursor); \
+        if (old != (w)->cursor) {                                                          \
+            SndCall(0, 10, 0, 0, 0, 0);                                                    \
+        }                                                                                  \
+        {                                                                                  \
+            int i;                                                                         \
+            for (i = 0; i < (w)->menu_num; i++) {                                           \
+                if (i == (w)->cursor) {                                                    \
+                    (w)->p_menu[i]->be_flag |= 8;                                              \
+                } else {                                                                   \
+                    (w)->p_menu[i]->be_flag &= ~8;                                             \
+                }                                                                          \
+            }                                                                              \
+        }                                                                                  \
+        if ((w)->menu_num > 1 && (Key.trg & (KEY_UP | KEY_DOWN))) {                        \
+            int i;                                                                         \
+            for (i = 0; i < (w)->menu_num; i++) {                                           \
+                ID_UNIT* u = (w)->p_menu[i];                                                  \
+                u->timer[3] = 0;                                                           \
+                u->timer[1] = 0;                                                           \
+                u->timer[2] = 0;                                                           \
+                u->timer[0] = 0;                                                           \
+            }                                                                              \
+        }                                                                                  \
+    }
+
+// A on the main menu: returns 1 new game (3-entry menu), 6 new game (5-entry: level select first),
+// 2 Assignment Ada, 3 Mercenaries, 4 load, 5 options; 0 = nothing chosen.
+int titleMenuSelect(TITLE_WORK* w)
+{
+    int ret = 0;
+
+    if (Key.trg & KEY_A) {
+        if (ExtFlagChk(pSys, EXT_HARD_MODE)) {
+            switch (w->cursor) {
+            case 0:
+                ret = 6;
+                break;
+            case 1:
+                ret = 2;
+                break;
+            case 2:
+                ret = 3;
+                break;
+            case 3:
+                ret = 4;
+                break;
+            case 4:
+                ret = 5;
+                break;
+            }
+        } else {
+            switch (w->cursor) {
+            case 0:
+                ret = 1;
+                break;
+            case 1:
+                ret = 4;
+                break;
+            case 2:
+                ret = 5;
+                break;
+            }
+        }
+        return ret;
+    }
+    TITLE_MENU_MOVE(w);
+    return 0;
+}
+
+// Loads the difficulty menu (easy / normal, plus professional when unlocked... 2 or 3 entries).
+void titleLevelInit(TITLE_WORK* w)
+{
+    IdSys.kill(0xFF, IDC_TITLE_MENU);
+    IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 0xA), 0xFF, IDC_TITLE_MENU, 0x13, 5, 0);
+    w->p_menu[0] = IdSys.unitPtr(1, IDC_TITLE_MENU);
+    w->p_menu[1] = IdSys.unitPtr(3, IDC_TITLE_MENU);
+    w->p_menu[2] = IdSys.unitPtr(5, IDC_TITLE_MENU);
+    if (pSys->language == 1) {
+        IdSys.unitPtr(5, IDC_TITLE_MENU)->be_flag &= ~8;
+        IdSys.unitPtr(6, IDC_TITLE_MENU)->be_flag &= ~8;
+        w->menu_num = 2;
+    } else {
+        w->menu_num = 3;
+    }
+    w->cursor = 1;
+}
+
+// A on the difficulty menu sets pG->Game_level (by cursor and language); returns 1 when chosen.
+int titleLevelSelect(TITLE_WORK* w)
+{
+    if (Key.trg & KEY_A) {
+        if (pSys->language == 0) {
+            switch (w->cursor) {
+            case 0:
+                pG->game_mode = 6;
+                break;
+            case 1:
+            default:
+                pG->game_mode = 5;
+                break;
+            case 2:
+                pG->game_mode = 3;
+                break;
+            }
+        } else if (pSys->language == 1) {
+            if (w->cursor == 0) {
+                pG->game_mode = 6;
+            } else {
+                pG->game_mode = 5;
+            }
+        } else {
+            switch (w->cursor) {
+            case 0:
+                pG->game_mode = 6;
+                break;
+            case 1:
+            default:
+                pG->game_mode = 5;
+                break;
+            case 2:
+                pG->game_mode = 3;
+                break;
+            }
+        }
+        return 1;
+    }
+    TITLE_MENU_MOVE(w);
+    return 0;
+}
+
+// State 5, the main menu, which leads to the game, the omake screens, the card, the options or the
+// difficulty select. The demo movies play after 600 idle frames.
+void titleMain(TITLE_WORK* w)
+{
+    static int demo_loop_cnt = 0;
+    FadeColor c0;
+    FadeColor c1;
+
+    pRK->logo_skip_enable = 1;
+    if (!SysFlagChk(pG, SYS_LOAD_GAME) && (ExtFlagChk(pSys, EXT_HARD_MODE))) {
+        titleLoop(w);
+    }
+    switch (w->Rno1) {
+    case 0:
+        titleMenuInit(w);
+        w->Rno1 = 1;
+        demo_loop_cnt = 600;
+        break;
+    case 1: {
+        int sel = titleMenuSelect(w);
+        SysFlagOff(pG, SYS_OMAKE_ADA_GAME);
+        SysFlagOff(pG, SYS_OMAKE_ETC_GAME);
+        switch (sel) {
+        case 1:
+            Snd.room_ok = 1;
+            if (pSys->language == 0) {
+                w->se_id = SndCall(6, 0, 0, 0, 0, 0);
+            } else {
+                w->se_id = SndCall(6, 2, 0, 0, 0, 0);
+            }
+            VibSetData((VibDataTbl*) CORE_ARC(CORE_VIBRATION), 0x10, 1);
+            c0.w = 0x00000000;
+            c1.w = 0x000000FF;
+            FadeSet(0, &c0.c, &c1.c, 90, 0, 0);
+            w->Rno1 = 3;
+            break;
+        case 6:
+            titleLevelInit(w);
+            w->Rno1 = 2;
+            SndCall(0, 4, 0, 0, 0, 0);
+            break;
+        case 2:
+        case 3:
+            switch (sel) {
+            case 2:
+                SysFlagOn(pG, SYS_OMAKE_ADA_GAME);
+                break;
+            case 3:
+                SysFlagOn(pG, SYS_OMAKE_ETC_GAME);
+                break;
+            }
+            w->Rno1_bak = w->Rno1;
+            w->Rno2_bak = w->Rno2;
+            w->Rno3_bak = w->Rno3;
+            w->counter_bak = w->counter;
+            w->Rno0 = 6;
+            w->Rno1 = 0;
+            w->omk_char_no = 0;
+            SndCall(0, 4, 0, 0, 0, 0);
+            break;
+        case 4:
+            w->Rno1 = 7;
+            SndCall(0, 4, 0, 0, 0, 0);
+            break;
+        case 5:
+            IdTexRelease(TEX_OWNER_ID_TITLE);
+            IdSys.kill(0xFF, IDC_TITLE);
+            IdSys.kill(0xFF, IDC_TITLE_MENU);
+            MesData.registData(2, (u8*) CORE_ARC(CORE_MESSAGE));
+            OptScrn.init(1);
+            IdTexDataLoad(CORE_ARC(CORE_COCKPIT_TEXTURE), TEX_OWNER_ID_COCKPIT);
+            IdTexDataLoad(TITLE_ARC_PTR(w->pIdDat, 0xC), TEX_OWNER_ID_EVENT);
+            IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(w->pIdDat, 0xD), 0xFF, IDC_EVENT, 0x13, 5, 0);
+            w->counter_bak = w->counter;
+            w->Rno1 = 4;
+            SndCall(0, 0x33, 0, 0, 0, 0);
+            break;
+        }
+        if (w->Rno1 == 1 && !SysFlagChk(pG, SYS_PUBLICITY_VER)) {
+            if (Key.trg & (KEY_UP | KEY_DOWN)) {
+                demo_loop_cnt = 600;
+            }
+            if (demo_loop_cnt > 0) {
+                demo_loop_cnt--;
+                if (demo_loop_cnt == 0) {
+                    c0.w = 0x00000000;
+                    c1.w = 0x000000FF;
+                    FadeSet(0, &c0.c, &c1.c, 15, 0, 0);
+                    w->Rno2 = 0;
+                    w->Rno1 = 6;
+                }
+            } else {
+                demo_loop_cnt = 600;
+            }
+        }
+        break;
+    }
+    case 2:
+        if (Key.trg & KEY_B) {
+            titleMenuInit(w);
+            w->Rno1 = 1;
+        } else if (titleLevelSelect(w) != 0) {
+            Snd.room_ok = 1;
+            if (pSys->language == 0) {
+                w->se_id = SndCall(6, 0, 0, 0, 0, 0);
+            } else {
+                w->se_id = SndCall(6, 2, 0, 0, 0, 0);
+            }
+            VibSetData((VibDataTbl*) CORE_ARC(CORE_VIBRATION), 0x10, 1);
+            c0.w = 0x00000000;
+            c1.w = 0x000000FF;
+            FadeSet(0, &c0.c, &c1.c, 90, 0, 0);
+            w->Rno1 = 3;
+        }
+        break;
+    case 3:
+        w->Rno0 = 7;
+        break;
+    case 4:
+        if (OptScrn.move() == 1) {
+            IdTexRelease(TEX_OWNER_ID_COCKPIT);
+            IdTexRelease(TEX_OWNER_ID_EVENT);
+            IdSys.kill(0xFF, IDC_EVENT);
+            OptScrn.quit();
+            IdTexDataLoad(TITLE_ARC_PTR(w->pIdDat, 4), TEX_OWNER_ID_TITLE);
+            w->Rno0 = 5;
+            w->Rno1 = 0;
+            w->cursor = 2;
+            w->counter = w->counter_bak;
+            titleSet(w, w->counter_bak);
+        }
+        break;
+    case 5:
+        switch (w->Rno2) {
+        case 0:
+            if ((Fade[0].flags & 1) == 0) {
+                w->Rno2++;
+            }
+            break;
+        case 1:
+            systemVISetBlack(1);
+            FadeKill(0);
+            ScreenReSize(512, 448);
+            Sofdec.Initialize("movie/e3_jpn.sfd", 0);
+            w->Rno2++;
+            break;
+        case 2:
+            if (!Sofdec.IsActive()) {
+                systemVISetBlack(1);
+                ScreenReSize(640, 448);
+                systemVISetBlack(0);
+                c0.w = 0x000000FF;
+                c1.w = 0x00000000;
+                FadeSet(0x80000000, &c0.c, &c1.c, 15, 0, 0);
+                w->Rno2++;
+            }
+            break;
+        case 3:
+            if ((Fade[0].flags & 1) == 0) {
+                w->Rno2 = 0;
+                w->Rno1 = 1;
+            }
+            break;
+        }
+        break;
+    case 6:
+        switch (w->Rno2) {
+        case 0:
+            if ((Fade[0].flags & 1) == 0) {
+                w->Rno2++;
+                w->demo_no = w->demo_no == 0;
+            }
+            break;
+        case 1:
+            systemVISetBlack(1);
+            FadeKill(0);
+            ScreenReSize(512, 448);
+            if (w->demo_no) {
+                Sofdec.Initialize("movie/demo0.sfd", 0);
+            } else {
+                Sofdec.Initialize("movie/demo1.sfd", 0);
+            }
+            w->Rno2++;
+            break;
+        case 2:
+            if (!Sofdec.IsActive()) {
+                systemVISetBlack(1);
+                ScreenReSize(640, 448);
+                systemVISetBlack(0);
+                c0.w = 0x000000FF;
+                c1.w = 0x00000000;
+                FadeSet(0x80000000, &c0.c, &c1.c, 15, 0, 0);
+                w->Rno2++;
+            }
+            break;
+        case 3:
+            if ((Fade[0].flags & 1) == 0) {
+                w->Rno1 = 1;
+            }
+            break;
+        }
+        break;
+    case 7:
+        if (CardLoad() == 1) {
+            w->Rno1 = 3;
+            SysFlagOn(pG, SYS_LOAD_GAME);
+        } else {
+            SysFlagOn(pG, SYS_SOFT_RESET);
+            return;
+        }
+        break;
+    case 8:
+        switch (w->Rno2) {
+        case 0: {
+            ID_UNIT* u = IdSys.unitPtr(0, IDC_TITLE);
+            if (w->counter <= 584) {
+                w->counter = 645;
+            }
+            IdSys.setTime(u, (s16) w->counter);
+            w->dbg_mode = 1;
+            w->Rno2++;
+        }
+        case 1:
+            if (Joy[0].trg & 0x1100) {
+                int zero = 0;  // COMPILER-DIFF: #13 (single-use zero set in another block: update_equiv_regs moves the `li` next to the store, it takes r0 after the x3 temp)
+                w->Rno0 = 7;
+                if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+                    w->Rno2_bak = w->Rno2;
+                    w->Rno1_bak = w->Rno1;
+                    w->Rno3_bak = w->Rno3;
+                    w->counter_bak = w->counter;
+                    w->Rno0 = 6;
+                    w->Rno1 = zero;
+                } else {
+                    Snd.room_ok = 1;
+                    c0.w = 0x00000000;
+                    c1.w = 0x000000FF;
+                    FadeSet(0, &c0.c, &c1.c, 0, 0, 0);
+                }
+            }
+            titleDebugMenu(w);
+            break;
+        }
+        break;
+    }
+    if (w->counter > 54000) {
+        w->counter = 54000;
+    }
+}
+
+// The scrolling title background: drifts left at scroll_add, the stick / d-pad take over its
+// speed (C-stick up / down changes the layer), wrapping at twice the width.
+void titleLoop(TITLE_WORK* w)
+{
+    static f32 width = 900.0f;
+    static f32 zoom_in_limit = 170.0f;
+    ID_UNIT* u;
+
+    IdSys.unitPtr(1, IDC_TITLE)->pos0.x = width * 0.0f;
+    IdSys.unitPtr(2, IDC_TITLE)->pos0.x = width * 1.0f;
+    IdSys.unitPtr(3, IDC_TITLE)->pos0.x = width * -1.0f;
+    IdSys.unitPtr(4, IDC_TITLE)->pos0.x = width * -2.0f;
+    IdSys.unitPtr(5, IDC_TITLE)->pos0.x = width * 2.0f;
+    u = IdSys.unitPtr(6, IDC_TITLE);
+    if (w->scroll == 0) {
+        u->pos0.x -= w->scroll_add;
+        if (Key.on & (KEY_RIGHT | KEY_LEFT)) {
+            w->scroll = 1;
+        }
+    } else {
+        if ((f32) Key.stickX != 0.0f) {
+            f32 spd = (f32) Key.stickX / 59.0f * 3.0f;
+            u->pos0.x -= spd;
+            if (__builtin_fabsf((f32) Key.stickX) > 3.0f) {
+                w->scroll_add = spd;
+            }
+        } else {
+            u->pos0.x -= w->scroll_add;
+        }
+        if (Key.on & 0x00400000) {
+            u->pos0.z -= 5.0f;
+        }
+        if (Key.on & 0x00800000) {
+            u->pos0.z += 5.0f;
+        }
+        u->pos0.z = u->pos0.z < 0.0f ? 0.0f : (u->pos0.z > zoom_in_limit ? zoom_in_limit : u->pos0.z);
+    }
+    if (u->pos0.x > width * 2.0f) {
+        u->pos0.x -= width * 3.0f;
+    }
+    if (u->pos0.x < -width) {
+        u->pos0.x += width * 3.0f;
+    }
+}
+
+// Copies the colour of id unit `src` to unit `dst`.
+void id_color_copy(int src, int dst, u8 idc)
+{
+    ID_UNIT* s = IdSys.unitPtr(src, (ID_CLASS) idc);
+    ID_UNIT* d = IdSys.unitPtr(dst, (ID_CLASS) idc);
+
+    d->col0[0] = s->col0[0];
+    d->col0[1] = s->col0[1];
+    d->col0[2] = s->col0[2];
+    d->col0[3] = s->col0[3];
+    d->curve[2] = s->curve[2];
+}
+
+// State 6, the omake (Ada / Mercenaries) screens: loads "omk_t0/1.dat", the start / back menu
+// (Rno1 3-4; a first Mercenaries start also unlocks the base characters), Mercenaries character
+// select (6-8, locked characters greyed by unlock_flg bits) and stage select (stageSelect), B goes
+// back to the main menu with its saved state (5).
+void titleSub(TITLE_WORK* w)
+{
+    static char omake_dat[] = "SS/___/omk_tX.dat";
+    static void* omk_addr = 0;
+    static u32 snd_id;
+    static int title_snd_wait = 7;
+    int charBit[5] = {4, 4, 6, 5, 7};
+#define OMK_PTR(no) TITLE_ARC_PTR((TitleArc*) omk_addr, no)
+
+    switch (w->Rno1) {
+    case 0:
+        if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+            omake_dat[12] = '0';
+        } else if (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+            omake_dat[12] = '1';
+        }
+        setLangExt3(omake_dat + 3);
+        omk_addr = 0;
+#line 1157 "D:/Bio4/Prog/title.cpp"
+        w->req = DvdReadN(omake_dat, 0, 0, 0, 0, 4, __FILE__, __LINE__);
+        if (w->req == 0) {
+            break;
+        }
+        FadeSetW(0, 5, 0, 0);
+        w->Rno1++;
+        if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME)) {
+            snd_id = SndStrReq(0, 60, 0x80000003, 0, 0, 0.0f);
+        } else if (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+            snd_id = SndStrReq(0, 55, 0x80000003, 0, 0, 0.0f);
+        }
+        break;
+    case 1:
+        if (Dvd.ReadCheck(w->req, &w->data_size, 0, (void**) &w->pOmk) != 0) {
+            omk_addr = w->pOmk;
+            w->Rno1++;
+        }
+        break;
+    case 2:
+        if ((Fade[0].flags & 1) == 0) {
+            w->Rno1++;
+        }
+        break;
+    case 3: {
+        FadeSetW(0x80000000, 5, 0, 0);
+        IdTexDataLoad(OMK_PTR(4), TEX_OWNER_ID_EVENT);
+        IdSys.kill(0xFF, IDC_TITLE);
+        IdSys.kill(0xFF, IDC_TITLE_MENU);
+        IdSys.set((ID_FILE_HEADER*) OMK_PTR(5), 0xFF, IDC_OPTION_BG, 0x13, 5, 0);
+        IdSys.set((ID_FILE_HEADER*) OMK_PTR(6), 0xFF, IDC_OPTION, 0x13, 4, 0);
+        if (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+            if (!ExtFlagChk(pSys, EXT_GET_ADA)) {
+                IdSys.unitPtr(4, IDC_OPTION_BG)->be_flag &= ~8;
+            }
+            if (!ExtFlagChk(pSys, EXT_GET_KLAUSER)) {
+                IdSys.unitPtr(1, IDC_OPTION_BG)->be_flag &= ~8;
+            }
+            if (!ExtFlagChk(pSys, EXT_GET_HUNK)) {
+                IdSys.unitPtr(2, IDC_OPTION_BG)->be_flag &= ~8;
+            }
+            if (!ExtFlagChk(pSys, EXT_GET_WESKER)) {
+                IdSys.unitPtr(3, IDC_OPTION_BG)->be_flag &= ~8;
+            }
+        }
+        w->omk_menu_no = 0;
+        w->Rno1++;
+        break;
+    }
+    case 4:
+        if (Key.trg & KEY_B) {
+            FadeSetW(0, 5, 0, 0);
+            w->Rno1++;
+            SndCall(0, 5, 0, 0, 0, 0);
+            SndStrReq(snd_id, 4, 200, 0);
+        } else if (Key.trg & KEY_A) {
+            if (w->omk_menu_no == 0) {
+                if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+                    w->Rno0 = 7;
+                    FadeSetW(0, 90, 0, 0);
+                    pG->pl_type = 2;
+                    pG->pl_costume = 1;
+                    w->se_id = SndCall(6, 6, 0, 0, 0, 0);
+                    SndStrReq(snd_id, 4, 200, 0);
+                } else if (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+                    if (!ExtFlagChk(pSys, EXT_GET_OMAKE_ETC_GAME)) {
+                        ExtFlagOn(pSys, EXT_GET_OMAKE_ETC_GAME);
+                        {
+                            int ofs;
+                            for (ofs = 0; ofs < 0x10; ofs += 4) {
+                                u8* tbl = (u8*) pSys + 0x10;
+                                *(u32*) ((u32) tbl + ofs) = 0;
+                            }
+                        }
+                        // Index form: the eliminable biv gives check_dbra_loop's bct (insert_bct refuses a
+                        // known count below 3); the integer address keeps the pSys reload in the loop, and
+                        // `i << 2` (not `i * 4`) keeps the table as the first `stwx` operand.
+                        {
+                            int i;
+                            for (i = 0; i < 2; i++) {
+                                u8* tbl = (u8*) pSys + 0x20;
+                                *(u32*) ((u32) tbl + (i << 2)) = 0;
+                            }
+                        }
+                    }
+                    if (DebugTrg(1)) {
+                        ExtFlagOff(pSys, EXT_GET_ADA);
+                        ExtFlagOff(pSys, EXT_GET_KLAUSER);
+                        ExtFlagOff(pSys, EXT_GET_HUNK);
+                        ExtFlagOff(pSys, EXT_GET_WESKER);
+                    }
+                    // Every fade of this function is the FadeSetW inline (its own colour pair at 32/36):
+                    // here `&col.start` is PRE'd across the loops (`addi r29,r1,32`, `mr r4,r29`) while
+                    // `&col.end` stays a hard-register argument set (`addi r5,r1,36` at the call).
+                    FadeSetW(0, 5, 0, 0);
+                    w->omk_char_no = 0;
+                    w->Rno1 = 6;
+                    SndCall(0, 60, 0, 0, 0, 0);
+                }
+            } else {
+                FadeSetW(0, 5, 0, 0);
+                w->Rno1++;
+                SndCall(0, 5, 0, 0, 0, 0);
+                SndStrReq(snd_id, 4, 200, 0);
+            }
+        } else if (Key.trg & (KEY_UP | KEY_DOWN)) {
+            s8 old = w->omk_menu_no;
+            if (Key.trg & KEY_UP) {
+                w->omk_menu_no = 0;
+            } else {
+                w->omk_menu_no = 1;
+            }
+            if (old != w->omk_menu_no) {
+                SndCall(0, 10, 0, 0, 0, 0);
+            }
+        }
+        if (w->omk_menu_no == 0) {
+            IdSys.unitPtr(0, IDC_OPTION)->be_flag |= 8;
+            IdSys.unitPtr(1, IDC_OPTION)->be_flag &= ~8;
+        } else {
+            IdSys.unitPtr(0, IDC_OPTION)->be_flag &= ~8;
+            IdSys.unitPtr(1, IDC_OPTION)->be_flag |= 8;
+        }
+        break;
+    case 5:
+        if ((Fade[0].flags & 1) == 0) {
+            IdTexRelease(TEX_OWNER_ID_EVENT);
+            IdSys.kill(0xFF, IDC_OPTION_BG);
+            IdSys.kill(0xFF, IDC_OPTION);
+            Mem_free(w->pOmk);
+            FadeSetW(0x80000000, 5, 0, 0);
+            w->Rno0 = 5;
+            w->Rno1 = w->Rno1_bak;
+            w->Rno2 = w->Rno2_bak;
+            w->Rno3 = w->Rno3_bak;
+            w->counter = w->counter_bak;
+            titleSet(w, w->counter_bak);
+            titleMenuInit(w);
+        }
+        break;
+    case 6:
+        if ((Fade[0].flags & 1) == 0) {
+            IdTexRelease(TEX_OWNER_ID_EVENT);
+            IdSys.kill(0xFF, IDC_OPTION_BG);
+            IdSys.kill(0xFF, IDC_OPTION);
+            w->Rno1++;
+        }
+        break;
+    case 7: {
+        int i;
+        FadeSetW(0x80000000, 5, 0, 0);
+        IdTexDataLoad(OMK_PTR(4), TEX_OWNER_ID_EVENT);
+        IdSys.set((ID_FILE_HEADER*) OMK_PTR(7), 0xFF, IDC_OPTION, 0x13, 4, 0);
+        for (i = 0; i < 5; i++) {
+            ID_UNIT* u = IdSys.unitPtr(i, IDC_OPTION);
+            u->texNo = i;
+            u->tex_flag |= 2;
+        }
+        w->Rno1++;
+        break;
+    }
+    case 8: {
+        if (!ExtFlagChk(pSys, EXT_GET_ADA)) {
+            id_color_copy(0xFD, 1, IDC_OPTION);
+        } else {
+            id_color_copy(0xFC, 1, IDC_OPTION);
+        }
+        if (!ExtFlagChk(pSys, EXT_GET_KLAUSER)) {
+            id_color_copy(0xFD, 2, IDC_OPTION);
+        } else {
+            id_color_copy(0xFC, 2, IDC_OPTION);
+        }
+        if (!ExtFlagChk(pSys, EXT_GET_HUNK)) {
+            id_color_copy(0xFD, 3, IDC_OPTION);
+        } else {
+            id_color_copy(0xFC, 3, IDC_OPTION);
+        }
+        if (!ExtFlagChk(pSys, EXT_GET_WESKER)) {
+            id_color_copy(0xFD, 4, IDC_OPTION);
+        } else {
+            id_color_copy(0xFC, 4, IDC_OPTION);
+        }
+        if ((Key.on & 0x20000) && w->omk_char_no != 0) {
+            u32 bit = charBit[w->omk_char_no];
+            u32* tbl = &pSys->Extra_flg;
+            tbl[bit >> 5] |= 0x80000000 >> (bit & 0x1F);
+        }
+        if (Key.trg & KEY_B) {
+            FadeSetW(0, 5, 0, 0);
+            w->Rno1++;
+            SndCall(0, 5, 0, 0, 0, 0);
+        } else if (Key.trg & KEY_A) {
+            if (w->omk_char_no != 0) {
+                u32 bit = charBit[w->omk_char_no];
+                u32* tbl = &pSys->Extra_flg;
+                if (!(tbl[bit >> 5] & (0x80000000 >> (bit & 0x1F)))) {
+                    SndCall(0, 5, 0, 0, 0, 0);
+                    break;
+                }
+            }
+            switch (w->omk_char_no) {
+            case 0:
+                pG->pl_type = 0;
+                pG->pl_costume = 1;
+                break;
+            case 1:
+                pG->pl_type = 2;
+                pG->pl_costume = 0;
+                break;
+            case 2:
+                pG->pl_type = 4;
+                pG->pl_costume = 0;
+                break;
+            case 3:
+                pG->pl_type = 3;
+                pG->pl_costume = 0;
+                break;
+            case 4:
+                pG->pl_type = 5;
+                pG->pl_costume = 0;
+                break;
+            }
+            w->Rno1 = 10;
+            w->omk_stage_no = 0;
+            FadeSetW(0, 15, 0, 0);
+            SndCall(0, 0x3F, 0, 0, 0, 0);
+        } else if (Key.rep & (KEY_RIGHT | KEY_LEFT)) {
+            s8 old = w->omk_char_no;
+            if (Key.rep & KEY_LEFT) {
+                w->omk_char_no--;
+            } else {
+                w->omk_char_no++;
+            }
+            w->omk_char_no = w->omk_char_no < 0 ? 4 : (w->omk_char_no > 4 ? 0 : w->omk_char_no);
+            if (old != w->omk_char_no) {
+                SndCall(0, 0x3E, 0, 0, 0, 0);
+            }
+        }
+        {
+            s8 sel = w->omk_char_no;
+            ID_UNIT* a = IdSys.unitPtr(sel, IDC_OPTION);
+            ID_UNIT* b = IdSys.unitPtr(0xFE, IDC_OPTION);
+            ID_UNIT* u;
+            b->pos0 = a->pos0;
+            u = IdSys.unitPtr(5, IDC_OPTION);
+            u->texNo = sel;
+            u->tex_flag |= 2;
+            u = IdSys.unitPtr(6, IDC_OPTION);
+            u->texNo = sel;
+            u->tex_flag |= 2;
+        }
+        if (w->omk_char_no == 0 || FlagChkVar(&pSys->Extra_flg, (u32) charBit[w->omk_char_no])) {
+            id_color_copy(0xFC, 5, IDC_OPTION);
+        } else {
+            id_color_copy(0xFD, 5, IDC_OPTION);
+            IdSys.unitPtr(6, IDC_OPTION)->texNo = 5;
+        }
+        break;
+    }
+    case 9:
+        if ((Fade[0].flags & 1) == 0) {
+            IdTexRelease(TEX_OWNER_ID_EVENT);
+            IdSys.kill(0xFF, IDC_OPTION_BG);
+            IdSys.kill(0xFF, IDC_OPTION);
+            w->Rno1 = 3;
+        }
+        break;
+    case 10:
+        if ((Fade[0].flags & 1) == 0) {
+            IdSys.kill(0xFF, IDC_OPTION_BG);
+            IdSys.kill(0xFF, IDC_OPTION);
+            w->Rno1 = 11;
+        }
+        break;
+    case 11:
+        FadeSetW(0x80000000, 15, 0, 0);
+        w->Rno1 = 12;
+        stageSelectInit(w);
+        break;
+    case 12:
+        if (Key.trg & KEY_B) {
+            w->Rno1 = 6;
+            SndCall(0, 5, 0, 0, 0, 0);
+        } else if (stageSelect(w) != 0) {
+            w->Rno2 = 0;
+            w->Rno1 = 13;
+        }
+        break;
+    case 13:
+        w->Rno2++;
+        if (w->Rno2 == title_snd_wait) {
+            w->se_id = SndCall(6, 8, 0, 0, 0, 0);
+        }
+        if (w->Rno2 > 30) {
+            w->Rno0 = 7;
+            FadeSetW(0, 60, 0, 0);
+            SndStrReq(snd_id, 4, 200, 0);
+        }
+        break;
+    }
+}
+
+// Mercenaries stage select layout, cursor on stage 0.
+void stageSelectInit(TITLE_WORK* w)
+{
+    TitleArc* omk = w->pOmk;
+
+    IdSys.kill(0xFF, IDC_OPTION);
+    IdSys.set((ID_FILE_HEADER*) TITLE_ARC_PTR(omk, 8), 0xFF, IDC_OPTION, 0x13, 4, 0);
+    w->omk_stage_no = 0;
+}
+
+// Mercenaries stage select: d-pad over the 2 x 2 stages (locked ones by unlock_flg), shows the
+// saved high scores per stage; A returns 1.
+int stageSelect(TITLE_WORK* w)
+{
+    int ret = 0;
+    MercSysSaveWork save;
+    int mode;
+
+    if (Key.trg & KEY_A) {
+        ret = 1;
+    } else if (Key.rep & (KEY_UP | KEY_DOWN | KEY_RIGHT | KEY_LEFT)) {
+        s8 old = w->omk_stage_no;
+        if (Key.rep & KEY_UP) {
+            if (old > 1) {
+                w->omk_stage_no -= 2;
+            }
+        } else if (Key.rep & KEY_DOWN) {
+            if (old <= 1) {
+                w->omk_stage_no += 2;
+            }
+        } else if (Key.rep & KEY_LEFT) {
+            if (w->omk_stage_no & 1) {
+                w->omk_stage_no -= 1;
+            }
+        } else if (Key.rep & KEY_RIGHT) {
+            if ((w->omk_stage_no & 1) == 0) {
+                w->omk_stage_no += 1;
+            }
+        }
+        w->omk_stage_no = w->omk_stage_no < 0 ? 3 : (w->omk_stage_no > 3 ? 0 : w->omk_stage_no);
+        if (old != w->omk_stage_no) {
+            SndCall(0, 0x3E, 0, 0, 0, 0);
+        }
+    }
+    {
+        int i;
+        for (i = 0; i < 4; i++) {
+            ID_UNIT* u = IdSys.unitPtr(i + 0x11, IDC_OPTION);
+            u->texNo = i;
+            u->tex_flag |= 2;
+        }
+    }
+    {
+        int i;
+        for (i = 0; i < 4; i++) {
+            ID_UNIT* u = IdSys.unitPtr(i + 0x21, IDC_OPTION);
+            if (w->omk_stage_no == i) {
+                u->be_flag &= ~8;
+            } else {
+                u->be_flag |= 8;
+            }
+        }
+    }
+    IdSys.unitPtr(0x31, IDC_OPTION)->be_flag &= ~8;
+    IdSys.unitPtr(0x32, IDC_OPTION)->be_flag &= ~8;
+    IdSys.unitPtr(0x33, IDC_OPTION)->be_flag &= ~8;
+    IdSys.unitPtr(0x34, IDC_OPTION)->be_flag &= ~8;
+    if (ret == 1) {
+        ID_UNIT* u = IdSys.unitPtr(w->omk_stage_no + 0x31, IDC_OPTION);
+        u->be_flag |= 8;
+        IdSys.setTime(u, 0);
+    }
+    {
+        ID_UNIT* u;
+        u = IdSys.unitPtr(1, IDC_OPTION);
+        if (ExtFlagChk(pSys, EXT_GET_ADA)) {
+            u->be_flag &= ~8;
+        } else {
+            u->be_flag |= 8;
+        }
+        u->texNo = 0;
+        u->tex_flag |= 2;
+        u = IdSys.unitPtr(2, IDC_OPTION);
+        if (ExtFlagChk(pSys, EXT_GET_KLAUSER)) {
+            u->be_flag &= ~8;
+        } else {
+            u->be_flag |= 8;
+        }
+        u->texNo = 1;
+        u->tex_flag |= 2;
+        u = IdSys.unitPtr(3, IDC_OPTION);
+        if (ExtFlagChk(pSys, EXT_GET_HUNK)) {
+            u->be_flag &= ~8;
+        } else {
+            u->be_flag |= 8;
+        }
+        u->texNo = 2;
+        u->tex_flag |= 2;
+        u = IdSys.unitPtr(4, IDC_OPTION);
+        if (ExtFlagChk(pSys, EXT_GET_WESKER)) {
+            u->be_flag &= ~8;
+        } else {
+            u->be_flag |= 8;
+        }
+        u->texNo = 3;
+        u->tex_flag |= 2;
+        // The target's `li r30,0` sits right before MercSysGetSaveWork; a plain `mode = 0` there lets
+        // jump1 turn the first `if` into a store-flag (`xori/subfic/adde`: reg_set_last finds the
+        // constant), earlier it is hoisted. A mask cse cannot fold (no nonzero-bits logic) is not a
+        // constant for jump1; combine folds it to `(set mode 0)` (no REG_EQUAL note) after cse2.
+        // COMPILER-DIFF: #13 (constant spelled as a combine-folded mask)
+        mode = ((u32) u >> 16) & 0xFFFF0000;
+    }
+    {
+        MercSysGetSaveWork(&save);
+        if (pG->pl_type == 2) {
+            mode = 1;
+        }
+        if (pG->pl_type == 4) {
+            mode = 2;
+        }
+        if (pG->pl_type == 3) {
+            mode = 3;
+        }
+        if (pG->pl_type == 5) {
+            mode = 4;
+        }
+        int i;
+        int rank;
+        for (i = 0; i < 4; i++) {
+            int j;
+            rank = save.rank[mode][i];
+            if (rank == 0) {
+                IdSys.unitPtr(i * 16 + 0x40, IDC_OPTION)->be_flag &= ~8;
+            } else {
+                IdSys.unitPtr(i * 16 + 0x40, IDC_OPTION)->be_flag |= 8;
+            }
+            for (j = 0; j < 5; j++) {
+                if (j < rank) {
+                    IdSys.unitPtr(i * 16 + 0x41 + j, IDC_OPTION)->be_flag |= 8;
+                } else {
+                    IdSys.unitPtr(i * 16 + 0x41 + j, IDC_OPTION)->be_flag &= ~8;
+                }
+            }
+            // A do-while(0) body (a macro in the original): its loop depth weights the two
+            // `save.stage[i].score` reads so the `i * 12` giv outranks `rank` in global-alloc (r28/r27).
+            do {
+            if (save.stage[i].score == 0) {
+                for (j = 0; j < 8; j++) {
+                    IdSys.unitPtr(i * 16 + 0x80 + j, IDC_OPTION)->be_flag &= ~8;
+                }
+            } else {
+                ID_UNIT* u = IdSys.unitPtr(i * 16 + 0x88, IDC_OPTION);
+                u->be_flag |= 8;
+                u->tex_flag |= 2;
+                IdSetNum(&IdSys, i * 16 + 0x81, IDC_OPTION, save.stage[i].score, 9999999, 7, 0);
+            }
+            } while (0);
+        }
+    }
+    return ret;
+}
+
+static cRoomJmp* pRj;
+
+// State 7, leaving the title: chooses the start room — a new game starts at stage 1's first room
+// (debug menu picks otherwise), a load restores the save (CardLoad, System_flg 0x100 continue),
+// Ada / Mercenaries start at their rooms with the chosen character / stage; sets the new-game
+// flag (System_flg 0x2000), the next position and chains into GameTask.
+void titleExit(TITLE_WORK* w)
+{
+    if (!SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+        if (!SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+            pG->pl_type = 0;
+            pG->game_costume = 0;
+        }
+    }
+    if (!SysFlagChk(pG, SYS_LOAD_GAME)) {
+        if (!SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+            if (!SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+                pRj = new cRoomJmp(roomInfoAddr);
+                w->Stage = pG->stage_no;
+                w->Room[w->Stage] = pRj->getRoomIdx(pG->stage_no, pG->room_no);
+                w->JumpPoint = pG->JumpPoint;
+                w->em_list_no = checkEmListNo(pRj->getRoomInfo(w->Stage, w->Room[w->Stage])->roomNo);
+                w->load_no = 1;
+                w->menu_x = 340;
+                w->menu_y = 60;
+                w->se_id = 0;
+                while (!(Joy[0].trg & 0x1100)) {
+                    titleDebugMenu(w);
+                    TaskSleep(1);
+                }
+                G_ROOM_ID = pRj->getRoomInfo(w->Stage, w->Room[w->Stage] + w->JumpPoint)->roomNo;
+                pG->JumpPoint = w->JumpPoint;
+                pG->em_list_no = w->em_list_no;
+                if (pG->em_list_no > 3) {
+                    ScfFlagOn(pG, SCF_R206_ASHLEY_RESCUE);
+                } else if (pG->em_list_no > 2) {
+                    ScfFlagOn(pG, SCF_R204_ASHLEY_SPLIT);
+                }
+                switch (w->c_pos) {
+                case 1:
+                    if (CardLoad() == 1) {
+                        SysFlagOn(pG, SYS_LOAD_GAME);
+                    } else {
+                        SysFlagOn(pG, SYS_SOFT_RESET);
+                    }
+                    return;
+                case 2:
+                    G_ROOM_ID = 0x120;
+                    pG->JumpPoint = 0;
+                    pG->pl_type = 0;
+                    break;
+                case 0x12:
+                    ExtFlagOn(pSys, EXT_HARD_MODE);
+                    SysFlagOn(pG, SYS_SOFT_RESET);
+                    return;
+                }
+                if (!SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+                    if (!SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+                        PlSetCostume();
+                    }
+                }
+                if (pG->pl_type == 0 && pG->game_costume == 0) {
+                    if ((pG->stage_no == 1 && pG->room_no == 0x20) || (pG->stage_no == 1 && pG->room_no == 0)
+                        || (pG->stage_no == 1 && pG->room_no == 1) || (pG->stage_no == 1 && pG->room_no == 3)
+                        || (pG->stage_no == 1 && pG->room_no == 6)) {
+                        pG->pl_costume = 0;
+                    } else {
+                        pG->pl_costume = 1;
+                        ScfFlagOn(pG, SCF_R106_EVENT);
+                    }
+                }
+                if (pG->stage_no == 2) {
+                    DbgFlagOn(pG, DBG_START_ST2);
+                    if (pG->room_id != 0x200) {
+                        ScfFlagOn(pG, SCF_ST2_IN);
+                    }
+                } else if (pG->stage_no == 3) {
+                    DbgFlagOn(pG, DBG_START_ST3);
+                    ScfFlagOn(pG, SCF_ST3_IN);
+                    if (pG->room_id == 0x333) {
+                        DbgFlagOn(pG, DBG_START_LAST);
+                    }
+                }
+                switch (pG->stage_no) {
+                case 0:
+                    break;
+                case 1:
+                    ScfFlagOn(pG, SCF_ST1_MAP_DAY);
+                    break;
+                case 2:
+                    ScfFlagOn(pG, SCF_ST1_MAP_DAY);
+                    ScfFlagOn(pG, SCF_ST1_MAP_NIGHT);
+                    if (pG->stage_no != 2 || pG->room_no != 0 || pG->JumpPoint != 0) {
+                        ScfFlagOn(pG, SCF_ST2_IN);
+                    }
+                    break;
+                }
+                pRj->getRoomInfo(pG->stage_no, pG->JumpPoint + pRj->getRoomIdx(pG->stage_no, pG->room_no))->setNextPos();
+                delete pRj;
+                if (pG->pl_type == 6) {
+                    pG->pl_type = 0;
+                    StaFlagOn(pG, STA_SUB_ASHLEY);
+                }
+            }
+        }
+    }
+    {
+        u8 point = 0;
+        DbgFlagOff(pG, DBG_APP_USE_DBMEM);
+        if (!SysFlagChk(pG, SYS_LOAD_GAME)) {
+            SysFlagOn(pG, SYS_NEW_GAME);
+        }
+        G_ROOM_ID_PREV = 0xFFF;
+        pG->em_list_no = -1;
+        if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+            G_ROOM_ID = 0x405;
+            pG->JumpPoint = point;
+            pG->Part = point;
+            pG->pl_pos.x = 28450.0f;
+        pG->pl_pos.y = -16798.0f;
+        pG->pl_pos.z = -40000.0f;
+        pG->pl_ang_y = -2.49f;
+        } else if (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+        switch (w->omk_stage_no) {
+        case 0:
+            G_ROOM_ID = 0x400;
+            pG->JumpPoint = point;
+            pG->Part = point;
+            pG->pl_pos.x = -12400.0f;
+            pG->pl_pos.y = 2576.0f;
+            pG->pl_pos.z = 31080.0f;
+            pG->pl_ang_y = 2.486f;
+            break;
+        case 1:
+            G_ROOM_ID = 0x402;
+            pG->JumpPoint = point;
+            pG->Part = point;
+            pG->pl_pos.x = 21035.0f;
+            pG->pl_pos.y = 3065.0f;
+            pG->pl_pos.z = -26370.0f;
+            pG->pl_ang_y = -1.53f;
+            break;
+        case 2:
+            G_ROOM_ID = 0x403;
+            pG->JumpPoint = point;
+            pG->Part = point;
+            pG->pl_pos.x = 31558.0f;
+            pG->pl_pos.y = 8314.0f;
+            pG->pl_pos.z = 38823.0f;
+            pG->pl_ang_y = 2.345f;
+            break;
+        case 3:
+            G_ROOM_ID = 0x404;
+            pG->JumpPoint = point;
+            pG->Part = point;
+            pG->pl_pos.x = -640.0f;
+            pG->pl_pos.y = 0.0f;
+            pG->pl_pos.z = -15890.0f;
+            pG->pl_ang_y = 3.13f;
+            break;
+        }
+        } else {
+            pG->pl_pos = pG->NextPos;
+            pG->pl_ang_y = pG->NextY;
+            G_ROOM_ID = pG->RoomNo_next;
+            pG->Part = pG->Part_next;
+        }
+    }
+    if (w->se_id != 0) {
+        while (SndEndCheck(w->se_id) == 0) {
+            TaskSleep(1);
+        }
+    }
+    IdTexRelease(TEX_OWNER_ID_TITLE);
+    IdTexRelease(TEX_OWNER_ID_EVENT);
+    IdSys.roomInit();
+    primFree();
+    if (w->pIdDat) {
+        Mem_free(w->pIdDat);
+        w->pIdDat = 0;
+    }
+    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+        Mem_free(w->pOmk);
+    }
+    StaFlagOff(pG, STA_TITLE);
+    IdFreeBuffer();
+    Mem_free(w);
+    systemVISetBlack(1);
+    ScreenReSize(512, 448);
+    TaskChain(GameTask, 0);
+}
+
+// Debug start menu (title): stage / room / point, player type, costume, level and mode, edited
+// with the pad and shown with eprintf; writes the choice into pG before titleExit.
+void titleDebugMenu(TITLE_WORK* w)
+{
+    static char* title_debug_tbl[21] = {
+        "DEBUG GAME", "LOAD GAME", "NEW GAME", "STAGE", "ROOM", "JUMP_POINT", "EM_LIST", "PAGE",
+        "ENEMY SET", "ETC SET", "SOUND MODE", "SCENARIO", "USE DBMEM", "SHOOT MODE", "PL COSTUME",
+        "LANGUAGE", "EFF_COUNTRY", "GAME_COUNTRY", "OMAKE GAME", "GAME LEVEL", "CAPTION",
+    };
+    static char* pl_type_tbl[7] = {"LEON", "ASHLEY", "ADA", "HUNK", "KLAUSER", "WESKER", "LEON+ASHLEY"};
+    static char* sound_mode[3] = {"MONO", "STEREO", "DPL2"};
+    static char* shoot_mode[3] = {"OFF", "PHOTO", "VIDEO"};
+    static char* language_tbl[8] = {"JPN", "USA", "ENG", "GER", "FRA", "ESP", "ITA", "KOR"};
+    static char* game_mode_tbl[7] = {"DEFAULT", "VERY_EASY", "2", "EASY", "3", "NORMAL", "HARD"};
+    CRoomInfo* info;
+    s16 x;
+    s16 y;
+    int i;
+    int lines = 21;
+    s8 no;
+    int num;
+
+    if (Joy[0].on & 0x00200000) {
+        w->menu_x += 4;
+    }
+    if (Joy[0].on & 0x00100000) {
+        w->menu_x -= 4;
+    }
+    if (Joy[0].on & 0x00400000) {
+        w->menu_y += 4;
+    }
+    if (Joy[0].on & 0x00800000) {
+        w->menu_y -= 4;
+    }
+    x = w->menu_x;
+    y = w->menu_y;
+    info = pRj->getRoomInfo(w->Stage, w->Room[w->Stage] + w->JumpPoint);
+    if (pRj->checkRoomNo(w->Stage, w->Room[w->Stage]) == w->Room[w->Stage]) {
+        eprintf(x, y - 16, 4, 0, "%s", info->name);
+    }
+    for (i = 0; i < lines; i++) {
+        int col = 0;
+        if (i == w->c_pos) {
+            col = 6;
+        }
+        eprintf(x, y + i * 16, col, 0, "%s", title_debug_tbl[i]);
+    }
+    eprintf(x - 8, y + w->c_pos * 16, 0, 0, ">");
+    y -= 16;
+    eprintf(x + 96, y += 16, 4, 0, "%s", pl_type_tbl[pG->pl_type]);
+    eprintf(x + 96, y += 16, 4, 0, "");
+    eprintf(x + 96, y += 16, 4, 0, "");
+    eprintf(x + 96, y += 16, 4, 0, "%x", w->Stage);
+    eprintf(x + 96, y += 16, 4, 0, "%02x", info->room);
+    eprintf(x + 96, y += 16, 4, 0, "%x", w->JumpPoint);
+    eprintf(x + 96, y += 16, 4, 0, "%s", getEmListDbgName(w->em_list_no));
+    eprintf(x + 96, y += 16, 4, 0, "%d", pG->debug_mode);
+    eprintf(x + 96, y += 16, 4, 0, "%s", (DbgFlagChk(pG, DBG_NO_ENEMY)) ? "OFF" : "ON");
+    eprintf(x + 96, y += 16, 4, 0, "%s", (DbgFlagChk(pG, DBG_NO_ETC_SET)) ? "OFF" : "ON");
+    eprintf(x + 96, y += 16, 4, 0, "%s", sound_mode[pSys->SndMode]);
+    eprintf(x + 96, y += 16, 4, 0, "%s", (DbgFlagChk(pG, DBG_NO_SCE_EXE)) ? "OFF" : "ON");
+    eprintf(x + 96, y += 16, 4, 0, "%s", (DbgFlagChk(pG, DBG_APP_USE_DBMEM)) ? "ON" : "OFF");
+    eprintf(x + 96, y += 16, 4, 0, "%s", shoot_mode[(s8) pG->shooting_mode]);
+    eprintf(x + 96, y += 16, 4, 0, "%d", pG->game_costume);
+    eprintf(x + 96, y += 16, 4, 0, "%s", language_tbl[pSys->language]);
+    eprintf(x + 96, y += 16, 4, 0, "%s", language_tbl[pSys->eff_country]);
+    eprintf(x + 96, y += 16, 4, 0, "%s", language_tbl[pG->game_country]);
+    if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+        eprintf(x + 96, y += 16, 4, 0, "ADA GAME");
+    } else if (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
+        eprintf(x + 96, y += 16, 4, 0, "ETC GAME");
+    } else {
+        y += 16;
+    }
+    eprintf(x + 96, y += 16, 4, 0, "%s", game_mode_tbl[pG->game_mode]);
+    eprintf(x + 96, y += 16, 4, 0, "%s", (DbgFlagChk(pG, DBG_CAPTION_OFF)) ? "OFF" : "ON");
+
+    if (Joy[0].rep & 0x00080008) {
+        w->c_pos--;
+    }
+    if (Joy[0].rep & 0x00040004) {
+        w->c_pos++;
+    }
+    w->c_pos = w->c_pos < 0 ? lines - 1 : (w->c_pos > lines - 1 ? 0 : w->c_pos);
+    switch (w->c_pos) {
+    case 0:
+        if (Joy[0].trg & 0x00020002) {
+            pG->pl_type = (pG->pl_type + 1) % 7;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            pG->pl_type = (pG->pl_type + 6) % 7;
+        }
+        break;
+    case 1:
+        if (Joy[0].rep & 0x00020002) {
+            w->load_no++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            w->load_no--;
+        }
+        w->load_no = w->load_no == 0 ? 10 : (w->load_no > 10 ? 1 : w->load_no);
+        break;
+    case 2:
+        break;
+    case 3:
+        if (Joy[0].rep2 & 0x00020002) {
+            w->Stage = pRj->getNextStageNo(w->Stage, 1);
+            w->JumpPoint = 0;
+            w->em_list_no = checkEmListNo(pRj->getRoomInfo(w->Stage, w->Room[w->Stage])->roomNo);
+        }
+        if (Joy[0].rep2 & 0x00010001) {
+            w->Stage = pRj->getNextStageNo(w->Stage, -1);
+            w->JumpPoint = 0;
+            w->em_list_no = checkEmListNo(pRj->getRoomInfo(w->Stage, w->Room[w->Stage])->roomNo);
+        }
+        no = pRj->checkRoomNo(w->Stage, w->Room[w->Stage]);
+        if (no >= 0) {
+            w->Room[w->Stage] = no;
+        }
+        break;
+    case 4:
+        if (Joy[0].rep2 & 0x00020002) {
+            w->Room[w->Stage] = pRj->getNextRoomNo(w->Stage, w->Room[w->Stage], 1);
+            w->JumpPoint = 0;
+            w->em_list_no = checkEmListNo(pRj->getRoomInfo(w->Stage, w->Room[w->Stage])->roomNo);
+        }
+        if (Joy[0].rep2 & 0x00010001) {
+            w->Room[w->Stage] = pRj->getNextRoomNo(w->Stage, w->Room[w->Stage], -1);
+            w->JumpPoint = 0;
+            w->em_list_no = checkEmListNo(pRj->getRoomInfo(w->Stage, w->Room[w->Stage])->roomNo);
+        }
+        break;
+    case 5:
+        no = pRj->getRoomInfo(w->Stage, w->Room[w->Stage])->room;
+        if (Joy[0].rep2 & 0x00020002) {
+            if (pRj->getPointNum(w->Stage, no) - 1 == w->JumpPoint) {
+                w->JumpPoint = 0;
+            } else {
+                w->JumpPoint = pRj->getNextPointNo(w->Stage, no, w->JumpPoint, 1);
+            }
+        }
+        if (Joy[0].rep2 & 0x00010001) {
+            if (w->JumpPoint == 0) {
+                w->JumpPoint = pRj->getPointNum(w->Stage, no) - 1;
+            } else {
+                w->JumpPoint = pRj->getNextPointNo(w->Stage, no, w->JumpPoint, -1);
+            }
+        }
+        w->JumpPoint = w->JumpPoint < 0 ? 0 : (w->JumpPoint > pRj->getPointNum(w->Stage, no) - 1 ? pRj->getPointNum(w->Stage, no) - 1 : w->JumpPoint);
+        break;
+    case 6:
+        num = w->em_list_no;
+        if (Joy[0].rep & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].rep & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > getEmListNum() - 1 ? getEmListNum() - 1 : num);
+        w->em_list_no = num;
+        break;
+    case 7:
+        if (Joy[0].rep & 0x00020002) {
+            pG->debug_mode++;
+        }
+        if (Joy[0].rep & 0x00010001) {
+            pG->debug_mode--;
+        }
+        pG->debug_mode = pG->debug_mode < 0 ? 24 : (pG->debug_mode > 24 ? 0 : pG->debug_mode);
+        break;
+    case 8:
+        if (Joy[0].trg & 0x00030003) {
+            DbgFlagXor(pG, DBG_NO_ENEMY);
+        }
+        break;
+    case 9:
+        if (Joy[0].trg & 0x00030003) {
+            DbgFlagXor(pG, DBG_NO_ETC_SET);
+        }
+        break;
+    case 10: {
+        int old;
+        num = pSys->SndMode;
+        old = num;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > 2 ? 2 : num);
+        if (num != old) {
+            pSys->SndMode = num;
+            SndSetOutputMode(pSys->SndMode, 0);
+        }
+        break;
+    }
+    case 11:
+        if (Joy[0].trg & 0x00030003) {
+            DbgFlagXor(pG, DBG_NO_SCE_EXE);
+        }
+        break;
+    case 12:
+        break;
+    case 13:
+        num = (s8) pG->shooting_mode;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > 2 ? 2 : num);
+        pG->shooting_mode = num;
+        break;
+    case 14:
+        num = pG->game_costume;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > 1 ? 1 : num);
+        pG->game_costume = num;
+        break;
+    case 15:
+        num = pSys->language;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > 7 ? 7 : num);
+        pSys->language = num;
+        break;
+    case 16:
+        num = pSys->eff_country;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > 7 ? 7 : num);
+        pSys->eff_country = num;
+        break;
+    case 17:
+        num = pG->game_country;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num < 0 ? 0 : (num > 7 ? 7 : num);
+        pG->game_country = num;
+        break;
+    case 18:
+        break;
+    case 19:
+        num = pG->game_mode;
+        if (Joy[0].trg & 0x00020002) {
+            num++;
+        }
+        if (Joy[0].trg & 0x00010001) {
+            num--;
+        }
+        num = num <= 0 ? 1 : (num > 6 ? 6 : num);
+        pG->game_mode = num;
+        break;
+    case 20:
+        if (Joy[0].trg & 0x00030003) {
+            DbgFlagXor(pG, DBG_CAPTION_OFF);
+        }
+        break;
+    }
+}
