@@ -1,6 +1,6 @@
 # RE4 PSP port (based on the GameCube decompilation)
 
-`decomp/` is a git submodule of https://github.com/adonis-singh/re4 (G4BE08, the Nov 25 2004 review build), pinned; local PSP changes are allowed. Everything for the PSP lives in `port/`; `build/` is generated and never committed (it also holds
+`decomp/` is a git submodule: the fork https://github.com/bruder-grimm/re4_psp (branch `psp-port`) of https://github.com/adonis-singh/re4 (G4BE08, the Nov 25 2004 review build). PSP changes to the game code are committed there; commit them in `decomp/`, push, then commit the new pointer here. Everything for the PSP lives in `port/`; `build/` is generated and never committed (it also holds
 the converted game data). Start with `STATE.md` (state and next steps) and `CLAUDE.md`; workflows are in
 `.claude/skills/`.
 

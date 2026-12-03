@@ -1,3 +1,4 @@
 [submodule "decomp"]
 	path = decomp
-	url = https://github.com/adonis-singh/re4.git
+	url = https://github.com/bruder-grimm/re4_psp.git
+	branch = psp-port
