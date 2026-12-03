@@ -1,6 +1,6 @@
 # RE4 PSP port (based on the GameCube decompilation)
 
-`decomp/` is a git submodule: the fork https://github.com/bruder-grimm/re4_psp (branch `psp-port`) of https://github.com/adonis-singh/re4 (G4BE08, the Nov 25 2004 review build). PSP changes to the game code are committed there; commit them in `decomp/`, push, then commit the new pointer here. Everything for the PSP lives in `port/`; `build/` is generated and never committed (it also holds
+This repository (https://github.com/bruder-grimm/re4_psp, branch `main`) holds everything. `decomp/` is the GameCube decompilation https://github.com/adonis-singh/re4 (G4BE08, the Nov 25 2004 review build), merged in as a git subtree with its history; PSP changes to the game code are committed in place. Upstream updates: `git fetch upstream && git merge -X subtree=decomp upstream/master`. Everything for the PSP lives in `port/`; `build/` is generated and never committed (it also holds
 the converted game data). Start with `STATE.md` (state and next steps) and `CLAUDE.md`; workflows are in
 `.claude/skills/`.
 
@@ -33,7 +33,7 @@ port/tools/run.sh -l 120 smoke
 | `docs/cpu-plan.md`, `docs/perf-steps.md` | CPU reduction plan and step lists (PS2 vs GC hot functions) |
 | `docs/me.md` | Media Engine worker, ME/GE safety rules |
 | `docs/ps2_assets.md` | PS2 disc formats as an asset source (PS2 rooms plan, section 7) |
-| `decomp/` | the GameCube decompilation (submodule, local PSP edits allowed) |
+| `decomp/` | the GameCube decompilation (git subtree of adonis-singh/re4, PSP edits committed in place) |
 | `port/glue/` | SDK replacement: OS, threads, DVD, pad, audio (`snd.c`, `mus.c`), movies (`mov.c`), ME (`me*.c`), GX on the GE (`gx.c` + `gx_*.h`), native renderer (`nr.h`) |
 | `port/src/psp/` | port-side game code: static REL loader, OSAlloc, compat |
 | `port/pspsys/` | PSP entry point, boot stub, heap size |

@@ -5,7 +5,7 @@ description: Change RE4 game code for the PSP port without touching decomp/: lit
 
 # Patching game code
 
-`decomp/` is a submodule on our fork (bruder-grimm/re4_psp, branch `psp-port`); direct edits are allowed (CLAUDE.md), commit + push them there. prep.py copies it to `build/tree/` and rewrites it there.
+`decomp/` is part of this repo (git subtree of adonis-singh/re4); direct edits are allowed (CLAUDE.md). prep.py copies it to `build/tree/` and rewrites it there.
 
 ## 1. Literal patches: prep.py `PATCHES`
 

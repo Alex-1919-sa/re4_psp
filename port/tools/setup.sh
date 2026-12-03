@@ -3,7 +3,7 @@
 #  - checks the pspdev toolchain (~/pspdev or $PSPDEV), PPSSPP (PPSSPPSDL.app), Dolphin (optional)
 #  - builds the macOS helpers (port/tools/mac/*.swift) into build/bin: winid, hidkey, sbs, sheet
 #  - points PPSSPP's memory stick folder GAME/RE4PSP at this checkout: disc -> build/disc_snd, re4.gcm -> $RE4_GCM
-#  - says what is missing: the decomp submodule, the converted data (conv.py)
+#  - says what is missing: the decomp sources, the converted data (conv.py)
 # RE4_GCM: your GameCube disc 1 image (G4BE08), default ~/Downloads/re4_g4be08/disc1.gcm
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -17,7 +17,7 @@ echo "toolchain / apps:"
 [ -d /Applications/Dolphin.app ] && ok "Dolphin (reference screenshots)" || no "Dolphin (optional)"
 command -v swiftc >/dev/null && ok swiftc || no "swiftc (Xcode command line tools)"
 echo "sources / data:"
-[ -f decomp/configure.py ] && ok "decomp submodule" || no "decomp: git submodule update --init (downloads github.com/adonis-singh/re4)"
+[ -f decomp/configure.py ] && ok "decomp sources" || no "decomp/ missing: this checkout is incomplete"
 [ -f "$GCM" ] && ok "disc image $GCM" || no "disc image $GCM (set RE4_GCM)"
 [ -f build/disc_snd/etc/core.das ] && ok "converted data build/disc_snd" || no "converted data: python3 port/tools/conv.py \"$GCM\" (long)"
 echo "helpers:"

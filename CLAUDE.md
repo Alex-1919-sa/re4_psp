@@ -28,10 +28,10 @@ Rules from the user (always):
 - No runtime conversion and no interpreters. Data is converted offline; the PSP uses it as is.
 - Never commit game data (disc images, `build/`, `.ge` sidecars, converted files, game screenshots).
 - Commit only when asked.
-- Downloads (including `git submodule update`, pip) need the user's OK.
+- Downloads (including `git fetch upstream`, pip) need the user's OK.
 - `decomp/` may be edited directly (user, 2026-11-12), e.g. for the PSP render-setup rewrite. prep.py PATCHES must still apply
   after such edits; small fixes can still go through PATCHES / `func_patches.py`.
-  Inspect the submodule diff: it now includes intentional native renderer changes as well as possible case collisions.
+  `decomp/` is a git subtree in this repo. macOS case collisions (`src/Tools` vs `src/tools`) show 3 files as modified: never commit those.
 - Device runs over psplink are autonomous (`port/tools/device/`, skill `re4-psp-release` section 0): verify in PPSSPP
   first, then run. Memory-stick packages for the user still go with a numbered list (copy / press / bring back / success).
 - PPSSPP numbers are relative only (222 MHz, ~5 MB more memory than a PSP).
