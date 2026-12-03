@@ -6,10 +6,12 @@
 #include <pspkernel.h>
 #include <pspthreadman.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include "glue.h"
 
 #define MAXT 96
-#define PSP_STACK (128 * 1024)
+#define PSP_STACK (32 * 1024)   /* 2026-11-19: was 128 KB; peak 3 KB measured (memmap.c, village) */
 
 typedef struct {
     void *os;                      /* the game's OSThread */
@@ -19,6 +21,7 @@ typedef struct {
     void *(*func)(void *);
     void *param;
     void *queue;                   /* the OSThreadQueue it sleeps on */
+    void *op_ra; int op;           /* hang dump: the last OS call made on this thread (1 suspend 2 resume 3 sleep 4 wakeup) and its caller */
 } GThread;
 
 static GThread th[MAXT];
@@ -85,9 +88,11 @@ void *OSGetCurrentThread(void)
     return os;
 }
 
+void re4_fpu_noexc(void);
 static int entry(SceSize args, void *argp)
 {
     (void)args;
+    re4_fpu_noexc();
     GThread *g = *(GThread **)argp;
     void *r = g->func(g->param);
     (void)r;
@@ -144,6 +149,7 @@ s32 OSResumeThread(void *t)
     glue_lock();
     GThread *g = by_os(t);
     if (!g) { glue_unlock(); return 0; }
+    g->op = 2; g->op_ra = __builtin_return_address(0);
     s32 prev = g->suspend;
     if (g->suspend > 0 && --g->suspend == 0) {
         os_state(g, g->queue ? OS_WAITING : OS_RUNNING);
@@ -182,15 +188,70 @@ s32 OSResumeThread(void *t)
 }
 
 /* suspends another thread now, or (when it waits for the big lock) once it has the lock: see OSSuspendThread */
+/* newlib's locks (malloc, stdio: LwMutexes, pspsdk libcglue) wrapped with a per-thread count, taken before the mutex.
+ * A thread kernel-suspended while it held one froze every later malloc / printf: on a real PSP the task that suspended
+ * the main thread then blocked on that lock for good (2026-11-11; PPSSPP never hit it). suspend_other defers the
+ * suspend of a thread inside libc to the moment it leaves (libc_leave), when it holds none. */
+#define NLIBC (MAXT + 16)                 /* all OSThreads plus main/VI/DVD/music/audio glue threads */
+static struct { SceUID uid; volatile int depth; } libc_th[NLIBC];
+static volatile int *libc_depth_of(SceUID u, int add)
+{
+    int st = sceKernelCpuSuspendIntr();
+    for (int i = 0; i < NLIBC; i++) if (libc_th[i].uid == u) { volatile int *d = &libc_th[i].depth; sceKernelCpuResumeIntr(st); return d; }
+    if (!add) { sceKernelCpuResumeIntr(st); return 0; }
+    for (int i = 0; i < NLIBC; i++) if (!libc_th[i].uid) { libc_th[i].uid = u; sceKernelCpuResumeIntr(st); return &libc_th[i].depth; }
+    sceKernelCpuResumeIntr(st);
+    return 0;
+}
+u32 glue_n_libc;                       /* libc lock takes (gx.c prof calls line) */
+static void libc_enter(void)
+{
+    glue_n_libc++;
+    SceUID u = sceKernelGetThreadId();
+    int st = sceKernelCpuSuspendIntr();
+    for (int i = 0; i < NLIBC; i++) if (libc_th[i].uid == u) { ++libc_th[i].depth; sceKernelCpuResumeIntr(st); return; }
+    for (int i = 0; i < NLIBC; i++) if (!libc_th[i].uid) { libc_th[i].uid = u; libc_th[i].depth = 1; sceKernelCpuResumeIntr(st); return; }
+    sceKernelCpuResumeIntr(st);
+    glue_fatal("libc lock table full\n");
+}
+static void libc_leave(void)
+{
+    SceUID u = sceKernelGetThreadId();
+    int st = sceKernelCpuSuspendIntr(), zero = 0;
+    for (int i = 0; i < NLIBC; i++) if (libc_th[i].uid == u) {
+        if (--libc_th[i].depth == 0) { libc_th[i].uid = 0; zero = 1; }
+        break;
+    }
+    sceKernelCpuResumeIntr(st);
+    if (zero && pending_any) {
+        extern int glue_lock_held_by_me(void);
+        if (!glue_lock_held_by_me()) glue_suspend_point();   /* a suspend that came while it was inside libc */
+    }
+}
+int sceKernelLockLwMutex(SceLwMutexWorkarea *w, int c, unsigned int *t);
+int sceKernelTryLockLwMutex(SceLwMutexWorkarea *w, int c);
+int sceKernelUnlockLwMutex(SceLwMutexWorkarea *w, int c);
+void __retarget_lock_acquire(struct __lock *l) { libc_enter(); sceKernelLockLwMutex((SceLwMutexWorkarea *)l, 1, 0); }
+void __retarget_lock_acquire_recursive(struct __lock *l) { libc_enter(); sceKernelLockLwMutex((SceLwMutexWorkarea *)l, 1, 0); }
+int __retarget_lock_try_acquire(struct __lock *l) { libc_enter(); int r = sceKernelTryLockLwMutex((SceLwMutexWorkarea *)l, 1); if (r) libc_leave(); return r; }
+int __retarget_lock_try_acquire_recursive(struct __lock *l) { libc_enter(); int r = sceKernelTryLockLwMutex((SceLwMutexWorkarea *)l, 1); if (r) libc_leave(); return r; }
+void __retarget_lock_release(struct __lock *l) { sceKernelUnlockLwMutex((SceLwMutexWorkarea *)l, 1); libc_leave(); }
+void __retarget_lock_release_recursive(struct __lock *l) { sceKernelUnlockLwMutex((SceLwMutexWorkarea *)l, 1); libc_leave(); }
+
+/* suspends another thread now (the GameCube switches away from it at once), unless it waits for the big lock or is
+ * inside libc: then it stops itself (glue_suspend_point) once it has the lock / has left libc */
 static void suspend_other(GThread *g)
 {
     SceKernelThreadInfo ti;
     ti.size = sizeof ti;
-    if (sceKernelReferThreadStatus(g->uid, &ti) >= 0 && (ti.status & PSP_THREAD_WAITING) && ti.waitId == glue_lock_uid()) {
+    int st = sceKernelCpuSuspendIntr();                     /* the check and the suspend in one piece */
+    volatile int *d = libc_depth_of(g->uid, 0);
+    if ((d && *d > 0) || (sceKernelReferThreadStatus(g->uid, &ti) >= 0 && (ti.status & PSP_THREAD_WAITING) && ti.waitId == glue_lock_uid())) {
         if (!g->pending) { g->pending = 1; pending_any++; }
     } else {
         sceKernelSuspendThread(g->uid);
     }
+    sceKernelCpuResumeIntr(st);
 }
 
 s32 OSSuspendThread(void *t)
@@ -198,6 +259,7 @@ s32 OSSuspendThread(void *t)
     glue_lock();
     GThread *g = by_os(t);
     if (!g) { glue_unlock(); return 0; }
+    g->op = 1; g->op_ra = __builtin_return_address(0);
     s32 prev = g->suspend++;
     os_state(g, OS_READY);
     if (prev == 0 && g->started) {
@@ -244,10 +306,16 @@ void OSSleepThread(void *q)
     GThread *g = by_uid(me);
     if (!g) { glue_unlock(); OSGetCurrentThread(); glue_lock(); g = by_uid(me); }
     g->queue = q;
+    g->op = 3; g->op_ra = __builtin_return_address(0);
     os_state(g, OS_WAITING);
     SceUID w = g->wake;
     glue_unlock();
+    /* the GameCube keeps the interrupt state per thread: a caller inside OSDisableInterrupts may sleep, and other
+     * threads run meanwhile. Sleeping with the big lock still held stopped the vblank thread (tour r226 -> r227,
+     * 2026-11-20): give every level up while asleep. */
+    int d = glue_lock_release_all();
     sceKernelWaitSema(w, 1, 0);
+    glue_lock_restore(d);
 }
 
 void OSWakeupThread(void *q)
@@ -292,17 +360,17 @@ void OSCancelThread(void *t)
 }
 
 s32 OSEnableScheduler(void) { return 0; }
-s32 OSDisableScheduler(void) { return 0; }
 
 /* ------------------------------------------------------------------ semaphores */
 /* Woken in priority order: the GameCube wakes every waiter and the highest-priority one takes the count. The task
  * scheduler relies on it: the main thread and the game task both wait on scheduler.cpp's Sema, and a scenario task's
  * TaskSleep must wake the game task (higher priority), not the main thread that has waited longer (FIFO). */
 typedef struct { void *os; SceUID uid; } GSema;
-static GSema sem[64];
+static GSema *sem;
+static u32 nsem;
 static SceUID sema_of(void *s)
 {
-    for (int i = 0; i < 64; i++) if (sem[i].os == s) return sem[i].uid;
+    for (u32 i = 0; i < nsem; i++) if (sem[i].os == s) return sem[i].uid;
     return -1;
 }
 void OSInitSemaphore(void *s, s32 count)
@@ -310,29 +378,43 @@ void OSInitSemaphore(void *s, s32 count)
     glue_lock();
     SceUID u = sema_of(s);
     if (u >= 0) sceKernelDeleteSema(u);
-    for (int i = 0; i < 64; i++)
-        if (sem[i].os == s || !sem[i].os) { sem[i].os = s; sem[i].uid = sceKernelCreateSema("re4_sema", 0x100 /* priority order */, count, 0x7FFFFFFF, 0); break; }
+    u32 i;
+    for (i = 0; i < nsem; i++) if (sem[i].os == s) break;
+    if (i == nsem) {
+        GSema *p = realloc(sem, (nsem + 1) * sizeof *sem);
+        if (!p) { glue_unlock(); glue_fatal("OSInitSemaphore: registry allocation failed\n"); return; }
+        sem = p; nsem++;
+    }
+    sem[i].os = s;
+    sem[i].uid = sceKernelCreateSema("re4_sema", 0x100 /* priority order */, count, 0x7FFFFFFF, 0);
+    if (sem[i].uid < 0) { glue_unlock(); glue_fatal("OSInitSemaphore: create failed %08x\n", sem[i].uid); return; }
     *(s32 *)s = count;
     glue_unlock();
 }
 s32 OSWaitSemaphore(void *s)
 {
-    SceUID u = sema_of(s);
+    glue_lock(); SceUID u = sema_of(s); glue_unlock();
     if (u < 0) return -1;
     glue_lock();
     GThread *g = by_uid(sceKernelGetThreadId());
     if (g) os_state(g, OS_WAITING);                  /* a thread that resumed us may go on (glue_itask_wait) */
     glue_unlock();
-    sceKernelWaitSema(u, 1, 0);
+    int d = glue_lock_release_all();                 /* a caller inside OSDisableInterrupts: see OSSleepThread */
+    int r = sceKernelWaitSema(u, 1, 0);
+    glue_lock_restore(d);
     if (g) { glue_lock(); os_state(g, OS_RUNNING); glue_unlock(); }
-    return --*(s32 *)s + 1;
+    if (r < 0) return -1;
+    glue_lock(); s32 c = --*(s32 *)s; glue_unlock();
+    return c + 1;              /* SDK returns the value before the successful wait */
 }
 s32 OSSignalSemaphore(void *s)
 {
-    SceUID u = sema_of(s);
-    if (u < 0) return -1;
+    glue_lock(); SceUID u = sema_of(s);
+    if (u < 0) { glue_unlock(); return -1; }
+    int r = sceKernelSignalSema(u, 1);
+    if (r < 0) { glue_unlock(); return -1; }
     s32 c = (*(s32 *)s)++;
-    sceKernelSignalSema(u, 1);
+    glue_unlock();
     return c;
 }
 
@@ -355,12 +437,49 @@ void glue_itask_wait(void *t)
     glue_lock_restore(d);
 }
 
-/* test log: each new caller of TaskSleep, once (where a task waits) */
-void glue_sleep_trace(void *ra)
+
+/* hang dump (io.c watchdog): every game thread's glue state and kernel state */
+void glue_lock_dump(void);
+void glue_ge_hang_dump(void);
+void glue_thread_dump(void)
 {
-    static void *seen[64];
-    static int n;
-    for (int i = 0; i < n; i++) if (seen[i] == ra) return;
-    if (n < 64) seen[n++] = ra;
-    glue_log("sleep: caller %p\n", ra);
+    glue_log("hang: no frame for 8 s; main uid %08x; threads:\n", main_uid);
+    for (int i = 0; i < MAXT; i++) {
+        GThread *g = &th[i];
+        if (!g->used) continue;
+        SceKernelThreadInfo ti;
+        ti.size = sizeof ti;
+        int r = g->uid > 0 ? sceKernelReferThreadStatus(g->uid, &ti) : -1;
+        SceKernelSemaInfo si;
+        si.size = sizeof si;
+        int rs = g->wake > 0 ? sceKernelReferSemaStatus(g->wake, &si) : -1;
+        glue_log("hang: %d uid %08x %s os %p susp %d started %d selfwait %d pending %d queue %p op %d at %p | kstatus %x wait %d id %08x prio %d | wake %d waiters %d\n",
+                 i, g->uid, r >= 0 ? ti.name : "?", g->os, g->suspend, g->started, g->selfwait, g->pending, g->queue, g->op, g->op_ra,
+                 r >= 0 ? ti.status : -1, r >= 0 ? ti.waitType : -1, r >= 0 ? ti.waitId : 0, r >= 0 ? ti.currentPriority : -1,
+                 rs >= 0 ? si.currentCount : -1, rs >= 0 ? si.numWaitThreads : -1);
+    }
+    {   /* every kernel thread (2026-11-20: device-only title hang): who waits on what */
+        SceUID ids[64]; int cnt = 0;
+        sceKernelGetThreadmanIdList(SCE_KERNEL_TMID_Thread, ids, 64, &cnt);
+        for (int i = 0; i < cnt && i < 64; i++) {
+            SceKernelThreadInfo ti; ti.size = sizeof ti;
+            if (sceKernelReferThreadStatus(ids[i], &ti) < 0) continue;
+            char wn[32] = "";
+            SceKernelSemaInfo si; si.size = sizeof si;
+            if (ti.waitType == 3 && sceKernelReferSemaStatus(ti.waitId, &si) >= 0) snprintf(wn, sizeof wn, "%s cnt %d", si.name, si.currentCount);
+            glue_log("hang: k %08x %-16s status %x wait %d id %08x %s prio %d\n", ids[i], ti.name, ti.status, ti.waitType, ti.waitId, wn, ti.currentPriority);
+        }
+    }
+    glue_lock_dump();
+    glue_ge_hang_dump();
+    glue_log_flush();
+}
+
+/* datactrl.cpp busy waits (load / ARAM transfer done): on the GameCube an interrupt preempts the loop; here a spinning
+ * higher-priority task starved the task holding the big lock that the load needed (tour r226 -> r227, 2026-11-20). */
+void glue_spin_yield(void)
+{
+    int d = glue_lock_release_all();
+    sceKernelDelayThread(100);
+    glue_lock_restore(d);
 }

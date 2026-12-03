@@ -13,18 +13,24 @@ extern char glue_root[128];
 
 PSP_MODULE_INFO("re4", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
-PSP_HEAP_SIZE_KB(8192);    /* the C heap (operator new, newlib); the rest stays free for the SDK glue (OSAlloc arena, ARAM, ...) */
+PSP_MAIN_THREAD_STACK_SIZE_KB(64);   /* 2026-11-19: default 256; peak 2 KB measured (memmap.c) */
+#include "heap_kb.h"
+PSP_HEAP_SIZE_KB(RE4_HEAP_KB);    /* the C heap (operator new, newlib); the rest stays free for the SDK glue (OSAlloc arena, ARAM, ...) */
 
 int re4_game_main(void);
 void glue_thread_init_main(void);   /* port/glue/thread.c: the game's main thread as an OSThread */
 
+void re4_fpu_noexc(void);   /* port/glue/os.c */
+void me_exit(void);         /* port/glue/me.c: the ME worker loop ends */
 static int game_thread(SceSize args, void *argp)
 {
     (void)args; (void)argp;
+    re4_fpu_noexc();
     glue_log("re4: game thread started\n");
     glue_thread_init_main();
     int r = re4_game_main();
     glue_log("re4: re4_game_main returned %d\n", r);
+    me_exit();
     glue_log_flush();
     sceKernelExitGame();
     return 0;
@@ -37,6 +43,7 @@ static int exit_cb(int a, int b, void *c)
     glue_log("re4: exit (HOME menu)\n");
     glue_log_flush();
     glue_volatile_release();
+    me_exit();
     sceKernelExitGame();
     return 0;
 }
@@ -50,7 +57,7 @@ static int cb_thread(SceSize args, void *argp)
 
 int main(int argc, char **argv)
 {
-    scePowerSetClockFrequency(333, 333, 166);   /* full speed */
+    if (scePowerGetCpuClockFrequency() < 333) scePowerSetClockFrequency(333, 333, 166);   /* full speed; keep a CFW overclock (e.g. 405 MHz) */
     if (argc > 0 && argv[0]) {                   /* the EBOOT's folder (ms0: on a memory stick, ef0: on a PSP Go) */
         const char *sl = strrchr(argv[0], '/');
         size_t n = sl ? (size_t)(sl - argv[0] + 1) : 0;
@@ -60,9 +67,23 @@ int main(int argc, char **argv)
              glue_root, (unsigned)(sceKernelTotalFreeMemSize() >> 10), (unsigned)(sceKernelMaxFreeMemSize() >> 10),
              scePowerGetCpuClockFrequency());
     glue_log_flush();                            /* the first lines reach the card even if the boot freezes */
+    {   /* the real clock without touching it (2026-11-26: the old check set 222 MHz and restored the getter's value, which could
+         * lower a CFW overclock). 64 dependent addu per pass + 3 loop instructions = 67 cycles at 1 instruction per cycle
+         * (pipeline forwarding, no memory access); gx.c prof_report logs the exact value from the COP0 cycle counter. */
+        u64 t0 = sceKernelGetSystemTimeWide();
+        u32 x = 0;
+        for (int i = 0; i < 20000; i++)
+            __asm__ volatile(".rept 64\n addu %0, %0, %0\n .endr" : "+r"(x));
+        u32 us = (u32)(sceKernelGetSystemTimeWide() - t0);
+        glue_log("re4: clock getter cpu %d bus %d MHz; timed loop %u us = ~%u MHz\n", scePowerGetCpuClockFrequency(),
+                 scePowerGetBusClockFrequency(), (unsigned)us, us ? (unsigned)(20000u * 67u / us) : 0u);
+    }
+    { int re4_bufs_init(void); if (!re4_bufs_init()) { glue_log_flush(); return 1; } }   /* port/src/psp/gcram.c: 9.4 MB of buffers, outside the 32 MB PRX image limit */
+    { void me_init(void); me_init(); }          /* MIST first: it restarts the ME; the AV modules load after it (me.c) */
+    { void glue_snd_init(void); glue_snd_init(); }   /* sound on unless nosound.txt (snd.c) */
     SceUID cb = sceKernelCreateThread("re4_exit_cb", cb_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, 0);
     if (cb >= 0) sceKernelStartThread(cb, 0, 0);
-    SceUID th = sceKernelCreateThread("re4_game", game_thread, 0x28 /* GameCube priority 16 */, 1024 * 1024, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0);
+    SceUID th = sceKernelCreateThread("re4_game", game_thread, 0x28 /* GameCube priority 16 */, 256 * 1024 /* 2026-11-19: was 1 MB; peak 4 KB measured (memmap.c) */, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0);
     if (th < 0) { glue_log("re4: cannot create the game thread (%08x)\n", th); glue_log_flush(); return 1; }
     sceKernelStartThread(th, 0, 0);
     sceKernelWaitThreadEnd(th, 0);

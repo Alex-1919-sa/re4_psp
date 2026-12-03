@@ -22,7 +22,13 @@ int printf(const char *, ...);
 int sscanf(const char *, const char *, ...);
 extern unsigned char re4_lc[];
 extern int re4_sound_off;
-extern unsigned char re4_snd_sub_buf[];   /* port/src/psp/gcram.c: etc/memcard.das (SndMem.sub_adr) */        /* port/src/psp/compat.cpp: RE4 Lite cut, 1 = sound off */   /* port/src/psp/lc.cpp: the locked-cache stand-in */
+extern int re4_snd_nomus;
+extern int re4_snd_str;                    /* port/src/psp/compat.cpp: 1 = streamed music on (snd.c music player) */
+void re4_mus_prep(int slot, int blk, int str_no, unsigned rate, unsigned flag, unsigned samples, unsigned lptop_nbl, unsigned lpend_nbl);
+void *re4_mus_voice(int slot, int ch);
+int re4_mus_ready(int slot);
+void re4_mus_seek(int slot, unsigned native_sample);
+extern unsigned char *re4_snd_sub_buf;   /* port/src/psp/gcram.c: etc/memcard.das (SndMem.sub_adr) */        /* port/src/psp/compat.cpp: RE4 Lite cut, 1 = sound off */   /* port/src/psp/lc.cpp: the locked-cache stand-in */
 void qsort(void *, __SIZE_TYPE__, __SIZE_TYPE__, int (*)(const void *, const void *));
 #ifdef __cplusplus
 }
@@ -32,13 +38,18 @@ void qsort(void *, __SIZE_TYPE__, __SIZE_TYPE__, int (*)(const void *, const voi
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern unsigned char re4_gcram[];
+extern unsigned char *re4_m_low, *re4_m_main;   /* port/glue/os.c re4_bufs_init */
 extern unsigned char re4_gc_lowmem[];
 #ifdef __cplusplus
 }
 #endif
-#define RE4_GC_BASE 0x80350000u
-#define RE4_GC(a) ((unsigned long)re4_gcram + ((unsigned long)(a) - RE4_GC_BASE))
+/* PSP memory: no GameCube RAM image. Two blocks taken at start: re4_m_low = DVD buffers + sound data (0x80350000..),
+ * re4_m_main = option / player / weapon archives + the game heap (0x807AC000..0x817F4000, heap end + RE4_HEAP_EXTRA).
+ * The GX FIFO, the XFBs and the GC core window (0x803F0000..0x807AC000) do not exist: they map to re4_m_low. */
+#define RE4_HEAP_EXTRA 0x200000u
+#define RE4_GC(a) ((unsigned long)(a) >= 0x807AC000u \
+    ? (unsigned long)re4_m_main + ((unsigned long)(a) - 0x807AC000u) + ((unsigned long)(a) == 0x817F4000u ? RE4_HEAP_EXTRA : 0) \
+    : (unsigned long)re4_m_low + ((unsigned long)(a) < 0x803F0000u ? (unsigned long)(a) - 0x80350000u : 0))
 /* a real address on the PSP (user RAM incl. the uncached alias is not needed: the game never makes those) */
 #define RE4_PTR_LO 0x08000000u
 #define RE4_PTR_HI 0x0BFFFFFFu
@@ -54,29 +65,10 @@ template <class T> inline signed long re4_s32(T v) { return (signed long)v; }
 /* a u32 that holds either a pointer or a small number (ordering-table tags, relocated offsets): "a real address?" */
 inline signed long re4_s32p(unsigned long v) { return (v >= RE4_PTR_LO && v <= RE4_PTR_HI) ? -1 : (signed long)v; }
 #endif
-/* GX vertex capture (port/glue/gx.c): prep.py turns `GXWGFifo->f32 = v` into `re4_wg.f32 = v`, which appends v in
- * big-endian byte order like the GameCube FIFO, so immediate vertices and the disc's display lists decode alike. */
+/* GX write-gather stores (prep.py: `GXWGFifo->f32 = v` -> `re4_wg.f32 = v`): only dead or debug code still has them
+ * (dbmodule, sofdec, filter00/02/04); live draws emit GE vertices (port/glue/ge_imm.h, 2026-11-26). A plain sink. */
 #ifdef __cplusplus
-extern "C" unsigned char *re4_gxw;
-#else
-extern unsigned char *re4_gxw;
-#endif
-#ifdef __cplusplus
-template <class T, int N> struct Re4WgPort {
-    void operator=(T v) volatile
-    {
-        union { T t; unsigned char b[N]; } u;
-        u.t = v;
-        unsigned char *p = re4_gxw;
-        for (int i = 0; i < N; i++) p[i] = u.b[N - 1 - i];
-        re4_gxw = p + N;
-    }
-};
-struct Re4Wg {
-    Re4WgPort<unsigned char, 1> u8; Re4WgPort<signed char, 1> s8;
-    Re4WgPort<unsigned short, 2> u16; Re4WgPort<short, 2> s16;
-    Re4WgPort<unsigned int, 4> u32; Re4WgPort<int, 4> s32; Re4WgPort<float, 4> f32;
-};
+struct Re4Wg { unsigned char u8; signed char s8; unsigned short u16; short s16; unsigned int u32; int s32; float f32; };
 static volatile Re4Wg re4_wg;
 #endif
 #endif

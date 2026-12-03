@@ -1,0 +1,279 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mesh budget viewer</title>
+<style>
+  :root { --bg: #15171a; --panel: #202328; --text: #e6e6e6; --muted: #9aa0a6; --accent: #6cb4ff; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px system-ui, sans-serif; overflow: hidden; }
+  #ui { position: absolute; top: 12px; left: 12px; background: var(--panel); padding: 12px 14px; border-radius: 8px; width: 320px; box-sizing: border-box; }
+  #ui label { display: block; margin: 8px 0 4px; color: var(--muted); }
+  select, input[type=range] { width: 100%; }
+  #count { font-size: 22px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  #sub { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 14px; margin-top: 8px; }
+  #help { color: var(--muted); font-size: 12px; margin-top: 10px; }
+</style>
+<script type="importmap">{"imports": {"three": "https://unpkg.com/three@0.160.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="ui">
+  <label>Model (biggest first)</label><select id="model"></select>
+  <label>Reducer</label>
+  <div class="row"><label><input type="radio" name="mode" value="careful" checked> careful</label><label><input type="radio" name="mode" value="loose"> loose</label><label><input type="radio" name="mode" value="round"> round</label><label><input type="radio" name="mode" value="free"> free</label><label><input type="radio" name="mode" value="baked"> baked</label><label><input type="radio" name="mode" value="lod"> LOD</label><label><input type="radio" name="mode" value="game"> game</label></div>
+  <label>Tolerance: <span id="lv"></span></label><input id="level" type="range" min="0" max="0" step="1" value="0">
+  <div class="row"><label><input id="wire" type="checkbox" checked> wireframe</label><label><input id="solid" type="checkbox" checked> solid</label><label><input id="tex" type="checkbox" checked> textures</label></div>
+  <div id="count"></div><div id="sub"></div>
+  <div id="help">Drag: orbit · wheel: zoom · right drag: pan. Arrow keys: tolerance. Textures: room models only (r*.das); block files (r*_NN.dat) show vertex colours.</div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+const data = await (await fetch('data.json')).json();
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;   // GE-like: texture x vertex colour multiplied as stored, no gamma
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x15171a);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 1, 1e7);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x404040, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.2); sun.position.set(1, 2, 1.5); scene.add(sun);
+const matOpt = { vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+const solidMat = new THREE.MeshLambertMaterial({ ...matOpt, flatShading: true });
+const texCache = {}, loader = new THREE.TextureLoader();
+const GXWRAP = [THREE.ClampToEdgeWrapping, THREE.RepeatWrapping, THREE.MirroredRepeatWrapping];
+function texMat(url, wrap) {                     // as the PSP: texture x vertex colour, bilinear, no mip levels (gx.c binds one), GX wrap
+  if (!url) return solidMat;
+  const w = wrap || [1, 1], key = url + w;
+  if (!texCache[key]) {
+    const t = loader.load(url, () => window.redraw && window.redraw()); t.flipY = false; t.wrapS = GXWRAP[w[0]] ?? THREE.RepeatWrapping; t.wrapT = GXWRAP[w[1]] ?? THREE.RepeatWrapping;
+    t.colorSpace = THREE.NoColorSpace; t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter;
+    texCache[key] = new THREE.MeshBasicMaterial({ ...matOpt, map: t, alphaTest: 0.5 });
+  }
+  return texCache[key];
+}
+const wireMat = new THREE.MeshBasicMaterial({ color: 0x6cb4ff, wireframe: true });
+const solid = new THREE.Mesh(new THREE.BufferGeometry(), solidMat), wire = new THREE.Mesh(solid.geometry, wireMat);
+scene.add(solid, wire);
+const lodMeshes = [0, 1, 2, 3, 4].map(() => { const s = new THREE.Mesh(new THREE.BufferGeometry(), solidMat), w = new THREE.Mesh(s.geometry, wireMat); scene.add(s, w); return [s, w]; });
+const LODNAME = ['original (GameCube asset, never drawn)', 'near (70 %, 0-8 m)', 'far (35 %, 8-20 m, gated)', 'far2 (3 %, 20 m+, gated)', 'far hybrid: trunk mesh (2 px at 8 m) + crown billboard of the twigs'];
+const labels = [];
+function label(text, x, y, h) {                 // a column title in the scene
+  const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = 512; c.height = 64;
+  g.font = '32px system-ui, sans-serif'; g.fillStyle = '#e6e6e6'; g.textAlign = 'center'; g.fillText(text, 256, 44);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false })); sp.scale.set(h * 8, h, 1); sp.position.set(x, y, 0);
+  scene.add(sp); labels.push(sp);
+}
+const LODSHOW = [0, 1, 2, 3];                    // original, then the lists the PSP draws
+// billboards (bbbake.py, nr.h nr_bb_far): one quad per baked view; shown right of far2, the view the PSP would pick for this camera
+const bbGeo = new THREE.BufferGeometry(); bbGeo.setIndex([0, 1, 2, 0, 2, 3]);
+const bbMesh = new THREE.Mesh(bbGeo, solidMat), bbWire = new THREE.Mesh(bbGeo, wireMat); scene.add(bbMesh, bbWire);
+let bbCur = null, bbView = -1;
+const crGeo = new THREE.BufferGeometry(); crGeo.setIndex([0, 1, 2, 0, 2, 3]);
+const crMesh = new THREE.Mesh(crGeo, solidMat), crWire = new THREE.Mesh(crGeo, wireMat); scene.add(crMesh, crWire);
+let crCur = null, crView = -1;
+function viewPick(b, mesh, geo, prev) {          // as nr_bb_far: the baked direction closest to centre -> camera (model frame)
+  const p = camera.position.clone().sub(mesh.position), n = b.dir.length / 3;
+  p.x -= b.c[0]; p.y -= b.c[1]; p.z -= b.c[2];
+  let best = 0, bd = -1e30;
+  for (let k = 0; k < n; k++) { const d = b.dir[3 * k] * p.x + b.dir[3 * k + 1] * p.y + b.dir[3 * k + 2] * p.z; if (d > bd) { bd = d; best = k; } }
+  if (best == prev) return best;
+  const q = b.quad.slice(best * 20, best * 20 + 20), pos = [], uv = [];
+  for (let v = 0; v < 4; v++) { uv.push(q[5 * v], q[5 * v + 1]); pos.push(q[5 * v + 2], q[5 * v + 3], q[5 * v + 4]); }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.computeBoundingSphere();
+  return best;
+}
+function bbPick() {
+  if (crCur && (crMesh.visible || crWire.visible)) crView = viewPick(crCur, crMesh, crGeo, crView);
+  if (!bbCur || !bbMesh.visible && !bbWire.visible) return;
+  const best = viewPick(bbCur, bbMesh, bbGeo, bbView);
+  if (best == bbView) return;
+  bbView = best;
+  if ($('bbv')) $('bbv').textContent = `view ${best + 1} of ${bbCur.dir.length / 3}`;
+}
+function bbMat(b) {
+  if (!texCache['bb' + b.tex]) { const t = loader.load(b.tex, () => window.redraw && window.redraw()); t.flipY = false; t.colorSpace = THREE.NoColorSpace;
+    t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter;
+    texCache['bb' + b.tex] = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: t, alphaTest: 0.5 }); }
+  return texCache['bb' + b.tex];
+}
+// game mode (2026-11-21): one model, each part drawn at the level nr.h picks for this camera (nr_draw: nearest box corner's
+// view depth: near up to LOD_DIST, far up to LOD2_DIST, far2 past it; nr_bb_far: whole model as its billboard when it is
+// under BB_PX on screen, past BB_MIN, and a baked view is within 30 degrees). PSP projection: 235 px per unit at depth 1.
+const LOD_DIST = 8000, LOD2_DIST = 20000, BB_PX = 160, BB_MIN = 3600, PX = 235, GAME_FOV = 2 * Math.atan(136 / PX) * 180 / Math.PI;
+let game = null;
+function vdepth(lo, hi) {                        // nearest box corner along the view direction (box_test's pd)
+  const f = camera.getWorldDirection(new THREE.Vector3()), c = camera.position;
+  let d = 1e30;
+  for (let i = 0; i < 8; i++) { const x = i & 1 ? hi[0] : lo[0], y = i & 2 ? hi[1] : lo[1], z = i & 4 ? hi[2] : lo[2];
+    d = Math.min(d, (x - c.x) * f.x + (y - c.y) * f.y + (z - c.z) * f.z); }
+  return d;
+}
+function gamePick() {
+  if (!game) return;
+  const m = game.m, depth = vdepth(game.lo, game.hi);
+  let bb = false;
+  if (m.bb && depth > BB_MIN && depth * BB_PX > m.bb.size * PX) {
+    const p = camera.position.clone(), n = m.bb.dir.length / 3; p.x -= m.bb.c[0]; p.y -= m.bb.c[1]; p.z -= m.bb.c[2];
+    let bd = -1e30; for (let k = 0; k < n; k++) bd = Math.max(bd, m.bb.dir[3 * k] * p.x + m.bb.dir[3 * k + 1] * p.y + m.bb.dir[3 * k + 2] * p.z);
+    bb = bd > 0 && bd * bd > 0.75 * p.lengthSq();
+  }
+  const lv = game.box.map(([lo, hi]) => { const d = m.lod[1].length > 1 ? vdepth(lo, hi) : depth; return d <= LOD_DIST ? 1 : d > LOD2_DIST ? 3 : 2; });
+  const sig = bb ? 'bb' : lv.join();
+  const shown = $('solid').checked, wired = $('wire').checked;
+  bbMesh.visible = bb && shown; bbWire.visible = bb && wired; solid.visible = !bb && shown; wire.visible = !bb && wired;
+  if (sig != game.sig) {
+    game.sig = sig;
+    const g = solid.geometry; let o = 0, ix = [], tris = [0, 0, 0, 0];
+    g.clearGroups();
+    lv.forEach((k, i) => { const p = m.lod[k][i]; ix = ix.concat(p); g.addGroup(o, p.length, i); o += p.length; tris[k] += p.length / 3; });
+    g.setIndex(ix); g.computeVertexNormals();
+    $('count').textContent = bb ? '2 triangles (billboard)' : `${(o / 3).toLocaleString()} triangles`;
+    game.info = bb ? `billboard (${m.bb.dir.length / 3} baked views)` : `parts: near ${lv.filter(k => k == 1).length} (${tris[1]} tris), far ${lv.filter(k => k == 2).length} (${tris[2]}), far2 ${lv.filter(k => k == 3).length} (${tris[3]})`;
+    if (bb) bbView = -1;
+  }
+  $('sub').innerHTML = `view depth ${(depth / 1000).toFixed(1)} m · ${game.info}<br>switches: far ${LOD_DIST / 1000} m, far2 ${LOD2_DIST / 1000} m, billboard under ${BB_PX} px past ${BB_MIN / 1000} m (on screen now ${Math.round(m.bb ? m.bb.size * PX / Math.max(depth, 1) : 0)} px)`;
+}
+const $ = id => document.getElementById(id);
+data.forEach((m, i) => $('model').add(new Option(`${m.name} — ${m.tris} tris`, i)));
+let cur = -1;
+function show(fit) {
+  const m = data[$('model').value], mode = document.querySelector('input[name=mode]:checked').value, li = +$('level').value;
+  const baked = mode == 'baked' && m.baked && m.baked.length;
+  const lod = mode == 'lod' && m.lod;
+  game = null;
+  if (camera.fov != (mode == 'game' ? GAME_FOV : 45)) { camera.fov = mode == 'game' ? GAME_FOV : 45; camera.updateProjectionMatrix(); }
+  if (mode == 'game' && m.lod) {                 // see gamePick
+    lodMeshes.forEach(([s, w]) => s.visible = w.visible = false);
+    labels.splice(0).forEach(l => { scene.remove(l); l.material.map.dispose(); l.material.dispose(); });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(m.rgb.map(c => c / 255), 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(m.uv, 2));
+    solid.geometry.dispose(); solid.geometry = wire.geometry = g; cur = -1;
+    solid.material = $('tex').checked ? m.tex.map((u, i) => texMat(u, m.wrap && m.wrap[i])) : m.tex.map(() => solidMat);
+    const box = m.lod[1].map(p => { const lo = [1e30, 1e30, 1e30], hi = [-1e30, -1e30, -1e30];
+      p.forEach(v => { for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], m.pos[3 * v + a]); hi[a] = Math.max(hi[a], m.pos[3 * v + a]); } }); return [lo, hi]; });
+    const lo = [0, 1, 2].map(a => Math.min(...box.map(b => b[0][a]))), hi = [0, 1, 2].map(a => Math.max(...box.map(b => b[1][a])));
+    game = { m, box, lo, hi, sig: '' };
+    bbCur = m.bb || null; bbMesh.position.x = bbWire.position.x = 0;
+    if (m.bb) {
+      if (!texCache['bb' + m.bb.tex]) { const t = loader.load(m.bb.tex, () => window.redraw && window.redraw()); t.flipY = false; t.colorSpace = THREE.NoColorSpace;
+        t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter;
+        texCache['bb' + m.bb.tex] = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: t, alphaTest: 0.5 }); }
+      bbMesh.material = $('tex').checked ? texCache['bb' + m.bb.tex] : solidMat;
+    }
+    $('lv').textContent = 'zoom out: the PSP\'s switches';
+    if (fit) {
+      const c = new THREE.Vector3((lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2);
+      controls.target.copy(c); camera.position.copy(c).add(new THREE.Vector3(0, 0.15, 1).normalize().multiplyScalar(4000));
+      camera.near = 10; camera.far = 2e5; camera.updateProjectionMatrix();
+    }
+    gamePick();
+    return;
+  }
+  lodMeshes.forEach(([s, w]) => s.visible = w.visible = false);
+  bbMesh.visible = bbWire.visible = false; bbCur = null;
+  crMesh.visible = crWire.visible = false; crCur = null; crView = -1;
+  labels.splice(0).forEach(l => { scene.remove(l); l.material.map.dispose(); l.material.dispose(); });
+  solid.visible = wire.visible = true;
+  if (lod) {                                     // the three lists side by side along x, same vertices / materials
+    const P = new THREE.Float32BufferAttribute(m.pos, 3), C = new THREE.Float32BufferAttribute(m.rgb.map(c => c / 255), 3), U = new THREE.Float32BufferAttribute(m.uv, 2);
+    const box = new THREE.Box3().setFromBufferAttribute(P), size = box.getSize(new THREE.Vector3()), step = Math.max(size.x, size.z) * 1.15;
+    const counts = [];
+    const show = m.hyb ? LODSHOW.concat([4]) : LODSHOW;
+    const ncol = show.length + (m.bb ? 1 : 0);
+    show.forEach((k, j) => {
+      const parts = m.lod[k];
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', P); g.setAttribute('color', C); g.setAttribute('uv', U);
+      g.setIndex([].concat(...parts)); g.computeVertexNormals();
+      let o = 0; parts.forEach((p, i) => { g.addGroup(o, p.length, i); o += p.length; });
+      const [s, w] = lodMeshes[k]; s.geometry.dispose(); s.geometry = w.geometry = g;
+      s.material = $('tex').checked ? m.tex.map((u, i) => texMat(u, m.wrap && m.wrap[i])) : m.tex.map(() => solidMat);
+      s.position.x = w.position.x = (j - (ncol - 1) / 2) * step;
+      s.visible = $('solid').checked; w.visible = $('wire').checked;
+      counts.push(`${j + 1}. ${LODNAME[k]}: ${(o / 3).toLocaleString()}`);
+      label(`${['original', 'near', 'far', 'far2', 'far hybrid'][k]}: ${(o / 3).toLocaleString()}${k == 4 ? ' + 2' : ''} tris`, s.position.x, box.max.y + size.y * 0.12, size.y * 0.08);
+      if (k == 4) {                              // the crown billboard over the trunk mesh, same place
+        crMesh.material = $('tex').checked ? bbMat(m.hyb) : solidMat;
+        crMesh.position.x = crWire.position.x = s.position.x;
+        crMesh.visible = $('solid').checked; crWire.visible = $('wire').checked; crCur = m.hyb;
+      }
+    });
+    if (m.bb) {
+      if (!texCache['bb' + m.bb.tex]) { const t = loader.load(m.bb.tex, () => window.redraw && window.redraw()); t.flipY = false; t.colorSpace = THREE.NoColorSpace;
+        t.generateMipmaps = false; t.minFilter = t.magFilter = THREE.LinearFilter;
+        texCache['bb' + m.bb.tex] = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: t, alphaTest: 0.5 }); }
+      bbMesh.material = $('tex').checked ? texCache['bb' + m.bb.tex] : solidMat;
+      bbMesh.position.x = bbWire.position.x = (ncol - 1 - (ncol - 1) / 2) * step;
+      bbMesh.material = $('tex').checked ? bbMat(m.bb) : solidMat;
+      bbMesh.visible = $('solid').checked; bbWire.visible = $('wire').checked;
+      bbCur = m.bb;
+      label('billboard: 2 tris', bbMesh.position.x, box.max.y + size.y * 0.12, size.y * 0.08);
+      counts.push(`${ncol}. billboard: 2 (${m.bb.dir.length / 3} baked views, <span id="bbv"></span>)`);
+    } else counts.push('billboard: none baked');
+    solid.visible = wire.visible = false; cur = -1;
+    $('lv').textContent = 'columns left to right'; $('count').textContent = counts[2].split(': ')[1] + ' far2 triangles';
+    $('sub').innerHTML = counts.join('<br>');
+    if (m.bb) { bbView = -1; bbPick(); }
+    if (fit) {
+      const c = box.getCenter(new THREE.Vector3()), r = Math.max(size.x, size.y, size.z) * 0.7 * ncol;
+      controls.target.copy(c); camera.position.copy(c).add(new THREE.Vector3(0, 0.4, 1).normalize().multiplyScalar(r * 2));
+      camera.near = r / 200; camera.far = r * 60; camera.updateProjectionMatrix();
+    }
+    return;
+  }
+  if (cur != $('model').value + mode.startsWith('baked')) {
+    cur = $('model').value + mode.startsWith('baked');
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(m.rgb.map(c => c / 255), 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(m.uv, 2));
+    solid.geometry.dispose(); solid.geometry = wire.geometry = g;
+    $('level').max = baked ? m.baked.length - 1 : m.levels.length - 1;
+  }
+  if (baked) {                                   // own vertices and one texture per level: no vertex colours (baked in)
+    const b = m.baked[Math.min(li, m.baked.length - 1)], g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    g.setIndex(b.idx); g.computeVertexNormals();
+    solid.geometry.dispose(); solid.geometry = wire.geometry = g;
+    if (!texCache['b' + b.tex]) { const t = loader.load(b.tex); t.flipY = false; t.colorSpace = THREE.SRGBColorSpace;
+      texCache['b' + b.tex] = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: t, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }); }
+    solid.material = $('tex').checked ? texCache['b' + b.tex] : solidMat;
+    const t = b.idx.length / 3;
+    $('lv').textContent = `${b.level} mm, baked`;
+    $('count').textContent = `${t.toLocaleString()} triangles`;
+    $('sub').textContent = `${Math.round(t / m.tris * 100)} % of ${m.tris.toLocaleString()} original, 1 texture`;
+    solid.visible = $('solid').checked; wire.visible = $('wire').checked;
+    if (fit) { solid.geometry.computeBoundingSphere(); }
+    return;
+  }
+  const parts = m.idx[mode][li], ix = [].concat(...parts), g = solid.geometry;
+  g.setIndex(ix); g.computeVertexNormals(); g.clearGroups();
+  let o = 0; parts.forEach((p, i) => { g.addGroup(o, p.length, i); o += p.length; });
+  solid.material = $('tex').checked ? m.tex.map((u, i) => texMat(u, m.wrap && m.wrap[i])) : m.tex.map(() => solidMat);
+  const t = ix.length / 3;
+  $('lv').textContent = m.levels[li] ? `${m.levels[li]} mm` : 'original';
+  $('count').textContent = `${t.toLocaleString()} triangles`;
+  $('sub').textContent = `${Math.round(t / m.tris * 100)} % of ${m.tris.toLocaleString()} original`;
+  solid.visible = $('solid').checked; wire.visible = $('wire').checked;
+  if (fit) {
+    solid.geometry.computeBoundingSphere();
+    const s = solid.geometry.boundingSphere;
+    controls.target.copy(s.center); camera.position.copy(s.center).add(new THREE.Vector3(0.6, 0.5, 1).normalize().multiplyScalar(s.radius * 2.6));
+    camera.near = s.radius / 100; camera.far = s.radius * 50; camera.updateProjectionMatrix();
+  }
+}
+$('model').onchange = () => show(true);
+for (const el of [...document.querySelectorAll('input')]) el.oninput = () => show(el.name == 'mode');
+if (data[0] && data[0].lod && data[0].levels.length == 1) document.querySelector('input[value=lod]').checked = true;
+addEventListener('keydown', e => {
+  if (e.key == 'ArrowRight' || e.key == 'ArrowLeft') { $('level').value = +$('level').value + (e.key == 'ArrowRight' ? 1 : -1); show(false); }
+});
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+show(true);
+const redraw = () => { controls.update(); gamePick(); bbPick(); renderer.render(scene, camera); };
+window.redraw = redraw;                          // a hidden / background tab throttles the loop: draw on demand too
+renderer.setAnimationLoop(redraw);
+</script>
+</body></html>

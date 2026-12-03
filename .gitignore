@@ -8,3 +8,14 @@ __pycache__/
 *.ge
 *.das
 *.drs
+screenshots_dolphin/
+.codegraph/
+LOD_handover/
+# device-test build products
+port/devtest/**/*.o
+port/devtest/**/*.elf
+port/devtest/**/*.prx
+# device-test build products
+port/devtest/**/*.o
+port/devtest/**/*.elf
+port/devtest/**/*.prx

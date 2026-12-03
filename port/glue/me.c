@@ -1,0 +1,464 @@
+/* me.c - main CPU side of the Media Engine jobs (see me.h). 2026-11-19.
+ *
+ * Flow per job: the renderer reserves a slot (me_clip_submit: job filled, sublist address known), emits its CALL to the
+ * sublist, then me_commit publishes the job with the CALL's list position (the fence). The dispatcher thread
+ * (re4_me, prio 0x11) triggers the MIST task while jobs are pending, holding the ME lock for the task's duration:
+ * the firmware's own ME calls (sceSasCore in snd.c, sceAtrac decode in mus.c) take the same lock, so a trigger never
+ * lands in the middle of one (MIST writes the firmware's syscall mailbox). kick() keeps the GE stall address before
+ * the first unfinished job's CALL; kick_end drains the ring before the list is finished. */
+#include <pspkernel.h>
+#include <pspiofilemgr.h>
+#include <pspgu.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <me-mist/me-mist-easy.h>
+#include "glue.h"
+#include "me.h"
+#include "psp_bone_words.h"
+
+int me_mode;
+int me_worker;                                  /* default (mist.txt = off): our own loop on the ME (me_worker.cpp), no firmware ME */
+int me_worker_boot(MeCtl *ctl);
+u32 me_st_tris, me_st_kept, me_st_new;
+
+static MeCtl ctl;
+static MeJob jobs[ME_RING];
+static u32 subs[2][ME_RING][ME_SUB_WORDS] __attribute__((aligned(64)));
+static u32 *fence[ME_RING];
+static u32 harv;                                /* jobs whose results were read */
+static int list_cur, frame_jobs, reset_pending;
+static int lock_on;
+static int clip_inputs_published;
+static int coalesce_kicks;
+static u32 coalesce_kicks_frame = ~0u;
+extern u32 glue_frames_presented;
+static SceUID sema_lock = -1, sema_kick = -1;
+static MistTrigger trig = { MIST_SYSCALL_INDEX_13, &ctl };
+static MeMix mixc;                              /* the sound mixer request (snd.c through me_mix) */
+static SceUID sema_mix = -1;
+static u32 mix_sig, mix_est;                    /* last done serial signalled; first wait of a mix task (us) */
+#define MIX_U ((volatile MeMix *)(0x40000000u | (u32)&mixc))
+#define CTL_U ((volatile MeCtl *)(0x40000000u | (u32)&ctl))
+#define JOB_U(i_) ((volatile MeJob *)(0x40000000u | (u32)&jobs[(i_) % ME_RING]))
+
+/* inline mode (and the dead-ME fallback): the CPU's own scratch and cursor */
+u8 me_cpu_oc[ME_OC_MAX];
+MeCV me_cpu_poly[20];
+static u32 cpu_cursor[2];
+
+/* stats, logged every 120 drains */
+static u32 st_ovf, st_jobs, st_tasks, st_busy, st_busy_max, st_drain, st_drain_max, st_full, st_frames;
+static u32 st_stall_clamps;
+static u32 st_publish_kicks, st_skipped_kicks;
+
+static void me_dead(const char *why);
+static u32 me_dead_at;
+unsigned glue_gx_frame(void);                  /* gx.c */
+/* bounded (2026-11-28): the dispatcher holds the lock for one task (its own wait ends after 100 ms); 300 ms without it = the
+ * dispatcher is stuck: ME off, the caller goes on without the lock */
+void me_lock(void)
+{
+    if (!lock_on) return;
+    SceUInt to = 300000;
+    if (sceKernelWaitSema(sema_lock, 1, &to) < 0) { lock_on = 0; me_dead("lock timeout (300 ms)"); }
+}
+void me_unlock(void) { if (lock_on) sceKernelSignalSema(sema_lock, 1); }
+
+static void sync_mem(void) { __asm__ volatile("sync" ::: "memory"); }
+
+static void harvest(void)
+{
+    u32 rd = me_mode == 1 ? CTL_U->rd : ctl.wr;
+    for (; harv != rd; harv++) {
+        volatile MeJob *j = me_mode == 1 ? JOB_U(harv) : (volatile MeJob *)&jobs[harv % ME_RING];
+        if (j->kind != ME_JOB_CLIP) continue;
+        if (!j->c.keep) st_ovf++;
+        me_st_kept += j->c.nk / 3; me_st_new += j->c.nn / 3;
+        me_st_tris += j->c.nk / 3 + j->c.nn / 3;
+    }
+}
+
+/* the ME stopped answering: every pending job draws its part unclipped, the CPU paths take over */
+static void me_dead(const char *why)
+{
+    glue_log("me: %s: ME jobs off, CPU paths from now on (rd %u wr %u)\n", why, (unsigned)CTL_U->rd, (unsigned)ctl.wr);
+    if (me_worker) {                            /* stop the worker before its pending sublists are overwritten (it could still write them) */
+        ctl.quit = 1;                           /* the cached copy too: an eviction of ctl's CPU line must not write quit = 0 back */
+        sceKernelDcacheWritebackRange(&ctl, 64);
+        u32 t0 = sceKernelGetSystemTimeLow();
+        while (!CTL_U->quit_ack && sceKernelGetSystemTimeLow() - t0 < 50000) sceKernelDelayThread(100);
+        glue_log("me: worker stop %s\n", CTL_U->quit_ack ? "acknowledged" : "NOT acknowledged (the ME may still write its pending sublists)");
+    }                                           /* me_worker stays 1: mus.c / snd.c must not fall back to the firmware ME (it is gone) */
+    for (u32 s = CTL_U->rd; me_mode == 1 && s != ctl.wr; s++) {   /* mode 2 (inline): the CPU wrote every sublist already */
+        MeJob *j = &jobs[s % ME_RING];
+        volatile u32 *w = (volatile u32 *)(0x40000000u | (u32)j->sub);
+        int n = 0;
+        if (j->kind == ME_JOB_CLIP) {
+            w[n++] = (0x12u << 24) | j->vt | GU_INDEX_16BIT;
+            w[n++] = (0x10u << 24) | (((u32)j->c.ix >> 8) & 0xf0000u); w[n++] = (0x02u << 24) | ((u32)j->c.ix & 0xffffffu);
+            w[n++] = (0x10u << 24) | (((u32)j->c.vb >> 8) & 0xf0000u); w[n++] = (0x01u << 24) | ((u32)j->c.vb & 0xffffffu);
+            w[n++] = (0x04u << 24) | (3u << 16) | j->c.ni;
+        }
+        w[n] = 0x0Bu << 24;
+    }
+    sync_mem();
+    harv = ctl.wr;
+    CTL_U->rd = ctl.wr;
+    me_mode = 0;
+}
+
+static int me_thread(SceSize a, void *p)
+{
+    (void)a; (void)p;
+    while (me_mode == 1) {
+        sceKernelWaitSema(sema_kick, 1, 0);
+        while (me_mode == 1) {
+            // Read completion first, so a concurrent publication cannot
+            // strand work behind an older write index.
+            u32 rd = CTL_U->rd;
+            int mixp = MIX_U->req != MIX_U->done;
+            if (rd == CTL_U->wr && !mixp) break;
+            sceKernelWaitSema(sema_lock, 1, 0);
+            u32 n0 = CTL_U->ntask, t0 = sceKernelGetSystemTimeLow(), dt = 0;
+            meEasyMistTrigger(&trig);
+            if (mixp && mix_est) sceKernelDelayThread(mix_est);   /* the mix takes ~1 ms: no 50 us polls meanwhile */
+            while (CTL_U->ntask == n0) {
+                dt = sceKernelGetSystemTimeLow() - t0;
+                if (dt > 100000) break;
+                sceKernelDelayThread(mixp ? 250 : 50);   /* a mix task: fewer wakes (each one preempts the game thread) */
+            }
+            if (CTL_U->ntask == n0) { sceKernelSignalSema(sema_lock, 1); me_dead("task timeout (100 ms)"); break; }
+            meMistWait();                       /* the handler's own completion word: the firmware's next call sees a clean mailbox */
+            dt = sceKernelGetSystemTimeLow() - t0;
+            sceKernelSignalSema(sema_lock, 1);
+            u32 d = MIX_U->done;
+            if (d != mix_sig) { mix_sig = d; mix_est = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000; sceKernelSignalSema(sema_mix, 1); }
+            st_tasks++; st_busy += dt; if (dt > st_busy_max) st_busy_max = dt;
+        }
+    }
+    return 0;
+}
+
+static int is_emulator(void)
+{
+    u32 out = 0;
+    return sceIoDevctl("kemulator:", 3, 0, 0, &out, 4) == 0;   /* PPSSPP answers its debug device; a PSP has none */
+}
+
+/* The CPU reference uses MakeWeightPalette's VFPU operations. */
+static void probe_blend_cpu(const f32 (*mat)[3][4], u32 (*out)[16], u32 count, float scale)
+{
+    for (u32 i = 0; i < count; ++i) {
+        f32 m[3][4] __attribute__((aligned(16)));
+        __asm__ volatile("vzero.q C200\n" "vzero.q C210\n" "vzero.q C220\n");
+        float total = 0;
+        for (int bone = 0; bone < 3; ++bone) {
+            float rate = re4_probe_weight(i, bone, total);
+            total += rate;
+            const f32 *s = &mat[(i + 13 * bone) % count][0][0];
+            __asm__ volatile(
+                "mtv %1, S300\n"
+                "ulv.q C100, 0(%0)\n" "ulv.q C110, 16(%0)\n" "ulv.q C120, 32(%0)\n"
+                "vscl.q C100, C100, S300\n" "vscl.q C110, C110, S300\n" "vscl.q C120, C120, S300\n"
+                "vadd.q C200, C200, C100\n" "vadd.q C210, C210, C110\n" "vadd.q C220, C220, C120\n"
+                :: "r"(s), "r"(rate) : "memory");
+        }
+        __asm__ volatile("sv.q C200, 0(%0)\n" "sv.q C210, 16(%0)\n" "sv.q C220, 32(%0)\n" :: "r"(m) : "memory");
+        re4_pack_bone_words(m, out[i], i, scale);
+    }
+}
+
+void me_init(void)
+{
+    char p[160];
+    snprintf(p, sizeof p, "%snome.txt", glue_root);
+    SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) { sceIoClose(f); glue_log("me: nome.txt: ME jobs off\n"); return; }
+    snprintf(p, sizeof p, "%smedead.txt", glue_root);   /* test (2026-11-28): me_dead at that frame (the CPU fallback path) */
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) { char v[12] = {0}; sceIoRead(f, v, sizeof v - 1); sceIoClose(f); me_dead_at = (u32)atoi(v); glue_log("me: medead.txt: ME off at frame %u\n", me_dead_at); }
+    snprintf(p, sizeof p, "%smeclipwb.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) {
+        sceIoClose(f);
+        clip_inputs_published = 1;
+        glue_log("me: clip input writeback at asset producer\n");
+    }
+    snprintf(p, sizeof p, "%smekick.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) {
+        char value[16] = {0};
+        sceIoRead(f, value, sizeof value - 1);
+        sceIoClose(f);
+        coalesce_kicks_frame = (u32)strtoul(value, NULL, 10);
+        glue_log("me: coalesced queue wakes from frame %u\n", coalesce_kicks_frame);
+    }
+    ctl.mix = &mixc; sceKernelDcacheWritebackInvalidateRange(&mixc, sizeof mixc);
+    ctl.jobs = jobs; ctl.arena[0] = gx_vpool_tail(0); ctl.arena[1] = gx_vpool_tail(1); ctl.wr = ctl.rd = ctl.ntask = ctl.nkern = 0;
+    for (int i = 0; i < ME_RING; i++) jobs[i].seq = ~0u;
+    sceKernelDcacheWritebackInvalidateRange(&ctl, sizeof ctl);
+    sceKernelDcacheWritebackInvalidateRange(jobs, sizeof jobs);
+    for (int l = 0; l < 2; l++) sceKernelDcacheWritebackInvalidateRange(ctl.arena[l], ME_ARENA);   /* the CPU never writes them in mode 1 */
+    sceKernelDcacheWritebackInvalidateRange(subs, sizeof subs);
+    if (is_emulator()) { me_mode = 2; glue_log("me: emulator: jobs run inline on the CPU (same sublists)\n"); return; }
+    snprintf(p, sizeof p, "%smist.txt", glue_root);           /* default since 2026-11-27 (music as VGS): the worker; mist.txt = firmware ME + MIST */
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) sceIoClose(f);
+    else {
+        jobs[0].kind = ME_JOB_PING;
+        sceKernelDcacheWritebackRange(&jobs[0], sizeof jobs[0]);
+        u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+        int rc = me_worker_boot(&ctl);
+        if (rc < 0) { me_mode = 2; glue_log("me: worker boot %d: jobs inline on the CPU\n", rc); return; }
+        sync_mem();
+        CTL_U->wr = 1; ctl.wr = 1;
+        while (CTL_U->rd != 1 && (dt = sceKernelGetSystemTimeLow() - t0) < 200000) sceKernelDelayThread(100);
+        if (CTL_U->rd != 1) { me_mode = 2; harv = ctl.wr; CTL_U->rd = ctl.wr; glue_log("me: worker ping timeout: jobs inline on the CPU\n"); return; }
+        harv = 1;
+        me_mode = 1; me_worker = 1; lock_on = 0;
+        glue_log("me: worker loop on the ME (reset vector, table %d), boot + ping %u us\n", rc, (unsigned)dt);
+        return;
+    }
+    int rc = meEasyMistRegisterTrigger(&trig, (u32)me_task);
+    if (rc < 0) { me_mode = 2; glue_log("me: MIST register %d: jobs inline on the CPU\n", rc); return; }
+    /* The opt-in batch exercises the same packing kernel used by the game. */
+    enum { BONE_PROBE_COUNT = 64 };
+    static f32 probe_mat[BONE_PROBE_COUNT][3][4] __attribute__((aligned(64)));
+    static u32 probe_words[BONE_PROBE_COUNT][16] __attribute__((aligned(64)));
+    snprintf(p, sizeof p, "%smebone.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    int pack_probe = f >= 0;
+    if (pack_probe) sceIoClose(f);
+    snprintf(p, sizeof p, "%smeblend.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    int blend_probe = f >= 0;
+    if (blend_probe) sceIoClose(f);
+    jobs[0].kind = ME_JOB_PING;
+    if (pack_probe || blend_probe) {
+        for (int i = 0; i < BONE_PROBE_COUNT; ++i)
+            for (int row = 0; row < 3; ++row)
+                for (int col = 0; col < 4; ++col)
+                    probe_mat[i][row][col] = (i * 13 - row * 82 - col * 191) / 7.0f;
+        memset(probe_words, 0xff, sizeof probe_words);
+        sceKernelDcacheWritebackRange(probe_mat, sizeof probe_mat);
+        sceKernelDcacheWritebackInvalidateRange(probe_words, sizeof probe_words);
+        jobs[0].kind = blend_probe ? ME_JOB_BLEND_PROBE : ME_JOB_BONE_PROBE;
+        jobs[0].bones.mat = probe_mat;
+        jobs[0].bones.words = probe_words;
+        jobs[0].bones.count = BONE_PROBE_COUNT;
+        jobs[0].bones.scale = 0.125f;
+    }
+    sceKernelDcacheWritebackRange(&jobs[0], sizeof jobs[0]);
+    sync_mem();
+    CTL_U->wr = 1; ctl.wr = 1;
+    u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+    meEasyMistTrigger(&trig);
+    while (CTL_U->rd != 1 && (dt = sceKernelGetSystemTimeLow() - t0) < 50000) sceKernelDelayThread(100);
+    if (CTL_U->rd != 1) { me_mode = 2; harv = ctl.wr; CTL_U->rd = ctl.wr; glue_log("me: ping timeout: jobs inline on the CPU\n"); return; }
+    meMistWait();
+    if (blend_probe) {
+        u32 expected[BONE_PROBE_COUNT][16];
+        sceKernelDcacheInvalidateRange(probe_words, sizeof probe_words);
+        u32 start = sceKernelGetSystemTimeLow();
+        probe_blend_cpu(probe_mat, expected, BONE_PROBE_COUNT, jobs[0].bones.scale);
+        u32 cpu_us = sceKernelGetSystemTimeLow() - start;
+        u32 mismatches = 0;
+        for (int i = 0; i < BONE_PROBE_COUNT; ++i)
+            mismatches += memcmp(probe_words[i], expected[i], sizeof expected[i]) != 0;
+        glue_log("me: blend probe %u matrices, %u mismatches, %u us trigger-to-observed, %u us CPU VFPU pack and blend\n",
+                 BONE_PROBE_COUNT, mismatches, dt, cpu_us);
+    } else if (jobs[0].kind == ME_JOB_BONE_PROBE) {
+        u32 mismatches = 0;
+        sceKernelDcacheInvalidateRange(probe_words, sizeof probe_words);
+        u32 start = sceKernelGetSystemTimeLow();
+        for (u32 i = 0; i < BONE_PROBE_COUNT; ++i) {
+            u32 expected[16];
+            re4_pack_bone_words(probe_mat[i], expected, i, jobs[0].bones.scale);
+            mismatches += memcmp(probe_words[i], expected, sizeof expected) != 0;
+        }
+        glue_log("me: bone probe %u matrices, %u mismatches, %u us round trip, %u us CPU pack + compare\n",
+                 BONE_PROBE_COUNT, mismatches, dt, sceKernelGetSystemTimeLow() - start);
+    }
+    harv = 1;
+    sema_lock = sceKernelCreateSema("re4_me_lock", 0, 1, 1, 0);
+    sema_kick = sceKernelCreateSema("re4_me_kick", 0, 0, 100000, 0);
+    sema_mix = sceKernelCreateSema("re4_me_mix", 0, 0, 1000, 0);
+    me_mode = 1; lock_on = 1;
+    SceUID th = sceKernelCreateThread("re4_me", me_thread, 0x11, 16 * 1024, PSP_THREAD_ATTR_USER, 0);
+    sceKernelStartThread(th, 0, 0);
+    glue_log("me: MIST task on the ME, ping %u us, thread %08x\n", (unsigned)(sceKernelGetSystemTimeLow() - t0), th);
+}
+
+/* the sound mix (snd.c): on the ME in mode 1 (the caller's thread sleeps meanwhile), else here. The ME owns j->st in
+ * mode 1 (the CPU reads it uncached only); j->in and j->out are written back / invalidated here. */
+static s32 mix_acc_me[2 * 2048] __attribute__((aligned(64)));
+static u32 st_mix_timeout;
+void me_mix(const MeMixJob *j)
+{
+    if (me_mode == 1) {
+        mixc.job = *j; mixc.job.me = 1; mixc.job.acc = mix_acc_me;
+        u32 r = mixc.req + 1;
+        mixc.req = r;
+        sceKernelDcacheWritebackRange(j->in, j->nv * sizeof *j->in);
+        sceKernelDcacheWritebackInvalidateRange(j->out, j->n * 4);
+        sceKernelDcacheWritebackRange(&mixc, 64);
+        sync_mem();
+        if (me_worker) {                        /* the ME polls the request: sleep for most of the mix, then poll */
+            u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+            if (mix_est) sceKernelDelayThread(mix_est);
+            while (MIX_U->done != r && (dt = sceKernelGetSystemTimeLow() - t0) < 100000) sceKernelDelayThread(100);
+            dt = sceKernelGetSystemTimeLow() - t0;
+            if (MIX_U->done == r) mix_est = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000;
+        } else {
+        sceKernelSignalSema(sema_kick, 1);
+        SceUInt to = 100000;
+        while (MIX_U->done != r && me_mode == 1) if (sceKernelWaitSema(sema_mix, 1, &to) < 0) break;
+        }
+        if (MIX_U->done == r) { sceKernelDcacheInvalidateRange(j->out, j->n * 4); return; }
+        if (me_mode == 1) { memset(j->out, 0, j->n * 4); if (st_mix_timeout++ < 4) glue_log("me: mix timeout\n"); return; }   /* the ME may still mix: do not race it */
+    }
+    me_mix_run(j);
+}
+
+void me_use_published_clip_inputs(void)
+{
+    clip_inputs_published = 1;
+}
+
+void me_list_begin(int list)
+{
+    list_cur = list; frame_jobs = 0; reset_pending = 1;
+    coalesce_kicks = glue_frames_presented >= coalesce_kicks_frame;
+    if (me_mode == 2) cpu_cursor[list] = 0;
+}
+
+u32 *me_clip_submit(const MeClip *c, u32 vt, int *slot)
+{
+    if (!me_mode) return 0;
+    if (ctl.wr - harv >= ME_RING) harvest();
+    if (ctl.wr - harv >= ME_RING || frame_jobs >= ME_RING) { st_full++; return 0; }
+    MeJob *j = &jobs[ctl.wr % ME_RING];
+    j->kind = ME_JOB_CLIP; j->seq = ctl.wr; j->list = list_cur; j->reset = reset_pending; j->vt = vt;
+    j->sub = subs[list_cur][frame_jobs++];
+    j->c = *c;
+    reset_pending = 0;
+    *slot = (int)(ctl.wr % ME_RING);
+    /* Sidecar loading, prelighting and nr_dyn already publish their writes
+     * for the GE. Keep the submission writebacks as the device A/B control. */
+    if (me_mode == 1 && !clip_inputs_published) {
+        sceKernelDcacheWritebackRange(c->vb, c->nv * c->vs);
+        sceKernelDcacheWritebackRange(c->ix, c->ni * 2);
+    }
+    if (me_mode == 2) {                         /* inline: run now, outputs written back for the GE */
+        j->c.oc = me_cpu_oc; j->c.poly = me_cpu_poly;
+        me_job_run(j, cpu_cursor, ctl.arena);
+        if (j->c.keep) sceKernelDcacheWritebackRange(j->c.keep, j->c.nk * 2);
+        if (j->c.out) sceKernelDcacheWritebackRange(j->c.out, j->c.nn * j->c.vs);
+        sceKernelDcacheWritebackRange(j->sub, ME_SUB_WORDS * 4);
+    }
+    return j->sub;
+}
+
+static inline void publish_job(MeJob *job)
+{
+    sceKernelDcacheWritebackRange(job, sizeof *job);
+    sync_mem();
+    u32 seq = ctl.wr++;
+    CTL_U->wr = ctl.wr;
+    if (me_worker) return;                      /* the ME polls the write index */
+    if (coalesce_kicks) {
+        // Publish first. If a previous job is still pending, the dispatcher
+        // loops after it and sees the new write index. Otherwise wake it.
+        sync_mem();
+        if (CTL_U->rd != seq) {
+            st_skipped_kicks++;
+            return;
+        }
+    }
+    st_publish_kicks++;
+    sceKernelSignalSema(sema_kick, 1);
+}
+
+void me_commit(int slot, u32 *f)
+{
+    st_jobs++;
+    if (me_mode == 2) { ctl.wr++; harvest(); return; }
+    if (me_mode != 1) return;
+    fence[slot] = (u32 *)((u32)f & ~0x40000000u);
+    publish_job(&jobs[slot]);
+}
+
+static u32 occl_sub[ME_SUB_WORDS] __attribute__((aligned(64)));   /* me_dead writes a RET into every pending job's sublist */
+int me_occl_submit(const MeOccl *o)
+{
+    if (!me_mode) return 0;
+    if (ctl.wr - harv >= ME_RING) harvest();
+    if (ctl.wr - harv >= ME_RING) return 0;
+    int slot = (int)(ctl.wr % ME_RING);
+    MeJob *j = &jobs[slot];
+    j->kind = ME_JOB_OCCL; j->seq = ctl.wr; j->list = list_cur; j->reset = 0; j->sub = occl_sub;
+    j->o = *o;
+    if (me_mode == 2) {                         /* src was written by the GE: drop stale CPU lines; dst read uncached */
+        sceKernelDcacheInvalidateRange((void *)o->src, OCCL_W * OCCL_H * 4);
+        me_occl_run(o);
+        sceKernelDcacheWritebackInvalidateRange(o->dst, OCCL_PYR);
+        *(volatile u32 *)((u32)o->done | 0x40000000u) = o->stamp; ctl.wr++; harvest(); return 1;
+    }
+    fence[slot] = NULL;                          /* the GE list does not wait for this job */
+    publish_job(j);
+    return 1;
+}
+
+u32 *me_stall_limit(u32 *cur)
+{
+    if (me_mode != 1) return cur;
+    u32 addr = (u32)cur & ~0x40000000u;
+    for (u32 rd = CTL_U->rd; rd != ctl.wr; rd++) {
+        u32 boundary = (u32)fence[rd % ME_RING];
+        if (!boundary) continue;
+        if (boundary >= addr) break;
+        st_stall_clamps++;
+        return (u32 *)(boundary | ((u32)cur & 0x40000000u));
+    }
+    return cur;
+}
+
+void me_drain(void)
+{
+    if (me_dead_at && me_mode && glue_gx_frame() >= me_dead_at) { me_dead_at = 0; me_dead("forced (medead.txt)"); }
+    if (me_mode == 1 && CTL_U->rd != ctl.wr) {
+        u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+        if (!me_worker) sceKernelSignalSema(sema_kick, 1);
+        while (me_mode == 1 && CTL_U->rd != ctl.wr) {
+            dt = sceKernelGetSystemTimeLow() - t0;
+            if (dt > 200000) { me_dead("drain timeout (200 ms)"); break; }
+            sceKernelDelayThread(50);
+        }
+        st_drain += dt; if (dt > st_drain_max) st_drain_max = dt;
+    }
+    if (me_mode) harvest();
+    if (++st_frames == 120) {
+        if (me_mode || st_jobs)
+            glue_log("me: mode %d | per frame: %u jobs, %u tasks, ME round trip %u us (task max %u) | drain wait %u us/f max %u | ring full %u arena full %u | ME jobs run %u | GE stall clamps %u | publish wakes %u skipped %u | ME bad jobs %u\n",
+                     me_mode, st_jobs / 120, st_tasks / 120, st_busy / 120, st_busy_max, st_drain / 120, st_drain_max, st_full, st_ovf,
+                     me_mode == 1 ? (unsigned)CTL_U->nkern : 0u, st_stall_clamps, st_publish_kicks, st_skipped_kicks, (unsigned)CTL_U->bad);
+        st_stall_clamps = 0;
+        st_publish_kicks = st_skipped_kicks = 0;
+        st_frames = st_jobs = st_tasks = st_busy = st_busy_max = st_drain = st_drain_max = st_full = st_ovf = 0;
+    }
+}
+
+/* before the game exits (or another program takes the ME): the worker loop ends and halts the ME */
+void me_exit(void)
+{
+    if (!me_worker) return;
+    me_drain();
+    ctl.quit = 1;                               /* cached + written back: a later eviction of ctl's CPU line keeps quit = 1 */
+    sceKernelDcacheWritebackRange(&ctl, 64);
+    sync_mem();
+    u32 t0 = sceKernelGetSystemTimeLow();
+    while (!CTL_U->quit_ack && sceKernelGetSystemTimeLow() - t0 < 50000) sceKernelDelayThread(100);
+    glue_log("me: worker exit %s\n", CTL_U->quit_ack ? "acknowledged" : "timeout");
+    me_worker = 0; me_mode = 0;
+}

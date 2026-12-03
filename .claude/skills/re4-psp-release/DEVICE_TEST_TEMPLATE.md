@@ -15,22 +15,23 @@ EBOOT build: SHA-1 `<from package.sh>`. <What this build changes, in one or two 
 ## Run (about 10 minutes)
 
 1. Start "RE4 PSP" from the Game menu.
-   - If the XMB shows an error code instead of starting, write the code down and stop here. This usually means the 64 MB mode is off.
-2. A black room menu appears (this build starts through the game's developer menu). Press START once.
-   - Time how long it takes until you see the first picture of the game.
-3. A codec call with Hunnigan appears (subtitles, no sound). Press START to close it.
-4. A "Playing Manual" screen with "1/4" appears. Press RIGHT three times, then Cross.
-5. Play for about 5 minutes:
-   - stick: walk;
+   - The EBOOT is a small boot stub: it shows "RE4 PSP boot" and loads the game (`re4.prx`). If the screen shows a stop message
+     (not enough memory, a load error with a code): photograph it, press a button to leave, and bring back `boot.txt`.
+   - "Not enough memory": turn on the ARK extra memory (64 MB) setting, check the stick, try again. Cross = try anyway.
+   - If the XMB itself shows an error code, write it down and stop here (the stub did not even start).
+2. Logos, then the title screen (title.txt is in the folder). Time how long until the first picture.
+3. Choose New Game (the menu starts on Load Game: press UP, then Cross). Codec call and manual: START / RIGHT x3 + Cross.
+4. Play for about 5 minutes:
+   - stick: walk; D-pad = C stick (look around in the scope / first-person look), the d-pad still works in menus;
    - R: aim; Cross while aiming: shoot;
    - walk down the path into the village.
    - Don't use sleep mode. It waits until the game exits.
-6. Leave with HOME → Exit.
+5. Leave with HOME → Exit.
    - If the game froze, wait 30 seconds. Then hold the power switch up until the PSP turns off.
 
 ## Bring back
 
-- `PSP/GAME/RE4PSP/log.txt`. Also bring `log_prev.txt` if you had to restart.
+- `PSP/GAME/RE4PSP/boot.txt` (the boot stub's log: memory, firmware, what failed) and `log.txt`. Also bring `log_prev.txt` if you had to restart.
 - A photo of any error screen ("RE4 PSP stopped: ...").
 - How long step 2 took, and whether the game felt smooth or choppy.
 
@@ -38,7 +39,7 @@ EBOOT build: SHA-1 `<from package.sh>`. <What this build changes, in one or two 
 
 - Leon walks, aims and shoots in r100 and r101 for 5 minutes without freezing.
 - HOME → Exit returns to the XMB.
-- `log.txt` starts with `re4: PSP port starting ...` (it shows the free memory) and has `mem:` and `gx: frame` lines every few seconds.
+- `boot.txt` ends with a `StartModule = ... status 00000000` line and `free now ...`; `log.txt` starts with `re4: PSP port starting ...` (it shows the free memory) and has `mem:` and `gx: frame` lines every few seconds.
 
 ## Known in this build
 

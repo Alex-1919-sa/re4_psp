@@ -1,0 +1,302 @@
+/* gx_dl.h: part of gx.c (#included there; shares its statics). Split 2026-11-26 to keep gx.c readable. */
+/* ------------------------------------------------------------------ model display lists: GE geometry, offline
+ * A model part's display list (trans.cpp commonModelTrans) is drawn from GE-ready geometry the converter made
+ * (port/tools/gemodel.py, the <file>.ge sidecars, dvd.c glue_ge_find): one indexed triangle list over a GE vertex
+ * buffer with the static positions, a position index per vertex for skinned parts (they gather their per-frame
+ * positions), the bounds and a far-view index list. Nothing is built here. The GE transforms: GU_MODEL is the GX
+ * position matrix with the s16 position scale folded in. trans.cpp tells which kind of positions and the model
+ * (glue_gx_model_arrays): the sidecar keys are the list bytes and the model's first vertices / texcoord. */
+typedef struct { u32 nv, ni, ni_lod; u8 col, frac, small, flags; s16 bmin[3], bmax[3]; u32 nv0; } GeHead;   /* gemodel.py; flags 1 normals, 2 s16 texcoords, 0x10 GE skin section */
+typedef struct { u32 nw, nvert, nidx, vb_off, idx_off, pi_off; u16 mats[8]; } SkBatch;   /* gemodel.py skin section; offsets from the entry start */
+typedef struct { u32 nb_full, nb_lod, unindexed, pad; SkBatch b[1]; } SkHead;   /* unindexed: the batches' vertices in draw order (nidx = nvert), no indices */
+#define SKIN_MAGIC 0x4E494B53u                  /* prep.py trans.cpp: the palette copy's first word (in pNrmBuf) */
+/* GE-skinned models' palettes (prep.py trans.cpp commonScreenMatSub): one fixed buffer per model info and frame parity, so
+ * the bone CALLs in a recorded mesh block stay valid (the game's per-frame primitive buffer moves). Freed with the list
+ * cache (room change). 0 = full: the game uses its primitive buffer. */
+#define BONE_POOL (384 * 1024)  /* from the heap at the first use (bss: 256 KB left a load without memory at boot, dev_20); 160 KB if that fails.
+                                * 160 KB was full in the village with enemies: 10 skinned models a frame lost their blocks (2026-11-13) */
+#define BONE_TAB 256
+static u8 *bone_pool;
+static u32 bone_cap;
+static struct { const void *info; u32 size, frame; u8 *buf[2]; } bone_tab[BONE_TAB];
+/* 2026-11-13: entries not used for 8 frames are handed to a new model (dead / despawned enemies kept theirs until the
+ * room changed: the pool filled and 28 skinned models a frame lost their mesh blocks, dev_25) */
+void *glue_bone_buf(const void *info, int parity, u32 bytes)
+{
+    if (!bone_pool) {
+        bone_cap = BONE_POOL; bone_pool = memalign(64, bone_cap);
+        if (!bone_pool) { bone_cap = 160 * 1024; bone_pool = memalign(64, bone_cap); }
+        if (!bone_pool) { bone_cap = 0; return 0; }
+    }
+    u32 sz = (bytes + 63) & ~63u, h = ((u32)info >> 4) % BONE_TAB;
+    int stale = -1;
+    for (int k = 0; k < 16; k++) {
+        u32 i = (h + k) % BONE_TAB;
+        if (bone_tab[i].info == info && bone_tab[i].size >= bytes) { bone_tab[i].frame = st_frames; return bone_tab[i].buf[parity & 1]; }
+        if (!bone_tab[i].info) {
+            if (bone_used + 2 * sz > bone_cap) continue;
+            bone_tab[i].info = info; bone_tab[i].size = sz; bone_tab[i].frame = st_frames;
+            bone_tab[i].buf[0] = bone_pool + bone_used; bone_tab[i].buf[1] = bone_pool + bone_used + sz;
+            bone_used += 2 * sz;
+            return bone_tab[i].buf[parity & 1];
+        }
+        if (stale < 0 && bone_tab[i].size >= sz && st_frames - bone_tab[i].frame > 8) stale = (int)i;
+    }
+    if (stale < 0) return 0;
+    bone_tab[stale].info = info; bone_tab[stale].frame = st_frames;
+    return bone_tab[stale].buf[parity & 1];
+}
+/* sidecar vertex: u16 u, v; [u32 abgr]; [s8 normal, 0]; s16 x, y, z; [pad with colour] (gemodel.py) */
+static inline int vsz(int col, int nrm) { return col ? (nrm ? 20 : 16) : (nrm ? 14 : 10); }
+static inline int vpos(int col, int vs) { return vs - (col ? 8 : 6); }     /* the position's offset; the normal is 4 bytes before it */
+typedef struct DlEnt {
+    struct SkPacket *packets;
+    int compact;                                /* GE skinned entry without the CPU-only arrays (dl_fill) */
+    struct { const void *vb, *idx; u32 draw[8] __attribute__((aligned(16))); } *gpu_skin;
+    const SkHead *sk;                           /* GE skin batches (flags 0x10) */
+    s16 *bbv;                                   /* the box's 8 corners (GE BBOX in mesh blocks), lazily, freed with the entry */
+    struct DlEnt *next;
+    struct DlEnt *twin;                         /* a compact GE-skinned entry drawn rigidly (be_flag 0x4000 models): the same sidecar entry in full (nr.h dl_twin) */
+    const u8 *dl;
+    u32 nbytes, chk, k2, bytes;
+    const GeHead *h;                            /* the sidecar entry (one block, freed with the entry) */
+    const void *vb, *vb_plain;                  /* vb_plain: coloured models, the vertices without the colour */
+    const u16 *pidx, *idx, *idx_lod, *cidx, *nidx;   /* cidx: coloured models, the colour index per vertex; nidx: the normal index per vertex */
+    const u16 *par;                             /* vertices nv0..nv (split triangles): their two parents */
+    const u16 *strip, *strip_lod;               /* flags 0x40: idx / idx_lod as one indexed triangle strip each (gemodel _strips) */
+    const u32 *btex;                            /* flags 0x80 (gemodel bake): u32 w, h, psm, 0, then the part's own texels */
+    u32 ns, ns_lod;
+    const void *unv[3];                         /* flags 0x04: offline nonindexed UV16/XYZ16 rigid streams: near, far, far2 (a missing level = the one before) */
+    u32 unc[3], unprim[3];
+    u8 unvs;                                    /* the unindexed streams' stride: 10 (no normal) or 14 */
+    u8 trimmed;                                 /* nr.h dl_trim: only the head and the unindexed streams are left (vb, idx, strip, ... freed) */
+    int lit;                                    /* static coloured parts: the live colours copied in (once) */
+    f32 lscale;                                 /* part_big: the matrix scale the long-triangle split was made for (0 = not made yet) */
+    u16 *sidx, *lidx;                           /* the triangles with all edges short / with a long edge (CLIP_EDGE in view units); NULL when none is long */
+    u32 nlong, nsidx;                           /* triangles in lidx; indices in sidx */
+    f32 lmax;                                   /* the longest edge, view units (at lscale) */
+    f32 *lgrp;                                  /* per CLIP_GRP long triangles: bounding sphere x, y, z, r (raw units; clip_part's group test) */
+} DlEnt;
+#define DL_HASH 2048
+static void sk_packets_free(DlEnt *e);
+static void sk_packets_reset_index(void);
+static DlEnt *dl_tab[DL_HASH];
+static u32 dl_k2;
+extern unsigned char re4_lc[];
+
+int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size);
+static u32 fnv(const u8 *p, u32 n, u32 h) { for (u32 i = 0; i < n; i++) h = (h ^ p[i]) * 0x01000193u; return h; }
+/* the sidecar k1 of a list: stamped by the converter into the list's first words (gemodel.py STAMP, 2026-11-26), else the
+ * FNV-1a of its bytes (unconverted data; counted in st_dlhash, should stay 0) */
+#define DL_STAMP 0x44494547u
+
+static u32 dl_key(const u8 *dl, u32 n)
+{
+    if (n >= 12 && ((const u32 *)dl)[0] == DL_STAMP) return ((const u32 *)dl)[1];
+    st_dlhash++;
+    return fnv(dl, n, 0x811C9DC5u);
+}
+/* trans.cpp: mode 1 static positions (the model's), 0 skinned (per-frame buffers); model = its cModelData */
+void glue_gx_model_arrays(int mode, const void *model) { GXC(); }
+
+/* 2026-11-27 memory probe (cModInfoMgr::create, after the bounding box): counts the GC geometry a model holds that the
+ * native renderer never reads (positions, normals, colours, texcoords, list bytes past the 12-byte stamp) for models
+ * whose every list is stamped, without shape data, and (skinned) GE-skinned (flags bit 28). stripprobe.txt next to the
+ * EBOOT also points their array pointers at unmapped memory, so every remaining reader faults with a PC (CORE=2). */
+static int probe_on = -1;
+static u32 probe_models, probe_strip, probe_bytes[5];
+#define PROBE_BAD(p_) (((u32)(p_) >> 26) == 3)   /* 0x0C000000..0x0FFFFFFF: poisoned (unmapped) */
+/* before the bounding box of a bin created again: the real pointers back (create re-poisons) */
+void glue_model_unpoison(void *dv)
+{
+    static const int off[3] = { 0x30, 0x34, 0x10 };
+    for (int a = 0; a < 3; a++) { u32 *q = (u32 *)((u8 *)dv + off[a]); if (PROBE_BAD(*q)) *q = (*q & 0x03FFFFFFu) | 0x08000000u; }
+}
+static u32 probe_again;
+void glue_model_probe(void *dv)
+{
+    u8 *d = dv;
+    if (d[0x29] == 0xA5) {                      /* probed before: poison again only */
+        probe_again++;
+        if (!probe_on) return;
+        static const int off[3] = { 0x30, 0x34, 0x10 };
+        for (int a = 0; a < 3; a++) { u32 *q = (u32 *)(d + off[a]); if (*q) *q = 0x0C000000u | (*q & 0x03FFFFFFu); }
+        return;
+    }
+    if (probe_on < 0) { char pg[160]; snprintf(pg, sizeof pg, "%sstripprobe.txt", glue_root); SceUID f = sceIoOpen(pg, PSP_O_RDONLY, 0);
+        probe_on = f >= 0; if (f >= 0) sceIoClose(f); }
+    probe_models++;
+    u32 flags = *(u32 *)(d + 0x20), shape = *(u32 *)(d + 0x2C), np = *(u16 *)(d + 0x1A);
+    int skinned = d[0x18] > 1 || d[0x19] > 1 || *(u16 *)(d + 0x2A) > 0xFF;
+    if (shape || (skinned && !(flags & 0x10000000))) return;
+    const u8 *p = *(u8 **)(d + 0x1C);
+    u32 dl = 0;
+    for (u32 i = 0; i < np; i++) {
+        u32 n = *(const u32 *)(p + 0x18);
+        if (n < 12 || *(const u32 *)(p + 0x20) != DL_STAMP) return;
+        dl += n - 12;
+        p += 0x20 + ((n + 31) & ~31u);
+    }
+    /* section sizes: distance to the next section start (file order) */
+    u32 st[10] = { *(u32 *)(d + 0x00), *(u32 *)(d + 0x0C), *(u32 *)(d + 0x10), *(u32 *)(d + 0x14), *(u32 *)(d + 0x1C),
+                   *(u32 *)(d + 0x30), *(u32 *)(d + 0x34), *(u32 *)(d + 0x40), *(u32 *)(d + 0x44), (u32)p };
+    u32 arr[4] = { *(u32 *)(d + 0x30), *(u32 *)(d + 0x34), (flags & 0x80000000) ? *(u32 *)(d + 0x0C) : 0, *(u32 *)(d + 0x10) };
+    for (int a = 0; a < 4; a++) {
+        if (!arr[a]) continue;
+        u32 nx = 0xFFFFFFFFu;
+        for (int b = 0; b < 10; b++) if (st[b] > arr[a] && st[b] < nx) nx = st[b];
+        if (nx != 0xFFFFFFFFu && nx - arr[a] < 0x200000) probe_bytes[a] += nx - arr[a];
+    }
+    probe_bytes[4] += dl;
+    probe_strip++;
+    if (probe_on) {                             /* unmapped: 0x0C000000 + the low 26 bits (glue_model_unpoison reverses it) */
+        static const int off[4] = { 0x30, 0x34, 0x0C, 0x10 };
+        for (int a = 0; a < 4; a++) if (arr[a] && a != 2) *(u32 *)(d + off[a]) = 0x0C000000u | (arr[a] & 0x03FFFFFFu);   /* pClr stays: it marks the relocation state */
+    }
+    d[0x29] = 0xA5;                             /* header pad byte: probed */
+    if ((probe_strip & 7) == 1)
+        glue_log("strip probe: %u models, %u strippable: vtx %u KB nrm %u KB clr %u KB tex %u KB lists %u KB%s\n", probe_models, probe_strip,
+                 probe_bytes[0] >> 10, probe_bytes[1] >> 10, probe_bytes[2] >> 10, probe_bytes[3] >> 10, probe_bytes[4] >> 10, probe_on ? " (pointers unmapped)" : "");
+}
+
+static void nr_flush(void);
+static void dl_free_all(void)
+{
+    nr_flush();
+    vg_head = 0;   /* the eDRAM geometry copies belong to the entries freed here (the GE is done: frame start). 2026-11-21: a heap-budget
+                    * flush without a room change left the arena full of dead copies, later models streamed from RAM */
+    bone_used = 0; memset(bone_tab, 0, sizeof bone_tab);
+    for (int i = 0; i < DL_HASH; i++) {
+        DlEnt *e = dl_tab[i];
+        while (e) { DlEnt *n = e->next; if (e->twin) { sk_packets_free(e->twin); free((void *)e->twin->h); free(e->twin->gpu_skin); free(e->twin); } sk_packets_free(e); free((void *)e->h); free(e->gpu_skin); free(e->sidx); free(e->lidx); free(e->lgrp); free(e->bbv); free(e); e = n; }
+        dl_tab[i] = 0;
+    }
+    dl_mem = 0;
+    sk_packets_reset_index();
+}
+
+static u32 dl_check(const u8 *dl, u32 n)
+{
+    return *(const u32 *)dl ^ *(const u32 *)(dl + (n / 2 & ~3)) * 3 ^ *(const u32 *)(dl + n - 4) * 7;
+}
+
+static inline u32 avg_rgba(u32 a, u32 b) { return ((a >> 1) & 0x7F7F7F7Fu) + ((b >> 1) & 0x7F7F7F7Fu) + (a & b & 0x01010101u); }
+/* the entry's section pointers into `blob` (gemodel.py layout); with `compact` a GE-skinned entry (skin section) keeps only the head,
+ * the first 8 position indices (the LOD depth) and the skin section: the CPU-only arrays (vb, vb_plain, pidx, idx, idx_lod, par, cidx,
+ * nidx) are not kept in the cache. A CPU draw of such an entry (a part without the SKIN palette: the shadow model) expands it again
+ * (dl_expand, counted in sk_reload). */
+static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
+{
+    const GeHead *h = blob;
+    int vs = vsz(h->col, h->flags & 1);
+    const u8 *p = (const u8 *)blob + 32;
+    e->vb = p;            p += (h->nv * vs + 15) & ~15u;
+    e->pidx = (const u16 *)p; p += (h->nv * 2 + 15) & ~15u;
+    e->idx = (const u16 *)p;  p += (h->ni * 2 + 15) & ~15u;
+    e->idx_lod = h->ni_lod ? (const u16 *)p : 0;
+    p += (h->ni_lod * 2 + 15) & ~15u;
+    if (h->nv > h->nv0) { e->par = (const u16 *)p; p += ((h->nv - h->nv0) * 4 + 15) & ~15u; } else e->par = 0;
+    e->vb_plain = h->col ? p : 0;
+    if (h->col) { p += (h->nv * vsz(0, h->flags & 1) + 15) & ~15u; e->cidx = (const u16 *)p; p += (h->nv * 2 + 15) & ~15u; } else e->cidx = 0;
+    e->nidx = h->flags & 1 ? (const u16 *)p : 0;
+    if (h->flags & 1) p += (h->nv * 2 + 15) & ~15u;
+    e->strip = e->strip_lod = 0; e->ns = e->ns_lod = 0;
+    if ((h->flags & 0x40) && !(gx_dbg & 0x10000000)) {   /* gxdbg 0x10000000: the triangle lists */
+        const u32 *sh = (const u32 *)p;
+        e->ns = sh[0]; e->ns_lod = sh[1];
+        e->strip = (const u16 *)(p + 16);
+        e->strip_lod = e->ns_lod ? (const u16 *)(p + 16 + ((e->ns * 2 + 15) & ~15u)) : 0;
+    }
+    if (h->flags & 0x40) { const u32 *sh = (const u32 *)p; p += 16 + ((sh[0] * 2 + 15) & ~15u) + ((sh[1] * 2 + 15) & ~15u); }
+    e->btex = (h->flags & 0x80) ? (const u32 *)p : 0;
+    e->sk = (h->flags & 0x10) ? (const SkHead *)p : 0;
+    e->unvs = 0;
+    if ((h->flags & 0x94) == 0x04 && p + 16 <= (const u8 *)blob + size) {
+        const u32 *uh = (const u32 *)p;
+        u32 vs_un = uh[2] >> 8 & 0xFF ? uh[2] >> 8 & 0xFF : 10, p0 = uh[2] & 0xFF, p1 = uh[3] & 0xFF;   /* stride: 10 (UV, XYZ), 14 (with the normal; unindex_rigid.py) */
+        u32 near_bytes = (uh[0] * vs_un + 15) & ~15u;
+        u32 far_bytes = (uh[1] * vs_un + 15) & ~15u;
+        u32 n2 = uh[2] >> 16, p2 = uh[3] >> 16 & 0xFF, far2_bytes = (n2 * vs_un + 15) & ~15u;   /* far2 (2026-11-20): unindex_rigid.py */
+        if (n2 && (p2 != GU_TRIANGLES || p + 16 + near_bytes + far_bytes + far2_bytes > (const u8 *)blob + size)) n2 = 0;
+        if (uh[0] <= 65535 && uh[1] <= 65535 && (p0 == GU_TRIANGLES || p0 == GU_TRIANGLE_STRIP) &&
+            (!uh[1] || p1 == GU_TRIANGLES || p1 == GU_TRIANGLE_STRIP) && (vs_un == 10 || vs_un == 14) &&
+            p + 16 + near_bytes + far_bytes <= (const u8 *)blob + size) {
+            e->unv[0] = p + 16; e->unc[0] = uh[0]; e->unprim[0] = p0;
+            e->unv[1] = uh[1] ? p + 16 + near_bytes : e->unv[0];
+            e->unc[1] = uh[1] ? uh[1] : uh[0]; e->unprim[1] = uh[1] ? p1 : p0;
+            e->unv[2] = n2 ? p + 16 + near_bytes + far_bytes : e->unv[1];
+            e->unc[2] = n2 ? n2 : e->unc[1]; e->unprim[2] = n2 ? p2 : e->unprim[1];
+            e->unvs = (u8)vs_un;
+        }
+    }
+    e->compact = 0;
+    e->h = h; e->bytes = size + sizeof *e;
+    if (compact && e->sk && !(gx_dbg & 0x4000)) {
+        u32 sko = (u32)((const u8 *)e->sk - (const u8 *)blob), csize = 48 + (size - sko);
+        u8 *c = malloc(csize);
+        if (c) {
+            memcpy(c, blob, 32);
+            memcpy(c + 32, e->pidx, h->nv * 2 < 16 ? h->nv * 2 : 16);
+            memcpy(c + 48, e->sk, size - sko);
+            SkHead *sk = (SkHead *)(c + 48);
+            u32 delta = sko - 48;
+            for (u32 q = 0; q < sk->nb_full + sk->nb_lod; q++) { sk->b[q].vb_off -= delta; sk->b[q].idx_off -= delta; sk->b[q].pi_off -= delta; }
+            h = (const GeHead *)c;
+            e->h = h; e->sk = sk; e->pidx = (const u16 *)(c + 32);
+            e->vb = e->vb_plain = 0; e->idx = 0; e->par = 0; e->cidx = 0; e->nidx = 0;
+            e->idx_lod = h->ni_lod ? (const u16 *)c : 0;   /* only "has a LOD list" is asked; the batches carry the indices */
+            e->compact = 1;
+            e->bytes = csize + sizeof *e;
+            sk_compact_saved += size - csize;
+            free(blob);
+            blob = c; size = csize;
+        }
+    }
+    if (e->sk) {
+        u32 nb = e->sk->nb_full + e->sk->nb_lod;
+        e->gpu_skin = calloc(nb, sizeof *e->gpu_skin);
+        if (e->gpu_skin) for (u32 i = 0; i < nb; i++) {
+            const SkBatch *b = &e->sk->b[i];
+            u32 stride = ((b->nw + 1) & ~1u) + (h->flags & 1 ? 14 : 10);
+            (void)stride;   /* eDRAM copy at the first draw (sk_promote), not here: loading every model of a file filled it */
+            e->gpu_skin[i].vb = (const u8 *)blob + b->vb_off;
+            int un = e->sk->unindexed;
+            e->gpu_skin[i].idx = un ? 0 : (const u8 *)blob + b->idx_off;
+            u32 vt = GU_TEXTURE_16BIT | (h->flags & 1 ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT |
+                     (un ? 0 : GU_INDEX_16BIT) | GU_TRANSFORM_3D | GU_WEIGHTS(b->nw) | GU_WEIGHT_8BIT;
+            u32 va = (u32)e->gpu_skin[i].vb, ia = (u32)e->gpu_skin[i].idx;
+            u32 *cmd = e->gpu_skin[i].draw;
+            cmd[0] = 0x12000000u | vt;
+            if (un) { cmd[1] = cmd[2] = 0; }   /* NOP x2 */
+            else { cmd[1] = 0x10000000u | ((ia >> 8) & 0xF0000u); cmd[2] = 0x02000000u | (ia & 0xFFFFFFu); }
+            cmd[3] = 0x10000000u | ((va >> 8) & 0xF0000u); cmd[4] = 0x01000000u | (va & 0xFFFFFFu);
+            cmd[5] = 0x04000000u | (wire_on ? GU_LINE_STRIP : GU_TRIANGLES) << 16 | b->nidx;
+            cmd[6] = 0x0B000000u; cmd[7] = 0;
+
+        }
+        if (e->gpu_skin) {
+            sceKernelDcacheWritebackRange(e->gpu_skin, nb * sizeof *e->gpu_skin);
+            e->bytes += nb * sizeof *e->gpu_skin;
+        }
+    }
+    sceKernelDcacheWritebackRange(blob, size);
+}
+static DlEnt *dl_load(const u8 *list, u32 nbytes)
+{
+    u32 k1 = dl_key(list, nbytes);
+    void *blob;
+    u32 size;
+    if (gx_dbg & 0x80) glue_log("gx: load list %p %u bytes k1 %08x\n", list, nbytes, k1);   /* debug */
+    if (!glue_ge_find(k1, dl_k2, &blob, &size)) {
+        if (st_dlmiss++ < 16) glue_log("gx: no GE sidecar entry for list %p (%u bytes, keys %08x %08x)\n", list, nbytes, k1, dl_k2);
+        return 0;
+    }
+    DlEnt *e = calloc(1, sizeof *e);
+    if (!e) { free(blob); return 0; }
+    e->dl = list; e->nbytes = nbytes; e->k2 = dl_k2; e->chk = dl_check(list, nbytes);
+    dl_fill(e, blob, size, 1);
+    dl_mem += e->bytes;
+    st_dlload++;
+    return e;
+}
+

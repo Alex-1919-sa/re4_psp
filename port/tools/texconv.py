@@ -254,7 +254,8 @@ def gx_intensity(src, w, h, fmt):
 
 def dxt3(dxt1_ge, alpha, w, h):
     """GE DXT1 level (row-major 4x4 blocks: u32 indices, u16 c0, c1) + w*h alpha (0..255) -> GE DXT3: per block the
-    DXT1 colour block, then four u16 alpha rows (4 bits per texel, leftmost texel in the low nibble)"""
+    DXT1 colour block, then four u16 alpha rows (4 bits per texel, leftmost texel in the low nibble). Colour first:
+    alpha first gave rainbow noise on Leon's face and rings on the village cobbles (checked 2026-11-06)."""
     pw, ph = (w + 3) // 4 * 4, (h + 3) // 4 * 4
     nbx = pw // 4
     out = bytearray()
@@ -267,6 +268,364 @@ def dxt3(dxt1_ge, alpha, w, h):
                 for c in range(4):
                     x, y = bx * 4 + c, by * 4 + r
                     a = alpha[y * w + x] if x < w and y < h else 255
-                    v |= (a >> 4) << (4 * c)
+                    q = (a * 15 + 127) // 255      # round (I4 masks are 17 * n: exact); a > 0 stays > 0 (GX alpha test: GREATER 0)
+                    v |= (q or (a > 0)) << (4 * c)
                 out += struct.pack("<H", v)
     return bytes(out)
+
+
+
+def _cmpr_encode(img, w, h):
+    """w*h [r, g, b, a] -> GX CMPR level (tiles of four 4x4 sub-blocks, edge texels repeated into the padding)"""
+    pw, ph, _ = level_dims(w, h, 14)
+    out = bytearray()
+    for ty in range(ph // 8):
+        for tx in range(pw // 8):
+            for sb in range(4):
+                x0, y0 = tx * 8 + (sb & 1) * 4, ty * 8 + (sb >> 1) * 4
+                out += _cmpr_block([img[min(y0 + r, h - 1) * w + min(x0 + c, w - 1)] for r in range(4) for c in range(4)])
+    return bytes(out)
+
+
+def pair_mips(colgx, alpha, w, h, nmax=5):
+    """colour + mask pair: GX CMPR level 0 + w*h alpha -> (n, GE DXT3 levels 1..n): halved each time while both sides
+    stay >= 8. Distant terrain sampled level 0 only thrashed the GE texture cache (2026-11-12)."""
+    pw, ph, _ = level_dims(w, h, 14)
+    full = _cmpr_rgba(colgx, pw, ph)
+    img = [full[y * pw + x][:3] + [alpha[y * w + x]] for y in range(h) for x in range(w)]
+    opaque = [p[:3] + [255] for p in img]
+    out, n, lw, lh = bytearray(), 0, w, h
+    while n < nmax and lw >= 16 and lh >= 16:
+        lw, lh = lw // 2, lh // 2
+        col = _resize_rgba(opaque, w, h, lw, lh)
+        d1 = level(_cmpr_encode(col, lw, lh), lw, lh, 14)
+        if d1 is None:
+            break
+        out += dxt3(d1, [p[0] for p in _resize_rgba([[q[3], q[3], q[3], 255] for q in img], w, h, lw, lh)], lw, lh)
+        n += 1
+    return n, bytes(out)
+
+def quant_rgba(px, k=256, rounds=8):
+    """numpy palette for (n, 4) uint8 RGBA -> (pal (k, 4) uint8, idx (n,) uint8). Exact when there are <= k colours.
+    Alpha-0 texels and the others never share an entry (GX alpha test GREATER 0: a > 0 must stay > 0, a = 0 stay 0)."""
+    import numpy as np
+    px = np.asarray(px, dtype=np.uint8).reshape(-1, 4)
+    uniq, inv = np.unique(px, axis=0, return_inverse=True)
+    inv = inv.reshape(-1)
+    if len(uniq) <= k:
+        pal = np.zeros((k, 4), np.uint8); pal[:len(uniq)] = uniq
+        return pal, inv.astype(np.uint8)
+    zero = uniq[:, 3] == 0
+    cnt = np.bincount(inv, minlength=len(uniq)).astype(np.float64)
+    pal, idx_u = [], np.zeros(len(uniq), np.int64)
+    groups = [g for g in (np.nonzero(zero)[0], np.nonzero(~zero)[0]) if len(g)]
+    budget = [max(1, min(len(g), round(k * cnt[g].sum() / cnt.sum()))) for g in groups]
+    while sum(budget) > k: budget[int(np.argmax(budget))] -= 1
+    for g, kb in zip(groups, budget):
+        c, wgt = uniq[g].astype(np.float64), cnt[g]
+        scale = np.array([1.0, 1.0, 1.0, 2.0])   # alpha errors weigh double (mask edges)
+        x = c * scale
+        boxes = [np.arange(len(g))]              # median cut, then weighted k-means
+        while len(boxes) < kb:
+            j = max(range(len(boxes)), key=lambda b: (np.ptp(x[boxes[b]], axis=0).max() if len(boxes[b]) > 1 else -1) * wgt[boxes[b]].sum())
+            b = boxes[j]
+            if len(b) < 2: break
+            ax = int(np.argmax(np.ptp(x[b], axis=0)))
+            o = b[np.argsort(x[b, ax])]
+            cw = np.cumsum(wgt[o]); m = int(np.searchsorted(cw, cw[-1] / 2)); m = min(max(m, 1), len(o) - 1)
+            boxes[j:j + 1] = [o[:m], o[m:]]
+        cen = np.array([(x[b] * wgt[b, None]).sum(0) / wgt[b].sum() for b in boxes])
+        for _ in range(rounds):
+            a = np.argmin(((x[:, None, :] - cen[None]) ** 2).sum(-1), axis=1)
+            for q in range(len(cen)):
+                s = a == q
+                if s.any(): cen[q] = (x[s] * wgt[s, None]).sum(0) / wgt[s].sum()
+        a = np.argmin(((x[:, None, :] - cen[None]) ** 2).sum(-1), axis=1)
+        p = np.clip(np.rint(cen / scale), 0, 255).astype(np.uint8)
+        if not zero[g[0]]: p[:, 3] = np.maximum(p[:, 3], 1)
+        else: p[:, 3] = 0
+        idx_u[g] = a + len(pal)
+        pal.extend(p)
+    out = np.zeros((k, 4), np.uint8); out[:len(pal)] = np.array(pal)
+    return out, idx_u[inv].astype(np.uint8)
+
+
+def pair_t8(colgx, alpha, w, h, nmax=5):
+    """colour + mask pair -> (CLUT 256 x 8888 bytes, levels, swizzled GE T8 level 0 + levels 1..) or None. One palette for
+    every level (levels nearest-mapped). Same size as the DXT3 copy, no DXT decode in the GE (2026-11-28 order: CLUT
+    everywhere). Levels halve while the T8 swizzle holds (w >= 16 bytes, h >= 8)."""
+    import numpy as np
+    if w & (w - 1) or h & (h - 1) or w < 16 or h < 8:
+        return None
+    pw, ph, _ = level_dims(w, h, 14)
+    full = _cmpr_rgba(colgx, pw, ph)
+    img = np.array([full[y * pw + x][:3] + [alpha[y * w + x]] for y in range(h) for x in range(w)], np.uint8)
+    pal, idx = quant_rgba(img)
+    pf = pal.astype(np.float64)
+    out, n, lw, lh = bytearray(_swizzle(idx.tobytes(), w, h)), 1, w, h
+    cur = img.astype(np.float64).reshape(h, w, 4)
+    while n <= nmax and lw // 2 >= 16 and lh // 2 >= 8:
+        lw, lh = lw // 2, lh // 2
+        c = cur.reshape(lh, 2, lw, 2, 4)
+        a = c[..., 3]
+        aw = a.sum((1, 3))
+        rgb = np.where(aw[..., None] > 0, (c[..., :3] * a[..., None]).sum((1, 3)) / np.maximum(aw, 1)[..., None], c[..., :3].mean((1, 3)))
+        cur = np.concatenate([rgb, (aw / 4)[..., None]], -1)
+        q = cur.reshape(-1, 4)
+        d = ((q[:, None, :] - pf[None]) ** 2 * np.array([1, 1, 1, 2.0])).sum(-1)
+        d[:, pal[:, 3] == 0] += np.where(q[:, 3] > 0, 1e12, 0)[:, None]                 # a > 0 never to a clear entry
+        d[:, pal[:, 3] > 0] += np.where(q[:, 3] == 0, 1e12, 0)[:, None]
+        out += _swizzle(np.argmin(d, 1).astype(np.uint8).tobytes(), lw, lh)
+        n += 1
+    return pal.tobytes(), n, bytes(out)
+
+
+def cmpr_mips(gx0, w, h, nmax=5):
+    """single-level CMPR texture (power-of-two sides): GX level 0 -> (n, GE DXT1 levels 1..n), halved while both sides
+    stay >= 16 before halving. Without levels the GE samples level 0 for far surfaces and its texture cache thrashes:
+    village static textures bound as 8x8 cut the GE time by ~21 ms a frame (device, 2026-11-13)."""
+    if w & (w - 1) or h & (h - 1):
+        return 0, b""
+    pw, ph, _ = level_dims(w, h, 14)
+    full = _cmpr_rgba(gx0, pw, ph)
+    img = [full[y * pw + x] for y in range(h) for x in range(w)]
+    out, n, lw, lh = bytearray(), 0, w, h
+    while n < nmax and lw >= 16 and lh >= 16:
+        lw, lh = lw // 2, lh // 2
+        d1 = level(_cmpr_encode(_resize_rgba(img, w, h, lw, lh), lw, lh), lw, lh, 14)
+        if d1 is None or len(d1) != lw * lh // 2:
+            break
+        out += d1
+        n += 1
+    return n, bytes(out)
+
+
+def cmpr_t4(gx0, w, h):
+    """single-level CMPR texture -> (palette [[r, g, b, a]] x 16, GE T4 texels swizzled, same size as the DXT1 level) or
+    None (sides not powers of two, narrower than 32 or lower than 8). The GE decodes DXT1 slowly: DXT1 sampled as T4
+    cut the village GE wait 25 -> 7 ms (device, 2026-11-13). Entry 0 is transparent when the texture has alpha."""
+    if w & (w - 1) or h & (h - 1) or w < 32 or h < 8:
+        return None
+    from quant import quantize
+    pw, ph, _ = level_dims(w, h, 14)
+    full = _cmpr_rgba(gx0, pw, ph)
+    pal, idx = quantize([list(full[y * pw + x]) for y in range(h) for x in range(w)], 16)
+    lin = bytes(idx[i] | idx[i + 1] << 4 for i in range(0, w * h, 2))   # low nibble = left texel
+    return pal, _swizzle(lin, w // 2, h)
+
+
+def t4_mips(pal, t4, w, h, nmax=4):
+    """swizzled T4 level 0 + its 16-colour palette -> (n, swizzled T4 levels 1..n, the same palette): box-filtered,
+    each texel the nearest palette colour. Levels stop where the swizzle no longer fits (w < 32, h < 8): the GE's swizzle
+    flag holds for every level. Without them plank walls minified to moire and block noise at 480 x 272 (r103, 2026-11-20)."""
+    row = w // 2
+    lin = bytearray(len(t4))
+    o = 0
+    for by in range(h // 8):
+        for bx in range(row // 16):
+            for r in range(8):
+                i = (by * 8 + r) * row + bx * 16
+                lin[i:i + 16] = t4[o:o + 16]
+                o += 16
+    img = [pal[lin[k >> 1] >> 4 if k & 1 else lin[k >> 1] & 15] for k in range(w * h)]
+    near = {}
+    def nearest(c):
+        j = near.get(c)
+        if j is None:
+            j = min(range(len(pal)), key=lambda q: sum((c[m] - pal[q][m]) ** 2 for m in range(4)))
+            near[c] = j
+        return j
+    out, n = bytearray(), 0
+    while n < nmax and w // 2 >= 32 and h // 2 >= 8:
+        nw, nh = w // 2, h // 2
+        img = [tuple((img[(2 * y) * w + 2 * x][m] + img[(2 * y) * w + 2 * x + 1][m] + img[(2 * y + 1) * w + 2 * x][m]
+                      + img[(2 * y + 1) * w + 2 * x + 1][m] + 2) >> 2 for m in range(4)) for y in range(nh) for x in range(nw)]
+        w, h = nw, nh
+        idx = [nearest(c) for c in img]
+        out += _swizzle(bytes(idx[k] | idx[k + 1] << 4 for k in range(0, w * h, 2)), w // 2, h)
+        n += 1
+    return n, bytes(out)
+
+
+# ------------------------------------------------------------------ textures over 512 (the GE samples 512 x 512 at most)
+GE_MAX = 512
+
+
+def _gx_texels(src, pw, ph, fmt):
+    """GX level (tiled) -> pw*ph raw texel values (4 / 8 / 16 / 32 bits, RGBA8 as one ARGB value)"""
+    tw, th, bpp = TILE[fmt]
+    out = [0] * (pw * ph)
+    ntx = pw // tw
+    tsize = tw * th * bpp // 8
+    for y in range(ph):
+        for x in range(pw):
+            t = (y // th * ntx + x // tw) * tsize
+            i = (y % th) * tw + x % tw
+            if fmt == 6:                         # AR plane then GB plane per 4x4 tile
+                out[y * pw + x] = src[t + 2 * i] << 24 | src[t + 2 * i + 1] << 16 | src[t + 32 + 2 * i] << 8 | src[t + 33 + 2 * i]
+            elif bpp == 4:
+                b = src[t + i // 2]
+                out[y * pw + x] = b >> 4 if i % 2 == 0 else b & 15
+            elif bpp == 8:
+                out[y * pw + x] = src[t + i]
+            else:
+                out[y * pw + x] = src[t + 2 * i] << 8 | src[t + 2 * i + 1]
+    return out
+
+
+def _gx_tile(tex, pw, ph, fmt):
+    """inverse of _gx_texels"""
+    tw, th, bpp = TILE[fmt]
+    out = bytearray(pw * ph * bpp // 8)
+    ntx = pw // tw
+    tsize = tw * th * bpp // 8
+    for y in range(ph):
+        for x in range(pw):
+            t = (y // th * ntx + x // tw) * tsize
+            i = (y % th) * tw + x % tw
+            v = tex[y * pw + x]
+            if fmt == 6:
+                out[t + 2 * i], out[t + 2 * i + 1] = v >> 24, v >> 16 & 255
+                out[t + 32 + 2 * i], out[t + 33 + 2 * i] = v >> 8 & 255, v & 255
+            elif bpp == 4:
+                out[t + i // 2] |= v << 4 if i % 2 == 0 else v
+            elif bpp == 8:
+                out[t + i] = v
+            else:
+                out[t + 2 * i], out[t + 2 * i + 1] = v >> 8, v & 255
+    return out
+
+
+def _rgb565(v):
+    r, g, b = v >> 11, v >> 5 & 63, v & 31
+    return (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
+
+
+def _cmpr_rgba(src, pw, ph):
+    """GX CMPR level -> pw*ph [r, g, b, a] (8x8 tiles of four 4x4 sub-blocks: c0, c1 big-endian, then four rows of
+    2-bit indices, leftmost texel in the top bits)"""
+    out = [None] * (pw * ph)
+    k = 0
+    for ty in range(ph // 8):
+        for tx in range(pw // 8):
+            for sb in range(4):
+                c0, c1 = src[k] << 8 | src[k + 1], src[k + 2] << 8 | src[k + 3]
+                a, b = _rgb565(c0), _rgb565(c1)
+                if c0 > c1:
+                    pal = [a + (255,), b + (255,), tuple((2 * p + q) // 3 for p, q in zip(a, b)) + (255,),
+                           tuple((p + 2 * q) // 3 for p, q in zip(a, b)) + (255,)]
+                else:
+                    pal = [a + (255,), b + (255,), tuple((p + q) // 2 for p, q in zip(a, b)) + (255,), (0, 0, 0, 0)]
+                x0, y0 = tx * 8 + (sb & 1) * 4, ty * 8 + (sb >> 1) * 4
+                for r in range(4):
+                    row = src[k + 4 + r]
+                    for c in range(4):
+                        out[(y0 + r) * pw + x0 + c] = list(pal[row >> (6 - 2 * c) & 3])
+                k += 8
+    return out
+
+
+def _c565(p):
+    return (min(255, p[0]) >> 3) << 11 | (min(255, p[1]) >> 2) << 5 | min(255, p[2]) >> 3
+
+
+def _cmpr_block(px):
+    """16 [r, g, b, a] -> one GX CMPR sub-block (8 bytes). Endpoints: the extremes of the colours' projection on their
+    widest channel range; three-colour mode with a transparent index when any texel has alpha < 128."""
+    trans = any(p[3] < 128 for p in px)
+    op = [p for p in px if p[3] >= 128] or [[0, 0, 0, 255]]
+    lo = [min(p[i] for p in op) for i in range(3)]
+    hi = [max(p[i] for p in op) for i in range(3)]
+    ax = [h - l for h, l in zip(hi, lo)]
+    proj = [sum(p[i] * ax[i] for i in range(3)) for p in op]
+    e0, e1 = op[proj.index(max(proj))], op[proj.index(min(proj))]
+    c0, c1 = _c565(e0), _c565(e1)
+    if trans:
+        if c0 > c1:
+            c0, c1 = c1, c0
+    else:
+        if c0 < c1:
+            c0, c1 = c1, c0
+        if c0 == c1:                             # one colour: c1 below c0 keeps four-colour mode
+            if c1 > 0:
+                c1 -= 1
+            else:
+                c0 += 1
+    a, b = _rgb565(c0), _rgb565(c1)
+    if c0 > c1:
+        pal = [a, b, tuple((2 * p + q) // 3 for p, q in zip(a, b)), tuple((p + 2 * q) // 3 for p, q in zip(a, b))]
+    else:
+        pal = [a, b, tuple((p + q) // 2 for p, q in zip(a, b))]
+    out = bytearray([c0 >> 8, c0 & 255, c1 >> 8, c1 & 255, 0, 0, 0, 0])
+    for r in range(4):
+        v = 0
+        for c in range(4):
+            p = px[r * 4 + c]
+            if trans and p[3] < 128:
+                idx = 3
+            else:
+                d = [sum((p[i] - q[i]) ** 2 for i in range(3)) for q in pal]
+                idx = d.index(min(d))
+            v |= idx << (6 - 2 * c)
+        out[4 + r] = v
+    return out
+
+
+def _resize_rgba(img, w, h, nw, nh):
+    """area average (separable), colour weighted by alpha"""
+    def axis(n, nn):
+        spans = []
+        for j in range(nn):
+            a, b = j * n / nn, (j + 1) * n / nn
+            ws = []
+            i = int(a)
+            while i < b and i < n:
+                ws.append((i, min(b, i + 1) - max(a, i)))
+                i += 1
+            spans.append(ws)
+        return spans
+    def avg(samples):
+        tw = sum(wt for _, wt in samples)
+        ta = sum(p[3] * wt for p, wt in samples)
+        if ta <= 0:
+            return [0, 0, 0, 0]
+        return [int(sum(p[i] * p[3] * wt for p, wt in samples) / ta + 0.5) for i in range(3)] + [int(ta / tw + 0.5)]
+    xs, ys = axis(w, nw), axis(h, nh)
+    mid = [avg([(img[y * w + i], wt) for i, wt in xs[x]]) for y in range(h) for x in range(nw)]
+    return [avg([(mid[i * nw + x], wt) for i, wt in ys[y]]) for y in range(nh) for x in range(nw)]
+
+
+def fit512(src, w, h, fmt, cap=None):
+    """a GX level 0 wider or taller than 512 -> (nw, nh, GX bytes of nw x nh, same format), or None (format not
+    handled). The game's texture coordinates are 0..1 across the texture, so a smaller texture with its header changed
+    shows the same picture. CMPR is filtered (decode, area average, DXT1 encode); other formats (palette indices among
+    them) take the nearest texel."""
+    if fmt not in TILE:
+        return None
+    cw, ch = cap if isinstance(cap, tuple) else (cap or GE_MAX, cap or GE_MAX)   # (w, h) caps: conv.py half-size textures
+    nw, nh = min(w, cw), min(h, ch)
+    pow2 = lambda v: v & (v - 1) == 0
+    if pow2(nw) and pow2(nh) and not (pow2(w) and pow2(h)):
+        # game/texture.cpp wraps (repeat) when both sides are powers of two, else clamps: keep the clamp by staying one
+        # tile short of 512 on a side that was resampled
+        tw, th, _ = TILE[fmt]
+        if w > cw:
+            nw -= tw
+        else:
+            nh -= th
+    pw, ph, _ = level_dims(w, h, fmt)
+    npw, nph, _ = level_dims(nw, nh, fmt)        # the new level padded to whole tiles: the edge texels repeat
+    if fmt == 14:
+        full = _cmpr_rgba(src, pw, ph)
+        img = [full[y * pw + x] for y in range(h) for x in range(w)]
+        small = _resize_rgba(img, w, h, nw, nh)
+        out = bytearray()
+        for ty in range(nph // 8):
+            for tx in range(npw // 8):
+                for sb in range(4):
+                    x0, y0 = tx * 8 + (sb & 1) * 4, ty * 8 + (sb >> 1) * 4
+                    out += _cmpr_block([small[min(y0 + r, nh - 1) * nw + min(x0 + c, nw - 1)] for r in range(4) for c in range(4)])
+        return nw, nh, bytes(out)
+    tex = _gx_texels(src, pw, ph, fmt)
+    small = [tex[(min(y, nh - 1) * h // nh) * pw + min(x, nw - 1) * w // nw] for y in range(nph) for x in range(npw)]
+    return nw, nh, bytes(_gx_tile(small, npw, nph, fmt))

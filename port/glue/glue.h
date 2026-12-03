@@ -20,7 +20,12 @@ int glue_lock_release_all(void);
 void glue_lock_restore(int depth);
 void glue_log(const char *fmt, ...);
 void glue_fatal(const char *fmt, ...);
+void glue_memmap(const char *why);              /* memmap.c: user partition map in the log */
+void glue_mm_note(const char *name, void *p, u32 n);   /* a partition block for the map */
 void glue_log_flush(void);
+void glue_fnprof_init(void);              /* fnprof.c: per-function profiler (RE4_FNPROF builds) */
+void glue_fnprof_frame(u32 frame);
+int glue_mtx_concat_scratch(void);
 int glue_dbg_flags(void);   /* gxdbg.txt (gx.c), read on first use */
 extern char glue_root[128];   /* the EBOOT's folder with a trailing '/', e.g. ms0:/PSP/GAME/RE4PSP/ */
 

@@ -160,6 +160,17 @@ def profile(ws, n):
     print("ppdbg: %d samples" % total)
     for (tn, f), c in fn.most_common(45):
         print("  %5.1f%%  %-12s %s" % (100.0 * c / total, tn, f))
+    if os.environ.get("PPDBG_LINES"):                  # source lines of the hot PCs inside these functions
+        want = os.environ["PPDBG_LINES"].split(",")
+        lc = collections.Counter()
+        sel = [pc for pc in pcs if any(w in names[pc] for w in want)]
+        if sel:
+            r = subprocess.run([ADDR2LINE, "-e", ELF] + ["0x%x" % (pc - 0x08804000) for pc in sel], capture_output=True, text=True).stdout.splitlines()
+            for pc, ln in zip(sel, r):
+                lc["%08x %s" % (pc, ln.rsplit("/", 1)[-1])] += sum(c for (tn, p2), c in hits.items() if p2 == pc)
+        print("ppdbg: lines in %s" % ",".join(want))
+        for ln, c in lc.most_common(40):
+            print("  %5.1f%%  %s" % (100.0 * c / total, ln))
     cps = [pc for pc, _ in callers.most_common(25)]
     cn = dict(zip(cps, sym(cps)))
     agg = collections.Counter()
@@ -177,6 +188,8 @@ def main():
     ap.add_argument("--log")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--watch")
+    ap.add_argument("--skip", type=int, default=0, help="--watch: resume past the first N hits")
+    ap.add_argument("--ignore", default="", help="--watch: LO-HI,... hex PC ranges whose writes are resumed (the legitimate writers)")
     ap.add_argument("--wait", type=float, default=120)
     ap.add_argument("--samples", type=int, default=1, help="repeat the running threads' backtrace N times, 1 s apart")
     ap.add_argument("--profile", type=int, default=0, help="N samples: pause / read every thread's PC / resume")
@@ -224,16 +237,23 @@ def main():
                     m = ws.recv()
                 except socket.timeout:
                     continue
-                if m and m.get("event") == "cpu.stepping":
+                ign = [tuple(int(x, 16) for x in r.split("-")) for r in a.ignore.split(",") if r]
+                if m and m.get("event") == "cpu.stepping" and any(lo <= m.get("pc", 0) < hi for lo, hi in ign):
+                    ws.request("cpu.resume")
+                elif m and m.get("event") == "cpu.stepping" and a.skip > 0:
+                    a.skip -= 1
+                    ws.request("cpu.resume")
+                elif m and m.get("event") == "cpu.stepping":
                     hit = True
                     print("ppdbg: stopped: %s" % m)
             ws.s.settimeout(None)
             if not hit:
                 print("ppdbg: watch did not hit")
-        else:
+        elif not a.profile:                             # the profiler pauses / resumes on its own
             ws.request("cpu.stepping")
         if a.profile:
             profile(ws, a.profile)
+            ws.request("cpu.stepping")
             a.keep = False
         for spec in a.dump:
             addr, size, out = spec.split(":", 2)

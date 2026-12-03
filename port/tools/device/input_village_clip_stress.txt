@@ -1,0 +1,15 @@
+# Sample several nearby village views, including a close aim view.
+120 START
+360 START 4
+420 RIGHT 4
+432 RIGHT 4
+444 RIGHT 4
+480 A 4
+510 B 4
+540 A 4
+660 TP -12091 0 5755 1.57
+680 SU 8
+850 TP -12091 0 5755 0
+930 TP -13177 0 7476 -1.57
+960 R 50
+1020 TP -13396 0 7711 3.14

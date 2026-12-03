@@ -1,6 +1,9 @@
 // PSP port: out-of-line copies the original build had and GCC 15 does not emit (asm-label aliases, see prep.py OLD_LABELS)
 #include "types.h"
 #include "event.h"
+#include "em.h"
+#include <math.h>
+extern "C" void glue_log(const char* fmt, ...);
 
 extern "C" void re4_evt_flg_on_status(Event* e, u32 no) { e->FlgOnStatus(no); }
 
@@ -19,10 +22,11 @@ void (*_dtors[1])(void) = {0};
 }
 
 // RE4 Lite: sound is cut for now (prep.py sound_off)
-extern "C" { int re4_sound_off = 1; }
+extern "C" { int re4_sound_off = 1; int re4_snd_nomus = 1; int re4_snd_str = 0; }   // glue_snd_init clears re4_sound_off (nosound.txt keeps it), the music player sets re4_snd_str (snd.c); sequenced BGM / door SE stay stubbed
 
 // Test hooks for the input script (port/glue/io.c "TP"): move the player; read the player's position for the frame log
 #include "player.h"
+#include "scheduler.h"
 extern "C" void re4_test_teleport(float x, float y, float z, float ry)
 {
     if (pPL == 0) return;
@@ -31,6 +35,43 @@ extern "C" void re4_test_teleport(float x, float y, float z, float ry)
     pPL->setPos(&p);
     pPL->setAng(&a);
 }
+// "<read no> ROOM 101 x y z rot" in input.txt (room tour): the door jump the room scripts use
+#include "sce_at.h"
+extern "C" void re4_test_room(unsigned room, float x, float y, float z, float ry)
+{
+    if (pPL == 0) return;
+    Vec p = {x, y, z};
+    Vec a = {0.0f, ry, 0.0f};
+    SceAtExecRoomJump((u16) room, &p, &a, 0);
+}
+// "<read no> SAVE" in input.txt (test): the typewriter's save screen (what sceAtFunc_save does), in task slot 2 (only slots 0-3 run)
+void CardSave(int no, int f);
+static void re4_save_task() { CardSave(0, 1); TaskExit(); }
+extern "C" void re4_test_save()
+{
+    if (pPL != 0 && TaskStatus(2) == 0) TaskExec(2, (TaskFunc) re4_save_task, 0);
+}
+extern "C" void re4_test_counts(unsigned* out) { out[0] = pG->c_kill_cnt; out[1] = pG->peseta; }   // G3.4 log: kills, pesetas
+// "<read no> AIM" in input.txt (test, G3.4): turn the player to the nearest live enemy and log it (id, distance, hp)
+extern "C" void re4_test_aim()
+{
+    if (pPL == 0) return;
+    cEm* best = 0;
+    float bd = 1e30f;
+    for (cEm* e = EmMgr.getActiveWork(); e; e = EmMgr.getNext(e)) {
+        if (e->id == 0 || e->hp <= 0) continue;
+        float dx = e->pos.x - pPL->pos.x, dz = e->pos.z - pPL->pos.z, d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; best = e; }
+    }
+    if (!best) return;
+    Vec a = {0.0f, atan2f(best->pos.x - pPL->pos.x, best->pos.z - pPL->pos.z), 0.0f};
+    pPL->setAng(&a);
+    glue_log("pad: aim enemy %x dist %.0f hp %d at %.0f %.0f %.0f\n", best->id, sqrtf(bd), best->hp, best->pos.x, best->pos.y, best->pos.z);
+}
+extern "C" float re4_last_drop[3];
+float re4_last_drop[3];
+// "<read no> GOITEM" (test, G3.4): stand on the last item an enemy dropped, so the pick-up prompt can be taken
+extern "C" void re4_test_goitem() { if (pPL && (re4_last_drop[0] != 0.0f || re4_last_drop[2] != 0.0f)) { Vec p = {re4_last_drop[0], re4_last_drop[1], re4_last_drop[2]}; pPL->setPos(&p); } }
 extern "C" int re4_test_player_pos(float* out)
 {
     if (pPL == 0) return 0;

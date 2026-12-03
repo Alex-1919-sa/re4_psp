@@ -6,13 +6,13 @@ description: Convert RE4 GameCube disc data offline for the PSP port (port/tools
 # Offline data conversion
 
 Rule from the user: **everything is converted offline**, and the PSP reads it as is. No runtime decode, no runtime
-LOD, no runtime texture conversion. Converted data and sidecars are game data. They live in `build/disc/` and are
+LOD, no runtime texture conversion. Converted data and sidecars are game data. They live in `build/disc_snd/` and are
 never committed.
 
 ## Commands
 
 ```bash
-python3 port/tools/conv.py ~/Downloads/re4_g4be08/disc1.gcm                 # whole disc -> build/disc (long)
+python3 port/tools/conv.py ~/Downloads/re4_g4be08/disc1.gcm                 # whole disc -> build/disc_snd (long)
 python3 port/tools/conv.py ~/Downloads/re4_g4be08/disc1.gcm --only "font/*"  # a subset (glob on the lower-case disc path)
 python3 port/tools/conv.py ~/Downloads/re4_g4be08/disc1.gcm --tags           # container entry tags seen + converter
 python3 port/tools/verify_disc.py ~/Downloads/re4_g4be08/disc1.gcm           # disc id + main.dol / REL hashes
@@ -20,7 +20,7 @@ python3 port/tools/verify_disc.py ~/Downloads/re4_g4be08/disc1.gcm           # d
 
 - After converting model files, the `.ge` sidecar header format must match gx.c. If you change the sidecar layout,
   reconvert **all** files, not only some.
-- `dvd.c` prefers `build/disc/<path>` and reports that file's length. Without a converted file, the game reads the
+- `dvd.c` prefers `build/disc_snd/<path>` and reports that file's length. Without a converted file, the game reads the
   original big-endian file from the .gcm. The log then says `dvd: NOT CONVERTED (big-endian) <file>` for `.das`,
   `.drs` and `.dat` files.
 

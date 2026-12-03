@@ -1,0 +1,11 @@
+# Debug room boot, dismiss the manual, then enter the village combat view.
+240 START
+1020 START 4
+1080 RIGHT 4
+1092 RIGHT 4
+1104 RIGHT 4
+1140 A 4
+1170 B 4
+1200 A 4
+1320 TP -12091 0 5755 1.57
+1340 SU 8

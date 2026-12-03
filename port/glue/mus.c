@@ -1,0 +1,543 @@
+/* mus.c - streamed music on the PSP: the game's stream player (decomp snd_str*.cpp, run as is) is wired to ATRAC3 files.
+ * Offline, conv.py --bgm turned every music stream (bgm/bio4bgm.sbb, bio4evt.sbb) into disc/bgm/bio4{bgm,evt}_sNNN.at3
+ * (ATRAC3 LP2 132 kbps, 44.1 kHz). Here:
+ *   - prep.py patches replace the stream's DVD reads, ARAM DMA and AX voices: the game calls re4_mus_prep / _ready /
+ *     _voice, and the AX/MIX shim in snd.c forwards AXSetVoiceState / MIXSetInput / AXFreeVoice of the fake stream voices
+ *     here (mus_state / mus_vol / mus_free). Fades, volumes and status bits stay the game's own.
+ *   - decoder thread (prio 0x18 as on the device test, sleeps): opens the .at3 (one handle kept until the stream ends), feeds sceAtrac
+ *     (streaming buffer ABUF), decodes (ME) one frame at a time into a PCM ring per player, and loops by jumping the
+ *     play position (sceAtracGetBufferInfoForReseting + ResetPlayPosition) at the loop end from the stream header.
+ *   - mus_mix (since 2026-11-27): the SAS thread (snd.c, prio 0x10) adds the playing rings into its buffer each round
+ *     (gain from the game's MIX input, Q15, ramped per round): one audio channel. RAM only: a card stall cannot stutter
+ *     it (psp-developer audio.md section 2). musthread.txt: the old feeder thread on its own channel (control).
+ * Players are separate from the game's 4 stream works (slot -> player map), buffers are allocated on first use. */
+#include <pspkernel.h>
+#include <pspaudio.h>
+#include <pspatrac3.h>
+#include <psputility_avmodules.h>
+#include <stdlib.h>
+#include <malloc.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include "glue.h"
+#include "me.h"
+
+extern int re4_snd_str;
+void snd_mus_vstate(int slot, int st);                       /* snd.c: the fake voice's pb.state the game polls */
+#define MOV 4                                                 /* movie audio (mov.c): a slot after the game's 4, no fake voice */
+static void vstate(int slot, int st) { if (slot < MOV) snd_mus_vstate(slot, st); }
+static char mov_path[160];
+
+#define NS 4                                                  /* the game's stream works */
+#define NP 6                                                  /* players (a PSP has 6 ATRAC3 ids) */
+#define OUT_RATE 44100
+#define FRAME 1024                                            /* samples per ATRAC3 frame */
+#define BLK 1024                                              /* feeder block, frames */
+#define RING 8192                                             /* PCM ring per player, frames (186 ms) */
+#define ABUF 0x8000                                           /* compressed stream buffer (about 2 s) */
+#define VB_BLK 4                                              /* VGS blocks read at once (4 x 4 KB, 448 ms at 32 kHz) */
+#define MUS_DELAY 57                                          /* play position of original sample 0 (measured, see README) */
+
+enum { ST_FREE, ST_PREP, ST_PRIME, ST_READY, ST_DEAD, ST_PLAY, ST_FADE, ST_ENDED, ST_CLOSE };
+
+typedef struct {
+    volatile int st, slot;
+    int blk, str_no, looped, loops;
+    u32 rate;                                                 /* native rate of the stream (start offsets) */
+    u32 ls, le, total, start;                                 /* 44.1 kHz samples in play-position units */
+    SceUID fd;
+    u32 fsize;
+    int id, skip;
+    volatile int dec_end, close_req;
+    u8 *abuf;
+    s16 *ring;
+    volatile u32 wr, rd;
+    float g;                                                  /* gain of the last block */
+    u32 frames, under;
+    /* VGS path (bgm/*.vgs, no ATRAC; 2026-11-27): 44.1 kHz sample units from the file header */
+    int vgs;
+    volatile int paused;                                      /* movie pause (mov.c) */
+    u32 nls, nle, ntot, nfr, vpos;                            /* loop start / end (exclusive), samples, frames, next sample */
+    u32 vblk;                                                 /* first 128-frame block in vb, or ~0 */
+    int vh[2][2], h0[2][2];                                   /* decoder history (s1, s2) per channel; h0 = at the loop frame */
+    int sn;                                                   /* decoded stereo samples in sb */
+    u8 *vb;                                                   /* VB_BLK blocks of the file */
+    s16 sb[2 * 224] __attribute__((aligned(4)));          /* 8 decoded frames, copied to the ring as u32 pairs */
+} Mus;
+
+static Mus P[NP];
+static volatile int map[NS + 1] = {-1, -1, -1, -1, -1};
+static volatile int cB[NS + 1];
+static SceLwMutexWorkarea mx;
+static volatile int run;
+static s16 *dec;                                              /* 1024 stereo frames */
+static u32 probe_blk, probe_no, probe_sec, probe_ls, probe_le;
+static int probe_pl = -1;
+static u32 probe_t0;
+
+static void lk(void) { sceKernelLockLwMutex(&mx, 1, 0); }
+static void ul(void) { sceKernelUnlockLwMutex(&mx, 1); }
+static u32 to44(u32 n, u32 rate) { return (u32)(((u64)n * OUT_RATE + rate / 2) / rate); }
+
+/* ---- game side (called from the game's audio frame / SndStrReq under the big lock) ---- */
+static void do_prep(int slot, int blk, int str_no, u32 rate, u32 flag, u32 samples, u32 lp, u32 le)
+{
+    int i, pl = -1;
+    lk();
+    for (i = 0; i < NP; i++) if (P[i].st == ST_FREE) { pl = i; break; }
+    if (pl < 0) { ul(); glue_log("mus: no free player for slot %d\n", slot); return; }
+    if (map[slot] >= 0) { P[map[slot]].close_req = 1; P[map[slot]].st = ST_CLOSE; } /* stream prepared again without a free */
+    Mus *m = &P[pl];
+    m->blk = blk; m->rate = rate; m->str_no = str_no; m->slot = slot; m->loops = 0; m->skip = 0; m->start = 0;
+    m->total = to44(samples, rate);
+    m->looped = (flag & 4) != 0;                              /* shd_flag 0x4 = loop (snd_str2.cpp: loop to top) */
+    m->ls = to44(lp, rate) + MUS_DELAY;
+    m->le = to44(le, rate) + MUS_DELAY;
+    if (m->le <= m->ls) m->looped = 0;
+    m->wr = m->rd = 0; m->dec_end = 0; m->g = 0.f; m->frames = m->under = 0;
+    m->close_req = 0; m->st = ST_PREP;
+    map[slot] = pl;
+    ul();
+}
+
+void re4_mus_prep(int slot, int blk, int str_no, unsigned rate, unsigned flag, unsigned samples, unsigned lptop_nbl, unsigned lpend_nbl)
+{
+    if (slot < 0 || slot >= NS || !rate) return;
+    /* SHD nibble offsets (the header's 2 nibbles counted) -> sample index; the end is inclusive */
+    u32 lp = lptop_nbl / 16 * 14 + (lptop_nbl % 16 > 2 ? lptop_nbl % 16 - 2 : 0);
+    u32 le = lpend_nbl / 16 * 14 + (lpend_nbl % 16 > 2 ? lpend_nbl % 16 - 2 : 0) + 1;
+    do_prep(slot, blk, str_no, rate, flag, samples, lp, le);
+    glue_log("mus: prep slot %d blk %d str %d rate %u flag %x samples %u loop %u..%u\n", slot, blk, str_no, rate, flag, samples, lp, le);
+}
+
+int re4_mus_ready(int slot)
+{
+    int pl = slot >= 0 && slot < NS ? map[slot] : -1;
+    return pl < 0 || P[pl].st >= ST_READY;                    /* no player: "ready" and silent (the voice stays at state 0) */
+}
+
+void re4_mus_seek(int slot, unsigned native_sample)
+{
+    int pl = slot >= 0 && slot < NS ? map[slot] : -1;
+    if (pl >= 0 && native_sample) P[pl].start = to44(native_sample, P[pl].rate);
+}
+
+/* snd.c AX shim: voice state of the left voice (1 = start, 0 = stop), MIX input in 1/10 dB, free */
+void mus_state(int slot, int on)
+{
+    int pl = map[slot];
+    if (pl < 0) return;
+    Mus *m = &P[pl];
+    lk();
+    if (on && m->st == ST_READY) { m->st = ST_PLAY; vstate(slot, 1); }
+    else if (!on && m->st == ST_PLAY) { m->st = ST_FADE; vstate(slot, 0); }   /* the feeder ramps down */
+    ul();
+}
+void mus_vol(int slot, int c) { cB[slot] = c; }
+void mus_free(int slot)
+{
+    lk();
+    int pl = map[slot];
+    if (pl < 0) { ul(); return; }
+    map[slot] = -1;
+    P[pl].close_req = 1; P[pl].st = ST_CLOSE;                 /* decoder transitions must preserve this request */
+    ul();
+    vstate(slot, 0);
+}
+
+/* ---- decoder thread ---- */
+static int ring_free(Mus *m) { return RING - (int)(m->wr - m->rd); }
+
+static void refill(Mus *m)
+{
+    for (int k = 0; k < 2; k++) {
+        u8 *wp; u32 avail, off;
+        if (sceAtracGetStreamDataInfo(m->id, &wp, &avail, &off) < 0) return;
+        u32 left = off < m->fsize ? m->fsize - off : 0;
+        if (!left || !avail) return;                          /* no threshold: a gap below one frame must be filled too (device: 0x80630023) */
+        u32 n = avail < left ? avail : left;
+        sceIoLseek(m->fd, off, PSP_SEEK_SET);
+        int r = sceIoRead(m->fd, wp, n);
+        if (r <= 0) { glue_log("mus: read %d at %u\n", r, off); m->dec_end = 1; return; }
+        sceAtracAddStreamData(m->id, r);
+    }
+}
+
+static void jump(Mus *m, u32 sample)
+{
+    PspBufferInfo bi;
+    int r = sceAtracGetBufferInfoForReseting(m->id, sample, &bi);
+    if (r < 0) { glue_log("mus: BufferInfoForReseting %08x\n", r); m->dec_end = 1; return; }
+    u32 n = bi.uiWritableByteFirstBuf;
+    if (bi.uiReadPositionFirstBuf >= m->fsize) n = 0;
+    else if (n > m->fsize - bi.uiReadPositionFirstBuf) n = m->fsize - bi.uiReadPositionFirstBuf;
+    if (n) {
+        sceIoLseek(m->fd, bi.uiReadPositionFirstBuf, PSP_SEEK_SET);
+        int rd = sceIoRead(m->fd, bi.pucWritePositionFirstBuf, n);
+        n = rd > 0 ? (u32)rd : 0;
+    }
+    me_lock(); r = sceAtracResetPlayPosition(m->id, sample, n, 0); me_unlock();
+    if (r < 0) { glue_log("mus: ResetPlayPosition %u %08x\n", sample, r); m->dec_end = 1; return; }
+    u32 pos = sample;
+    sceAtracGetNextDecodePosition(m->id, &pos);
+    m->skip = pos < sample ? (int)(sample - pos) : 0;
+    static int nlog;
+    if (nlog++ < 12) glue_log("mus: jump to %u: next position %u (skip %d), read %u at %u\n", sample, pos, m->skip, n, bi.uiReadPositionFirstBuf);
+}
+
+/* ---- VGS (sndconv.c vgs_main): VAG at 44.1 kHz (resampled offline), decoded here into the ring ---- */
+extern int me_worker;
+static int vgs_atrac;                                         /* atrac.txt: the .at3 files even when .vgs exist (control) */
+static const s8 VF0[5] = {0, 60, 115, 98, 122}, VF1[5] = {0, 0, -52, -55, -60};
+
+/* position the decoder at native sample n: the exact history from the header at the loop start; elsewhere (a start
+ * offset) history 0, whose error decays within a few frames (shortcut: exact would decode from frame 0) */
+static void vgs_seek(Mus *m, u32 n)
+{
+    int lp = n == m->nls;
+    for (int c = 0; c < 2; c++) { m->vh[c][0] = lp ? m->h0[c][0] : 0; m->vh[c][1] = lp ? m->h0[c][1] : 0; }
+    m->vpos = n / 28 * 28;
+    m->skip = (int)(n - m->vpos);                              /* samples of the first frame dropped */
+}
+
+/* decode up to 8 VAG frames (224 samples per channel) into sb; 0 at the end of the data */
+static int vgs_decode(Mus *m)
+{
+    u32 lim = m->looped ? m->nle : m->ntot;
+    int got = 0;
+    while (got < 8 && m->vpos < lim) {
+        u32 f = m->vpos / 28, b = f / 128;
+        if (m->vblk == ~0u || b < m->vblk || b >= m->vblk + VB_BLK) {
+            sceIoLseek(m->fd, 64 + b * 4096, PSP_SEEK_SET);
+            int r = sceIoRead(m->fd, m->vb, VB_BLK * 4096);
+            if (r < 4096) { glue_log("mus: vgs read %d at block %u\n", r, b); m->dec_end = 1; return 0; }
+            m->vblk = b;
+        }
+        const u8 *base = m->vb + (b - m->vblk) * 4096 + (f % 128) * 16;
+        int k0 = m->skip > 0 ? (m->skip < 28 ? m->skip : 28) : 0, kn = 28;
+        if (m->vpos + 28 > lim) kn = (int)(lim - m->vpos);
+        for (int c = 0; c < 2; c++) {
+            const u8 *fr = base + c * 2048;
+            int sh = 12 - (fr[0] & 15), fl = fr[0] >> 4, s1 = m->vh[c][0], s2 = m->vh[c][1];
+            if (fl > 4) fl = 0;
+            int a = VF0[fl], bb = VF1[fl];
+            s16 *o = m->sb + 2 * m->sn + c;
+            for (int k = 0; k < 28; k++) {
+                int nib = (k & 1) ? (fr[2 + k / 2] >> 4) : (fr[2 + k / 2] & 15);
+                int y = ((a * s1 + bb * s2 + 32) >> 6) + ((((nib ^ 8) - 8) << 12) >> (12 - sh));
+                y = y > 32767 ? 32767 : y < -32768 ? -32768 : y;
+                s2 = s1; s1 = y;
+                if (k >= k0 && k < kn) { *o = (s16)y; o += 2; }
+            }
+            m->vh[c][0] = s1; m->vh[c][1] = s2;
+        }
+        int n = kn > k0 ? kn - k0 : 0;
+        m->sn += n;
+        m->skip -= k0;
+        m->vpos += 28;
+        got++;
+        if (m->vpos >= lim) {
+            if (m->looped) { m->loops++; vgs_seek(m, m->nls); }
+            else break;
+        }
+    }
+    return got;
+}
+
+static int pump_vgs(Mus *m)
+{
+    int done = 0;
+    while (ring_free(m) >= 256 && !m->dec_end && done < 8) {   /* 8 frames = 224 samples */
+        int got = vgs_decode(m);
+        u32 w = m->wr;
+        for (int i = 0; i < m->sn; i++, w++) ((u32 *)m->ring)[w & (RING - 1)] = ((const u32 *)m->sb)[i];
+        m->frames += (u32)m->sn;
+        m->wr = w;
+        m->sn = 0;
+        done++;
+        if (!got) { m->dec_end = 1; break; }
+    }
+    return done;
+}
+
+static int open_vgs(Mus *m)
+{
+    char p[160];
+    u8 h[64];
+    if (m->slot == MOV) snprintf(p, sizeof p, "%s", mov_path);
+    else snprintf(p, sizeof p, "%sdisc/bgm/bio4%s_s%03d.vgs", glue_root, m->blk ? "evt" : "bgm", m->str_no);
+    SceUID fd = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    if (sceIoRead(fd, h, 64) != 64 || memcmp(h, "RE4V", 4)) { sceIoClose(fd); glue_log("mus: bad %s\n", p); return 0; }
+#define RD32(o) (h[o] | h[o + 1] << 8 | h[o + 2] << 16 | (u32)h[o + 3] << 24)
+    u32 rate = RD32(4), lsv = RD32(12);
+    m->ntot = RD32(8); m->nfr = RD32(20);
+    m->looped = lsv != 0xFFFFFFFFu;
+    m->nls = m->looped ? lsv : 0; m->nle = RD32(16);
+#undef RD32
+    for (int c = 0; c < 2; c++) {
+        m->h0[c][0] = (s16)(h[24 + 2 * c] | h[25 + 2 * c] << 8);
+        m->h0[c][1] = (s16)(h[28 + 2 * c] | h[29 + 2 * c] << 8);
+    }
+    if (!m->vb) m->vb = memalign(64, VB_BLK * 4096);
+    if (!m->ring) m->ring = memalign(64, RING * 4);
+    if (!m->vb || !m->ring) { sceIoClose(fd); return 0; }
+    m->fd = fd; m->vgs = 1; m->id = -1; m->vblk = ~0u;
+    if (m->ntot > m->nfr * 28) m->ntot = m->nfr * 28;
+    if (m->looped && m->nle > m->ntot) m->nle = m->ntot;
+    if (m->nle <= m->nls) m->looped = 0;
+    m->sn = 0;
+    vgs_seek(m, m->start < m->ntot ? m->start : 0);
+    glue_log("mus: open %s rate %u frames %u loop %d %u..%u start %u\n", p, rate, m->nfr, m->looped, m->nls, m->nle, m->start);
+    if (!m->close_req) m->st = ST_PRIME;
+    return 1;
+}
+
+static void open_stream(Mus *m)
+{
+    m->vgs = 0;
+    if (!vgs_atrac && open_vgs(m)) return;
+    if (me_worker) { glue_log("mus: no .vgs for str %d (ATRAC is off with the ME worker)\n", m->str_no); if (!m->close_req) m->st = ST_DEAD; return; }
+    char p[160];
+    snprintf(p, sizeof p, "%sdisc/bgm/bio4%s_s%03d.at3", glue_root, m->blk ? "evt" : "bgm", m->str_no);
+    if (!m->abuf) m->abuf = memalign(64, ABUF);
+    if (!m->ring) m->ring = memalign(64, RING * 4);
+    m->fd = sceIoOpen(p, PSP_O_RDONLY, 0);
+    m->id = -1;
+    if (m->fd >= 0 && m->abuf && m->ring) {
+        m->fsize = (u32)sceIoLseek(m->fd, 0, PSP_SEEK_END);
+        u32 n = m->fsize < ABUF ? m->fsize : ABUF;
+        sceIoLseek(m->fd, 0, PSP_SEEK_SET);
+        int r = sceIoRead(m->fd, m->abuf, n);
+        if (r == (int)n) {
+            me_lock(); m->id = sceAtracSetDataAndGetID(m->abuf, n); me_unlock();   /* a partial buffer = streaming (verified on a PSP, 2026-11-11) */
+        }
+        glue_log("mus: open %s size %u read %d -> atrac id %d\n", p, m->fsize, r, m->id);
+    } else glue_log("mus: cannot open %s (%08x)\n", p, m->fd);
+    if (m->id < 0) {
+        if (m->fd >= 0) sceIoClose(m->fd);
+        m->fd = -1;
+        if (!m->close_req) m->st = ST_DEAD;
+        return;
+    }
+    sceAtracSetLoopNum(m->id, 0);
+    if (m->start) jump(m, m->start + MUS_DELAY);
+    if (!m->close_req) m->st = ST_PRIME;                      /* pump() primes the ring, then READY: the game's "ready" */
+}
+
+static void close_stream(Mus *m)
+{
+    int str_no = m->str_no;
+    u32 frames = m->frames, loops = m->loops, under = m->under;
+    if (m->id >= 0) sceAtracReleaseAtracID(m->id);
+    if (m->fd >= 0) sceIoClose(m->fd);
+    free(m->abuf); free(m->ring); free(m->vb);               /* 64 KB per player: kept, 6 players starved the partition (OSCreateThread 80020190, 2026-11-19) */
+    lk();
+    m->abuf = 0; m->ring = 0; m->vb = 0; m->vgs = 0;
+    m->id = -1; m->fd = -1; m->close_req = 0; m->st = ST_FREE;
+    ul();
+    glue_log("mus: closed str %d: %u frames, %d loops, %u underruns\n", str_no, frames, loops, under);
+}
+
+static int pump(Mus *m)
+{
+    int done = 0;
+    while (ring_free(m) >= FRAME && !m->dec_end && done < 4) {
+        u32 pos = 0;
+        int n = 0, end = 0, rem = 0;
+        refill(m);
+        sceAtracGetNextDecodePosition(m->id, &pos);
+        me_lock();                                /* ATRAC decodes on the ME: no MIST task in between (me.c) */
+        int r = sceAtracDecodeData(m->id, (u16 *)dec, &n, &end, &rem);
+        me_unlock();
+        if (r < 0) {
+            if ((u32)r == PSP_ATRAC_ERROR_NODATA_IN_BUFFER) break;   /* the card is late: retry next round */
+            if ((u32)r != PSP_ATRAC_ERROR_ALLDATA_WAS_DECODED) glue_log("mus: DecodeData %08x\n", r);
+            m->dec_end = 1;
+            break;
+        }
+        int first = 0, take = n;
+        if (m->skip > 0) { first = m->skip < take ? m->skip : take; m->skip -= first; take -= first; }
+        int jmp = 0;
+        if (m->looped && pos + n > m->le) {                   /* the loop end falls in this frame: keep the samples before it */
+            int keep = pos < m->le ? (int)(m->le - pos) - first : 0;
+            take = keep < 0 ? 0 : keep < take ? keep : take;
+            jmp = 1;
+        } else if (end && m->looped) jmp = 1;
+        for (int i = 0; i < take; i++) {
+            u32 w = (m->wr + i) & (RING - 1);
+            m->ring[2 * w] = dec[2 * (first + i)];
+            m->ring[2 * w + 1] = dec[2 * (first + i) + 1];
+        }
+        m->wr += take;
+        m->frames += take;
+        done++;
+        if (jmp) { m->loops++; jump(m, m->ls); }
+        else if (end) m->dec_end = 1;
+    }
+    return done;
+}
+
+static int dec_thread(SceSize a, void *argp)
+{
+    (void)a; (void)argp;
+    while (run) {
+        int worked = 0;
+        for (int i = 0; i < NP; i++) {
+            Mus *m = &P[i];
+            if (m->close_req) { close_stream(m); worked = 1; continue; }
+            switch (m->st) {
+            case ST_PREP: open_stream(m); worked = 1; break;
+            case ST_PRIME: case ST_READY: case ST_PLAY: case ST_FADE:
+                if (m->vgs ? pump_vgs(m) : pump(m)) worked = 1;
+                if (!m->close_req && m->st == ST_PRIME && (m->wr - m->rd >= RING / 2 || m->dec_end)) m->st = ST_READY;
+                break;
+            case ST_CLOSE: close_stream(m); worked = 1; break;
+            }
+        }
+        if (probe_sec && probe_pl < 0) {                      /* sound.txt "probe BLK STR SEC [LS LE]": a stream without the game */
+            probe_pl = 0;
+            do_prep(NS - 1, probe_blk, probe_no, OUT_RATE, probe_le > probe_ls ? 4 : 0, probe_le, probe_ls, probe_le);
+            probe_t0 = sceKernelGetSystemTimeLow();
+        }
+        if (probe_pl == 0 && map[NS - 1] >= 0) {
+            Mus *m = &P[map[NS - 1]];
+            if (m->st == ST_READY) { cB[NS - 1] = 0; mus_state(NS - 1, 1); }
+            if (sceKernelGetSystemTimeLow() - probe_t0 > probe_sec * 1000000u) { mus_state(NS - 1, 0); mus_free(NS - 1); probe_pl = 1; }
+        }
+        if (!worked) sceKernelDelayThread(3000);
+    }
+    for (int i = 0; i < NP; i++) if (P[i].id >= 0 || P[i].fd >= 0) close_stream(&P[i]);
+    return 0;
+}
+
+/* ---- feeder thread ---- */
+static float gain_of(int slot)
+{
+    int c = cB[slot];
+    return c <= -904 ? 0.f : 0.75f * powf(10.f, c / 200.f);
+}
+
+/* the streams' mix of n frames (n <= BLK) added into out with saturation: the SAS thread calls it on its buffer
+ * (snd.c), so music needs no audio channel of its own (2026-11-27 device: the audio driver mixes every channel in
+ * software in its interrupt, and the separate feeder thread cost ~0.5 ms a frame). Returns the active streams. */
+static u32 mx_rounds, mx_under, mx_peak, mx_samples;
+static u64 mx_sq, mx_cnt;
+int mus_mix(s16 *out, int n)
+{
+    int active = 0;
+    if (!run) return 0;
+    for (int i = 0; i < NP; i++) {
+        Mus *m = &P[i];
+        int st = m->st;
+        if ((st != ST_PLAY && st != ST_FADE) || m->paused) continue;
+        active++;
+        float g1 = st == ST_FADE ? 0.f : gain_of(m->slot), g0 = m->g;
+        int avail = (int)(m->wr - m->rd), k = avail < n ? avail : n;
+        {   /* gain ramp in Q15 integers (the float lerp with a divide per sample was ~0.9 ms a frame on the device) */
+            int gq = (int)(g0 * 32768.f), dq = ((int)(g1 * 32768.f) - gq) / n;
+            const s16 *ring = m->ring;
+            u32 rd = m->rd;
+            for (int j = 0; j < k; j++, gq += dq) {
+                u32 rp = (rd + j) & (RING - 1);
+                int l = out[2 * j] + ((ring[2 * rp] * gq) >> 15), r = out[2 * j + 1] + ((ring[2 * rp + 1] * gq) >> 15);
+                out[2 * j] = (s16)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+                out[2 * j + 1] = (s16)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+            }
+        }
+        m->rd += k;
+        m->g = g1;
+        if (k < n) {
+            if (m->dec_end && st == ST_PLAY) { m->st = ST_ENDED; vstate(m->slot, 0); }   /* the game sees the voice end */
+            else if (st == ST_PLAY) { m->under++; mx_under++; }
+        }
+        if (st == ST_FADE) m->st = ST_ENDED;              /* ramped to 0 over this block */
+    }
+    if (active && (mx_rounds & 7) == 0) {               /* the level stats (with the SAS mix) on every 8th call only */
+        for (int k = 0; k < n * 2; k++) { int v = out[k]; u32 mg = v < 0 ? -v : v; mx_sq += (u64)(v * v); if (mg > mx_peak) mx_peak = mg; }
+        mx_cnt += n * 2;
+    }
+    mx_rounds++;
+    if ((mx_samples += n) >= 5 * 44100) {
+        int pl = 0;
+        for (int i = 0; i < NP; i++) pl += P[i].st == ST_PLAY;
+        glue_log("mus: 5s: playing %d | rms %u peak %u (with SAS) | underruns %u | cB %d %d %d %d\n", pl,
+                 mx_cnt ? (u32)sqrt((double)mx_sq / (double)mx_cnt) : 0, mx_peak, mx_under, cB[0], cB[1], cB[2], cB[3]);
+        mx_samples = 0; mx_sq = mx_cnt = 0; mx_peak = mx_under = 0;
+    }
+    return active;
+}
+
+/* ---- movie audio (mov.c): one .vgs on slot MOV, gain 0 dB of the MIX scale ---- */
+void mus_movie_start(const char *path)
+{
+    snprintf(mov_path, sizeof mov_path, "%s", path);
+    cB[MOV] = 0;
+    do_prep(MOV, 0, -1, OUT_RATE, 0, 0, 0, 0);
+    if (map[MOV] >= 0) P[map[MOV]].paused = 0;
+}
+/* samples played so far, or -1 before the start; *ended = the stream ran out (or never opened) */
+int mus_movie_pos(int *ended)
+{
+    int pl = map[MOV];
+    *ended = pl < 0 || P[pl].st == ST_DEAD || P[pl].st == ST_ENDED;
+    if (pl < 0) return -1;
+    if (P[pl].st == ST_READY) mus_state(MOV, 1);
+    return P[pl].st >= ST_PLAY ? (int)P[pl].rd : -1;
+}
+void mus_movie_pause(int on) { int pl = map[MOV]; if (pl >= 0) P[pl].paused = on; }
+void mus_movie_stop(void) { if (map[MOV] >= 0) mus_free(MOV); }
+
+/* control (musthread.txt): the stream on its own audio channel and feeder thread, as before 2026-11-27 */
+static int out_thread(SceSize a, void *argp)
+{
+    static s16 out[2][BLK * 2] __attribute__((aligned(64)));
+    int ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, BLK, PSP_AUDIO_FORMAT_STEREO), b = 0;
+    (void)a; (void)argp;
+    glue_log("mus: audio channel %d\n", ch);
+    if (ch < 0) { glue_log("mus: no audio channel; disabling streamed music\n"); re4_snd_str = 0; run = 0; return 0; }
+    while (run) {
+        memset(out[b], 0, sizeof out[b]);
+        if (!mus_mix(out[b], BLK)) { sceKernelDelayThread(8000); continue; }
+        sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, out[b]);
+        b ^= 1;
+    }
+    return 0;
+}
+
+/* sound.txt may hold one line "probe BLK STR SECONDS [LOOP_START LOOP_END]" (44.1 kHz samples): plays that stream
+ * without the game (test). */
+int mus_own_thread;                                            /* musthread.txt: the old feeder thread (control) */
+int mus_init(void)
+{
+    char p[160], line[96] = "";
+    if (!me_worker) {                                         /* the ME worker owns the ME: no firmware codec modules, .vgs only */
+        int m = sceUtilityLoadAvModule(PSP_AV_MODULE_AVCODEC), m2 = sceUtilityLoadAvModule(PSP_AV_MODULE_ATRAC3PLUS);
+        glue_log("mus: load avcodec %08x atrac3plus %08x\n", m, m2);
+        if (m2 < 0) return 0;
+    }
+    sceKernelCreateLwMutex(&mx, "re4_mus", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, 0);
+    dec = memalign(64, FRAME * 4);
+    if (!dec) return 0;
+    for (int i = 0; i < NP; i++) { P[i].fd = -1; P[i].id = -1; }
+    snprintf(p, sizeof p, "%ssound.txt", glue_root);
+    SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) { int n = sceIoRead(f, line, sizeof line - 1); sceIoClose(f); line[n > 0 ? n : 0] = 0; }
+    snprintf(p, sizeof p, "%satrac.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) { sceIoClose(f); vgs_atrac = 1; }
+    if (sscanf(line, "probe %u %u %u %u %u", &probe_blk, &probe_no, &probe_sec, &probe_ls, &probe_le) < 3) probe_sec = 0;
+    run = 1;
+    SceUID t1 = sceKernelCreateThread("re4_mus", dec_thread, 0x18, 16 * 1024, PSP_THREAD_ATTR_USER, 0);
+    snprintf(p, sizeof p, "%smusthread.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) { sceIoClose(f); mus_own_thread = 1; }
+    SceUID t2 = mus_own_thread ? sceKernelCreateThread("re4_mus_out", out_thread, 0x10, 16 * 1024, PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0) : 0;
+    glue_log("mus: threads %08x %08x, probe %u s\n", t1, t2, probe_sec);
+    if (t1 < 0 || t2 < 0) return 0;
+    sceKernelStartThread(t1, 0, 0);
+    if (mus_own_thread) sceKernelStartThread(t2, 0, 0);
+    re4_snd_str = 1;
+    return 1;
+}

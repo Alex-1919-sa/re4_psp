@@ -13,6 +13,7 @@
 usage: build.py [-j N] [--clean]"""
 import argparse
 import concurrent.futures as cf
+from fnmatch import fnmatchcase
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TREE = os.path.join(ROOT, "build", "tree")
-OBJ = os.path.join(ROOT, "build", "obj")
+OBJ = os.path.join(ROOT, "build", "obj_fnprof" if os.environ.get("RE4_FNPROF") else "obj")   # RE4_FNPROF=1: fnprof.c build
 GEN = os.path.join(ROOT, "build", "gen")
 PSPDEV = os.environ.get("PSPDEV", os.path.expanduser("~/pspdev"))
 BIN = os.path.join(PSPDEV, "bin")
@@ -31,7 +32,8 @@ ENTRY = ("_prolog", "_epilog", "_unresolved")
 # variable, Em10SetFunc, is kept per module slot and per enemy (prep.py read.cpp / em.cpp / em10.cpp patches).
 SHARED_UNITS = {"em10/em10.cpp"}
 
-COMMON = ["-c", "-O2", "-G0", "-nostdinc", "-include", "psp_prelude.h", "-I", "include", "-I", "src", "-I", "include/libc",
+COMMON = ["-c", "-O2", "-G0", "-fno-math-errno", "-ffunction-sections", "-fdata-sections",   # sections: link.py --gc-sections
+           "-nostdinc", "-include", "psp_prelude.h", "-I", "include", "-I", "src", "-I", "include/libc",
           "-DVERSION_G4BE08", "-DBUILD_VERSION=0", "-DNDEBUG=1", "-DRE4_PSP=1", "-w"]
 CXX = ["-std=gnu++98", "-fpermissive", "-fno-access-control"]
 C = ["-std=gnu99", "-fpermissive", "-fgnu89-inline"]
@@ -48,6 +50,12 @@ def newer(out, deps):
     return any(os.path.getmtime(d) > t for d in deps if os.path.exists(d))
 
 
+def mod_opt(mod):
+    """REL modules: -Os unless named in RE4_MOD_O2 (comma list of prefixes); env RE4_MOD_OPT overrides the default."""
+    hot = [p for p in os.environ.get("RE4_MOD_O2", "").split(",") if p]
+    return [] if any(mod.startswith(p) for p in hot) else [os.environ.get("RE4_MOD_OPT", "-Os")]
+
+
 def compile_one(job):
     src, out, extra = job
     path = os.path.join(TREE, "src", src)
@@ -59,14 +67,26 @@ def compile_one(job):
     elif os.path.exists(out):
         deps.append(out + ".nodeps")                   # never built with dependency tracking: rebuild once
         os.remove(out)
-    if not newer(out, deps):
+    cc = tool("gcc") if src.endswith(".c") else tool("g++")
+    fnp = []
+    if os.environ.get("RE4_FNPROF"):
+        fnp = ["-DRE4_FNPROF=1"]
+        patterns = [p.strip() for p in os.environ.get("RE4_FNPROF_FILES", "").split(",") if p.strip()]
+        if not patterns or any(fnmatchcase(src, p) for p in patterns):
+            fnp.append("-finstrument-functions")
+    cmd = [cc] + COMMON + fnp + (C if src.endswith(".c") else CXX) + extra + ["-MMD", "-MF", out[:-2] + ".d", os.path.join("src", src), "-o", out]
+    # the command beside the object: a flag change (RE4_MOD_O2 / RE4_MOD_OPT / RE4_FNPROF) rebuilds it even when no file is newer
+    stamp, line = out[:-2] + ".cmd", " ".join(cmd)
+    same = os.path.exists(stamp) and open(stamp).read() == line
+    if same and not newer(out, deps):
         return None
     os.makedirs(os.path.dirname(out), exist_ok=True)
-    cc = tool("gcc") if src.endswith(".c") else tool("g++")
-    cmd = [cc] + COMMON + (C if src.endswith(".c") else CXX) + extra + ["-MMD", "-MF", out[:-2] + ".d", os.path.join("src", src), "-o", out]
     r = subprocess.run(cmd, cwd=TREE, capture_output=True, text=True)
     if r.returncode:
+        if os.path.exists(stamp):
+            os.remove(stamp)
         return "%s: %s" % (src, "\n".join(l for l in r.stderr.splitlines() if "rror" in l)[:2000])
+    open(stamp, "w").write(line)
     return None
 
 
@@ -97,7 +117,7 @@ def main():
     for mod, m in man["modules"].items():
         for x in m["units"]:
             jobs.append((x["src"], os.path.join(OBJ, "mod", mod, x["unit"].replace("/", "__").rsplit(".", 1)[0] + ".o"),
-                         x["cflags"]))
+                         x["cflags"] + mod_opt(mod)))
     errs = []
     with cf.ThreadPoolExecutor(a.j) as ex:
         for e in ex.map(compile_one, jobs):

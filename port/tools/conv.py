@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
-"""Offline big-endian -> little-endian converter for the RE4 PSP port.
-
-Reads files out of a GameCube disc image through its FST and writes converted copies to build/disc/<path in lower
-case>; the PSP glue (port/glue/dvd.c) reads a file from that tree when it exists, else from the image. Only what the
-game's C++ code reads is converted (headers, tables, offsets, numbers); GPU payloads (texels, palettes, vertex arrays,
-display lists) stay big-endian for the GX -> GE layer. Conversions are in place: sizes and offsets do not change.
-
-usage: conv.py IMAGE.gcm [--out DIR] [--only GLOB]"""
+"""Offline RE4 asset converter: GameCube disc files -> PSP layout (little-endian data, GE sidecars, GE textures).
+No part of it runs on the PSP."""
 import argparse
+import json
 import array
 import fnmatch
 import os
+import bisect
 import struct
 import sys
 
@@ -87,10 +83,21 @@ def be16(d, o):
 
 
 # ------------------------------------------------------------------ formats
-def tpl(d, base=0):
+def ps2_t4(gx0):
+    """--ps2: (palette, T4 texels) registered for a valid CMPR slot, else None."""
+    if not PS2_SWAP[0]:
+        return None
+    import ps2swap
+    r = ps2swap.T4.get(gx0)
+    ps2swap.STATS["t4_used"] = ps2swap.STATS.get("t4_used", 0) + (r is not None)
+    return r
+
+
+def tpl(d, base=0, fit=True):
     """include/tpl.h: TEXPalette {version, count, descriptor offset}, descriptors {texture header, CLUT header}
     (offsets from the palette), TEXHeader (u16 h, w; u32 format, data, wrapS, wrapT, minFilter, magFilter;
     f32 LODBias; u8 x4), CLUTHeader (u16 entries; u8 unpacked, pad; u32 format, data). Texels / CLUT data stay."""
+
     count, desc = be32(d, base + 4), be32(d, base + 8)
     if count > 4096 or desc >= len(d):
         raise ValueError("not a TPL at %#x (count %d, descriptors %#x)" % (base, count, desc))
@@ -101,6 +108,52 @@ def tpl(d, base=0):
             heads.add(th)
         if ch:
             cluts.add(ch)
+    # textures over 512 (the codec backdrop is 640 x 360): the GE samples 512 x 512 at most, so level 0 is resampled
+    # to fit, in its own GX format, and the header gets the new size (texconv.fit512). One level only.
+    # TEX_CAP (2026-11-12, GE texture fetch is a frame limit on the PSP): mipmapped textures drop their top levels
+    # until both sides fit; single-level ones are resampled like the 512 case
+    fitted = {}
+    cap = TEX_CAP if fit and CUR_PATH.split("/")[0] in ("em", "st1", "st2", "st3", "st4") else texconv.GE_MAX   # 3D only; menus / HUD keep 512
+    # half size (user 2026-11-20): every enemy texture, and the ground (rooms' colour + mask pairs, both halves)
+    half, top = set(), CUR_PATH.split("/")[0]
+    order0 = [be32(d, base + desc + 8 * i) for i in range(count)]
+    for i, th in enumerate(order0):
+        if not (fit and th):
+            continue
+        if top == "em":
+            half.add(th)
+        elif top.startswith("st") and i + 1 < count and order0[i + 1]:
+            a, b = base + th, base + order0[i + 1]
+            if be32(d, a + 4) == 14 and be32(d, b + 4) in (0, 1) and d[a:a + 4] == d[b:b + 4]:
+                half |= {th, order0[i + 1]}
+    for th in sorted(heads):
+        o = base + th
+        h, w, fmt, data = be16(d, o), be16(d, o + 2), be32(d, o + 4), be32(d, o + 8)
+        cw, ch = (max(8, w // 2), max(8, h // 2)) if th in half else (cap, cap)
+        if not (fit and TEXELS and (w > cw or h > ch) and data and fmt in texconv.TILE):
+            continue
+        k, lv = 0, d[o + 0x22]
+        while k < lv and ((w >> k) > cw or (h >> k) > ch):
+            k += 1
+        if k and (w >> k) <= texconv.GE_MAX and (h >> k) <= texconv.GE_MAX:   # drop k mip levels: header only
+            skip = sum(texconv.level_size(w >> i, h >> i, fmt) for i in range(k))
+            struct.pack_into(">HHII", d, o, h >> k, w >> k, fmt, data + skip)
+            d[o + 0x21] = max(0, d[o + 0x21] - k)
+            d[o + 0x22] = lv - k
+            continue
+        if data not in fitted:
+            size0 = texconv.level_size(w, h, fmt)
+            r = texconv.fit512(bytes(d[base + data:base + data + size0]), w, h, fmt, (cw, ch)) if base + data + size0 <= len(d) else None
+            if r is None:
+                print("conv: texture %dx%d fmt %d over 512 not resampled" % (w, h, fmt))
+                continue
+            nw, nh, gx = r
+            d[base + data:base + data + size0] = gx + bytes(size0 - len(gx))
+            fitted[data] = (nw, nh)
+            if th not in half: print("conv: texture %dx%d fmt %d resampled to %dx%d" % (w, h, fmt, nw, nh))
+        nw, nh = fitted[data]
+        struct.pack_into(">HH", d, o, nh, nw)
+        d[o + 0x21] = d[o + 0x22] = 0        # min / max LOD: level 0 only
     # colour + mask pairs (a CMPR texture followed by an I4 / I8 one of its size, e.g. the terrain's darkening layers:
     # TEV colour from the first, alpha from the second): the GE samples one texture, so a DXT3 copy of both goes into
     # the sidecar (gemodel.texture_pair). The mask's GX texels are kept before the in-place conversion.
@@ -109,7 +162,7 @@ def tpl(d, base=0):
     for th in heads:
         o = base + th
         hinfo[th] = (be16(d, o + 2), be16(d, o), be32(d, o + 4), be32(d, o + 8))
-    pairs, masks = [], {}
+    pairs, masks, cols = [], {}, {}
     for i in range(count - 1):
         a, b = order[i], order[i + 1]
         if a in hinfo and b in hinfo:
@@ -118,21 +171,55 @@ def tpl(d, base=0):
             if fa == 14 and fb in (0, 1) and (wa, ha) == (wb, hb) and da and db:
                 pairs.append((a, b))
                 masks[b] = bytes(d[base + db:base + db + texconv.level_size(wb, hb, fb)])
+                cols[a] = bytes(d[base + da:base + da + texconv.level_size(wa, ha, 14)])
+    mipcap = cap == TEX_CAP
+    # T4 only for data blocks whose every header is a single-level CMPR of one size and none is a pair colour (a shared
+    # block converted under one header would be read as DXT1 / DXT3 source by another)
+    pairs_col = {a for a, _b in pairs}
+    t4_bad, t4_dim = set(), {}
+    for th in heads:
+        o = base + th
+        h, w, fmt, data = be16(d, o), be16(d, o + 2), be32(d, o + 4), be32(d, o + 8)
+        if fmt != 14 or (d[o + 0x22] != 0 and not T4_GCMIP) or th in pairs_col or t4_dim.setdefault(data, (w, h)) != (w, h):
+            t4_bad.add(data)
+    t4_done = set()
     for th in heads:                         # texels -> GE layout (texconv.py), each data block once
         o = base + th
         h, w, fmt, data = be16(d, o), be16(d, o + 2), be32(d, o + 4), be32(d, o + 8)
         if TEXELS and data and base + data < len(d) and once(d, base + data):
             size0 = texconv.level_size(w, h, fmt) if fmt in texconv.TILE else 0
             gx0 = bytes(d[base + data:base + data + size0])
-            if not texconv.texture(d, base + data, w, h, fmt, min(d[o + 0x22] + 1, 11), len(d)) and size0 and len(gx0) == size0:
+            nconv = texconv.texture(d, base + data, w, h, fmt, min(d[o + 0x22] + 1, 11), len(d))
+            if not nconv and size0 and len(gx0) == size0:
                 gemodel.texture(gx0, w, h, fmt)   # level 0 stays GX here: a padded GE copy in the sidecar
+            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and mipcap and len(gx0) == size0 and data not in t4_bad:
+                # single-level 3D CMPR -> swizzled T4 in place (same size), its palette in the sidecar; the glue binds
+                # T4 when it finds the palette. TEX_MIPS=1: the old DXT1 mip levels.
+                r = (ps2_t4(gx0) if TEX_T4 else None) or (texconv.cmpr_t4(gx0, w, h) if TEX_T4 else None)
+                if r and len(r[1]) == size0:
+                    d[base + data:base + data + size0] = r[1]
+                    gemodel.texture_clut(r[1], w, h, r[0], *(texconv.t4_mips([tuple(c) for c in r[0]], r[1], w, h) if T4_MIPS else (0, b"")))
+                    t4_done.add(data)
+                elif TEX_MIPS:
+                    nmip, mips = texconv.cmpr_mips(gx0, w, h)
+                    if nmip:
+                        gemodel.texture_mips(bytes(d[base + data:base + data + size0]), w, h, nmip, mips)
+    for th in heads:                         # T4_GCMIP: the GX mip levels stay unused (T4 levels come from t4_mips)
+        if be32(d, base + th + 8) in t4_done:
+            d[base + th + 0x21] = d[base + th + 0x22] = 0
     for a, b in pairs:
         wa, ha, fa, da = hinfo[a]
         wb, hb, fb, db = hinfo[b]
         col = bytes(d[base + da:base + da + texconv.level_size(wa, ha, 14)])
         msk = bytes(d[base + db:base + db + texconv.level_size(wb, hb, fb)])
         if len(masks[b]) == len(msk) and len(col) == texconv.level_size(wa, ha, 14):
-            gemodel.texture_pair(col, msk, texconv.dxt3(col, texconv.gx_intensity(masks[b], wb, hb, fb), wa, ha), wa, ha)
+            alpha = texconv.gx_intensity(masks[b], wb, hb, fb)
+            r8 = texconv.pair_t8(cols[a], alpha, wa, ha) if PAIR_T8 else None
+            if r8:
+                gemodel.texture_pair_t8(col, msk, *r8, wa, ha)
+            else:
+                nmip, mips = texconv.pair_mips(cols[a], alpha, wa, ha)
+                gemodel.texture_pair(col, msk, texconv.dxt3(col, alpha, wa, ha), wa, ha, nmip, mips)
     clut_fmt = {}
     for ch in cluts:
         o = base + ch
@@ -153,7 +240,34 @@ def tpl(d, base=0):
         sw32(d, o + 4, 2)                    # format, data
         if ch in clut_fmt:
             struct.pack_into("<I", d, o + 4, clut_fmt[ch])
+    tex_stamp(d, base, heads)
     return d
+
+
+TEX_STAMP = 0x58455447                       # 'GTEX' (port/glue/gx_tex.h TEX_STAMP)
+GE_PSM = {0: 4, 1: 5, 2: 5, 3: 2, 4: 0, 5: 2, 6: 3, 8: 4, 9: 5, 14: 8}   # GX format -> GE psm (gx_tex.h gx_tile)
+
+
+def tex_stamp(d, base, heads):
+    """2026-11-26: each image header's minFilter / magFilter / LODBias words (unused on the PSP) carry TEX_STAMP, the FNV-1a of
+    the converted level-0 block (the sidecar k1 of its T4 palette, mips, side copy or pair: no texel hashing at run time) and the
+    level-0 GE descriptor psm | swizzled << 4 | native << 5 | pw / 4 << 6 | ph / 4 << 18 (the glue's tex_native rule)."""
+    for th in heads:
+        o = base + th
+        h, w = struct.unpack_from("<HH", d, o)
+        fmt, data = struct.unpack_from("<II", d, o + 4)
+        if fmt not in texconv.TILE or not data or base + data >= len(d):
+            continue
+        tw, tth, bpp = texconv.TILE[fmt]
+        pw, ph = (w + tw - 1) // tw * tw, (h + tth - 1) // tth * tth
+        size0 = pw * ph * bpp // 8
+        if base + data + size0 > len(d):
+            continue
+        native = fmt == 14 or pw * bpp // 8 % 16 == 0
+        swz = fmt != 14 and ph % 8 == 0
+        desc = GE_PSM[fmt] | int(swz) << 4 | int(native) << 5 | (pw // 4) << 6 | (ph // 4) << 18
+        struct.pack_into("<III", d, o + 0x14, TEX_STAMP, gemodel.fnv(bytes(d[base + data:base + data + size0])), desc)
+        gemodel.STATS["tex_stamped"] = gemodel.STATS.get("tex_stamped", 0) + 1
 
 
 def fnt_split(d, base):
@@ -189,16 +303,131 @@ def fnt(d):
     t = be32(d, 0)
     sw32(d, 0, 2)
     fnt_split(d, t)
-    tpl(d, t)
+    tpl(d, t, fit=False)                   # glyph cells follow the sheet size (mes.cpp): never resampled
     return d
 
 
 # ------------------------------------------------------------------ once per file
 CUR_FILE = [""]         # the disc path being converted (SLOT_CONV)
+CUR_PATH = ""
+TEX_CAP = int(os.environ.get("TEX_CAP", "128"))   # largest texture side after conversion (see tpl)
+T4_MIPS = os.environ.get("T4_MIPS", "1") == "1"   # T4 mip levels (texconv.t4_mips; r103 plank moire, 2026-11-20)
+TEX_MIPS = os.environ.get("TEX_MIPS", "0") == "1"   # offline DXT1 mip levels for single-level 3D CMPR textures (sidecar; no gain, 2026-11-13)
+TEX_T4 = os.environ.get("TEX_T4", "1") == "1"   # single-level 3D CMPR -> swizzled T4 + sidecar palette (2026-11-13)
+T4_GCMIP = os.environ.get("T4_GCMIP", "1") == "1"   # kept (device r100 GE tail 62 -> 37 ms, 2026-11-28): mipmapped 3D CMPR -> T4 too, level 0 + t4_mips (r100: 54 % of textured verts were DXT1, 2026-11-28)
+PAIR_T8 = os.environ.get("PAIR_T8", "1") == "1"   # colour + mask pairs as T8 + 8888 CLUT instead of DXT3 (2026-11-28, CLUT everywhere; device r100 -0.6 ms, kept)
 TEXELS = True          # texture data -> PSP GE layout (texconv.py; gx.c samples it as is)
 CLUT_DONE = {}         # (buffer, offset) -> converted CLUT format (CLUTs shared by several headers)
 SKIPPED = []           # entries left as they are (unknown layout), reported per file
 DONE = set()             # absolute offsets of the current file already converted (data reached from two places)
+# 2026-11-27 --strip: the GC vertex / normal / texcoord arrays and display list bodies of models the PSP draws only from
+# the sidecar are cut out of the file (strip_model). The containers' offset and size words are registered while they are
+# converted (FIELDS) and fixed after the cut (apply_cuts). Only bins reached through registered containers are cut.
+STRIP = [False]
+ALLOW_STRIP = [False]    # set around model_bin calls whose every enclosing offset is registered (body BIN entries, SMD)
+CUTS = []                # (start, end) byte ranges of the file buffer to remove (multiples of 32)
+FIELDS = []              # [field, origin]: a LE u32 at field holding a distance from origin
+RAWTAG = []              # room(): (tag offset, data offset, raw size) of the "RAW\t<size>\n" tag
+STRIPPED = []            # (base, ndl, bbox 12 bytes): checked after the cut
+STRIP_STATS = {"models": 0, "bytes": 0}
+
+
+def field(f, origin):
+    FIELDS.append([f, origin])
+
+
+def strip_model(d, base, size):
+    """A converted (LE) model bin: positions -> 2 vertices (bbox min, max: getBoundingBox reads only these), normals
+    and texcoords -> the same stub, nNrm 0, every display list body cut to its first 32 bytes (the GEID stamp)."""
+    u32 = lambda o: struct.unpack_from("<I", d, base + o)[0]
+    ver = u32(0x3C)
+    offs = {o: u32(o) for o in (0x00, 0x0C, 0x10, 0x14, 0x1C, 0x2C, 0x30, 0x34) + ((0x40, 0x44) if ver == MODEL_V_NEW else ())}
+    secs = sorted(v for v in offs.values() if v) + [size]
+    nxt = lambda o: min(x for x in secs if x > o)
+    vtx, nrm, ptex, pparts = offs[0x30], offs[0x34], offs[0x10], offs[0x1C]
+    nvtx, nnrm = struct.unpack_from("<HH", d, base + 0x38)
+    ndl, shift = struct.unpack_from("<H", d, base + 0x1A)[0], d[base + 0x28]
+    if not vtx or nvtx < 2 or vtx + 8 * nvtx > size:
+        return
+    pos = [struct.unpack_from("<3h", d, base + vtx + 8 * i) for i in range(nvtx)]
+    bbox = struct.pack("<3hh3hh", *(min(p[k] for p in pos) for k in range(3)), 0, *(max(p[k] for p in pos) for k in range(3)), 0)
+    cuts = []
+    def cut(a, e):                               # [a, e) relative to base, rounded down to whole 32-byte runs
+        n = (e - a) // 32 * 32
+        if n > 0:
+            cuts.append((base + a, base + a + n))
+    p = pparts
+    for _ in range(ndl):
+        n = struct.unpack_from("<I", d, base + p + 0x18)[0]
+        if n % 32 or p + 0x20 + n > size:
+            return                               # not the layout the walk expects: keep the model whole
+        if n > 32:
+            cut(p + 0x40, p + 0x20 + n)
+            struct.pack_into("<I", d, base + p + 0x18, 32)
+        p += 0x20 + n
+    d[base + vtx:base + vtx + 16] = bbox
+    cut(vtx + 16, vtx + 8 * nvtx)
+    if nrm and nrm != vtx:
+        cut(nrm, nrm + nnrm * (4 if u32(0x20) & 0x20000000 else 8))
+    if ptex and ptex != vtx:
+        cut(ptex, nxt(ptex))
+    struct.pack_into("<I", d, base + 0x10, vtx)
+    struct.pack_into("<I", d, base + 0x34, vtx)
+    struct.pack_into("<HH", d, base + 0x38, 2, 0)
+    for o, v in offs.items():
+        if v:
+            field(base + o, base)
+    CUTS.extend(cuts)
+    STRIPPED.append((base, ndl, bbox))
+    STRIP_STATS["models"] += 1
+    STRIP_STATS["bytes"] += sum(e - a for a, e in cuts)
+
+
+def apply_cuts(d):
+    """Remove CUTS from d, fix FIELDS and RAWTAG, check the stripped models; returns the new buffer."""
+    cuts = sorted(set(CUTS))
+    for (a0, e0), (a1, e1) in zip(cuts, cuts[1:]):
+        assert e0 <= a1, "overlapping cuts %#x-%#x %#x-%#x" % (a0, e0, a1, e1)
+    starts = [a for a, _ in cuts]
+    acc = [0]
+    for a, e in cuts:
+        acc.append(acc[-1] + e - a)
+    def new(x):
+        i = bisect.bisect_right(starts, x) - 1  # the last cut starting at or before x
+        if i < 0:
+            return x
+        a, e = cuts[i]
+        if x == a:
+            return x - acc[i]
+        if x < e:
+            raise ValueError("address %#x inside cut %#x-%#x" % (x, a, e))
+        return x - acc[i + 1]
+    vals = []
+    for f, o in FIELDS:
+        v = struct.unpack_from("<I", d, f)[0]
+        vals.append((new(f), new(o + v) - new(o)))
+    tags = [(new(t), new(o + n) - new(o)) for t, o, n in RAWTAG]
+    out = bytearray()
+    prev = 0
+    for a, e in cuts:
+        out += d[prev:a]
+        prev = e
+    out += d[prev:]
+    for f, v in vals:
+        struct.pack_into("<I", out, f, v)
+    for t, n in tags:
+        tag = b"RAW\t%x\n" % n
+        out[t:t + 0x20] = tag + bytes(0x20 - len(tag))
+    for base, ndl, bbox in STRIPPED:            # self-check: the stub box and every stamp where the game finds them
+        b = new(base)
+        u32 = lambda o: struct.unpack_from("<I", out, b + o)[0]
+        assert out[b + u32(0x30):b + u32(0x30) + 16] == bbox and struct.unpack_from("<H", out, b + 0x38)[0] == 2
+        p = u32(0x1C)
+        for _ in range(ndl):
+            assert u32(p + 0x18) == 32 and u32(p + 0x20) == gemodel.STAMP, "stripped model %#x: part %#x" % (base, p)
+            p += 0x40
+    return out
+
 
 
 def once(d, base):
@@ -214,6 +443,9 @@ TRANS_NONE, TRANS_EOF, TRANS_NEST = 0xFFFFFFFE, 0xFFFFFFFF, 4
 ENTRY = {}                                   # entry tag -> converter(d, base, size); filled below
 NEUTRAL = set()                              # tags whose data reads the same in either byte order (kept as is)
 TAGS = {}                                    # tag -> entries seen (--tags)
+KEEP_SND = [False]                           # --snd: nested sound pairs are kept (keep_nests); default: cut
+PS2_SWAP = [False]                           # --ps2: ps2swap.hakase rebuilds .das / .drs bodies from the PS2 files
+NEST_HOOK = [None]                           # --snd: fn(buf, nest_ofs, slot) -> bool, sndconv.nest_in_place
 
 
 def body(d, base, size):
@@ -230,16 +462,23 @@ def body(d, base, size):
         e = min((o for o in ofs if o > ofs[i]), default=end)
         fn = SLOT_CONV.get((CUR_FILE[0], i)) or ENTRY.get(tags[i])
         TAGS[tags[i]] = TAGS.get(tags[i], 0) + 1
+        if ofs[i]:
+            field(base + 16 + 4 * i, base)
         if fn and ofs[i] and e > ofs[i] and once(d, base + ofs[i]):   # entries can share data: convert once
+            ALLOW_STRIP[0] = fn is model_bin
             try:
                 fn(d, base + ofs[i], e - ofs[i])
             except ValueError as ex:             # checked before any byte is swapped: report, blank the tag
+                ALLOW_STRIP[0] = False
                 SKIPPED.append("%s@%#x (%s)" % (tags[i], base + ofs[i], ex))
                 d[base + 16 + 4 * n + 4 * i:base + 20 + 4 * n + 4 * i] = bytes(4)
         elif not fn and tags[i] and tags[i] not in NEUTRAL and (CUR_FILE[0], i) not in SLOT_CONV:
             # no converter yet: blank the tag, GetDataExt then reports the entry missing (the loaders skip it)
             # instead of the game parsing big-endian data. Entries read by slot number are not affected.
             d[base + 16 + 4 * n + 4 * i:base + 20 + 4 * n + 4 * i] = bytes(4)
+    ALLOW_STRIP[0] = False
+    if rel:
+        field(base + 4, base)
     if rel and rel + 0x40 <= size and once(d, base + rel):
         module_header(d, base + rel)
     sw32(d, base, 2)
@@ -259,16 +498,22 @@ def module_header(d, o):
         sw32(d, o + 0x48)                    # fixSize
 
 
-def hakase_records(d):
-    """Swap the 1 KB part header's records (sound parts -> TRANS_NONE); returns [(type, size, ofs)] (pre-swap)."""
+def hakase_records(d, keep=None):
+    """Swap the 1 KB part header's records (sound parts -> TRANS_NONE); returns [(type, size, ofs)] (pre-swap).
+    keep: header slots of nested sound banks that stay (--snd); None = every sound part is cut (default)."""
     o = 0x20
     parts = []
     while True:
         t = be32(d, o)
-        if t in (TRANS_NEST, 1, 2):          # nested sound bank, sound block, sound PCM: sound is cut
+        if t == TRANS_NEST and keep is not None and (o - 0x20) // 32 in keep:
+            pass
+        elif t in (TRANS_NEST, 1, 2):        # nested sound bank, sound block, sound PCM: sound is cut
             struct.pack_into(">I", d, o, TRANS_NONE)
             t = TRANS_NONE
         parts.append((t, be32(d, o + 4), be32(d, o + 12)))
+        if t not in (TRANS_NONE, TRANS_EOF) and be32(d, o + 12):
+            field(o + 12, 0)
+            field(o + 4, be32(d, o + 12))
         sw32(d, o, 8)
         o += 32
         if t == TRANS_EOF or o >= 0x400:
@@ -276,10 +521,38 @@ def hakase_records(d):
     return parts
 
 
+def keep_nests(d):
+    """--snd: NEST_HOOK converts each nest of the header in place (reads before the header swap). Returns the slots kept."""
+    keep = set()
+    o = 0x20
+    while o + 32 <= 0x400 and be32(d, o) != TRANS_EOF:
+        if be32(d, o) == TRANS_NEST and NEST_HOOK[0](d, be32(d, o + 12), (o - 0x20) // 32):
+            keep.add((o - 0x20) // 32)
+        o += 32
+    return keep
+
+
+def append_nests(d, out):
+    """--snd, room files: the nests of the source (after the yz2 body) are copied to the end of out; the big-endian
+    header offsets of the nest records point there. Inner offsets stay relative to each nest."""
+    o = 0x20
+    while o + 32 <= 0x400 and be32(out, o) != TRANS_EOF:
+        if be32(out, o) == TRANS_NEST:
+            src, size = be32(out, o + 12), be32(out, o + 4)
+            new = len(out)
+            out += d[src:src + size]
+            out += bytes(-len(out) & 0x1F)
+            struct.pack_into(">I", out, o + 12, new)
+        o += 32
+
+
 def hakase(d):
     """1 KB part header (DvdHeader records of 8 u32 from 0x20 to type -1) + parts. Type 0 parts holding a container
     body are converted; the nested sound bank (TRANS_NEST) becomes TRANS_NONE (sound is cut on the PSP)."""
-    parts = hakase_records(d)
+    if PS2_SWAP[0]:                          # --ps2: models / textures from the PS2 file of the same name (ps2swap.py)
+        import ps2swap
+        d = ps2swap.hakase(CUR_FILE[0], d)
+    parts = hakase_records(d, keep_nests(d) if KEEP_SND[0] else None)
     for t, size, ofs in parts:
         if t == 0 and size >= 0x20 and not d[ofs:ofs + 1].isdigit() and be32(d, ofs + 8) == 0:
             if d[ofs:ofs + 16].split(b"\t")[0].isalnum() and b"\t" in d[ofs:ofs + 16]:
@@ -341,12 +614,24 @@ def room(d):
     size = be32(d, 0x24)
     raw, packed, used = yz2.decode(bytes(d), 0x400)
     b = bytearray(raw) + bytearray(-len(raw) & 0x1F)
+    nf, nc, ns = len(FIELDS), len(CUTS), len(STRIPPED)
     body(b, 0, len(raw))
     hdr = bytearray(d[:0x400])
     tag = b"RAW\t%x\n" % len(raw)
     blob = tag + bytes(0x20 - len(tag)) + b
     struct.pack_into(">I", hdr, 0x24, len(blob))
     out = hdr + blob
+    sh = len(hdr) + 0x20                         # the body's registered addresses: b -> out
+    for f in FIELDS[nf:]:
+        f[0] += sh; f[1] += sh
+    CUTS[nc:] = [(a + sh, e + sh) for a, e in CUTS[nc:]]
+    STRIPPED[ns:] = [(x + sh, n, bb) for x, n, bb in STRIPPED[ns:]]
+    RAWTAG.append((len(hdr), sh, len(raw)))
+    if KEEP_SND[0]:
+        out = bytearray(out)
+        append_nests(d, out)
+        hakase_records(out, keep_nests(out))
+        return out
     hakase_records(out)
     return out
 
@@ -385,6 +670,9 @@ def smd(d, base, size):
     bt, tt, mt = be32(d, base + 4), be32(d, base + 8), be32(d, base + 12)
     sw16(d, base + 2)
     sw32(d, base + 4, 3)
+    for k, t in enumerate((bt, tt, mt)):
+        if t:
+            field(base + 4 + 4 * k, base)
     w = base + 0x10
     n = nmodel
     if flag & 1:
@@ -393,6 +681,15 @@ def smd(d, base, size):
         sw32(d, w, 1 + ng)
         w += 4 + 4 * ng                         # the group counts are the block files' works (r100_NN.dat)
     nbin = ntpl = nmot = 0
+    snap = None                                  # gemodel bake: which TPL each room model is drawn with (before the swap)
+    for k in range(n):
+        e = w + 0x48 * k
+        bid, tid = d[e + 0x24], d[e + 0x25]
+        if bid != 0xFF and tid != 0xFF and bt and tt and base + bt + 4 * bid + 4 <= len(d) and base + tt + 4 * tid + 4 <= len(d):
+            bo, to = be32(d, base + bt + 4 * bid), be32(d, base + tt + 4 * tid)
+            if bo and to and bo < size - bt and to < size - tt:
+                snap = snap or bytes(d[base:base + size])
+                gemodel.WORKS.setdefault(base + bt + bo, (snap, tt + to))
     bscale = {}                                  # model -> the largest scale it is placed with (GE sidecar splitting)
     for k in range(n):
         e = w + 0x48 * k
@@ -417,7 +714,11 @@ def smd(d, base, size):
         if first and first % 4 == 0:
             cnt = min(cnt, first // 4)          # the table ends where its first entry starts
         offs = [be32(d, base + tbl + 4 * i) for i in range(cnt)]
+        offs = [o if o < size - tbl else 0 for o in offs]       # r313 / r314: unused entries hold junk
         sw32(d, base + tbl, cnt)
+        for i, o in enumerate(offs):
+            if o:
+                field(base + tbl + 4 * i, base + tbl)
         conv = ENTRY.get(fn)
         if fn == "BIN":
             for i, o in enumerate(offs):
@@ -427,7 +728,11 @@ def smd(d, base, size):
         for o in sorted(set(offs)):
             if conv and o and once(d, base + tbl + o):
                 nxt = min([x for x in offs if x > o] + [size - tbl])
-                conv(d, base + tbl + o, nxt - o)
+                ALLOW_STRIP[0] = fn == "BIN"
+                try:
+                    conv(d, base + tbl + o, nxt - o)
+                finally:
+                    ALLOW_STRIP[0] = False
 
 
 MODEL_V_NEW, MODEL_V_OLD = 0x20030818, 0x20010801
@@ -490,10 +795,17 @@ def model_bin(d, base, size):
         sw32(d, base + shape, 1 + 2 * cnt)
         for o, num in ents:
             sw16(d, tbl + o, 4 * num)
-    gemodel.model(d, base, size)                 # GE-ready geometry for the sidecar (port/tools/gemodel.py)
+    ok = gemodel.model(d, base, size)            # GE-ready geometry for the sidecar (port/tools/gemodel.py)
+    if ok and STRIP[0] and ALLOW_STRIP[0]:
+        strip_model(d, base, size)
 
 
-ENTRY["TPL"] = lambda d, base, size: tpl(d, base)
+def tpl_entry(d, base, size):
+    gemodel.TPLS.append((base, be32(d, base + 4), bytes(d[base:base + size])))   # gemodel bake: a big-endian copy
+    return tpl(d, base)
+
+
+ENTRY["TPL"] = tpl_entry
 ENTRY["BIN"] = model_bin
 ENTRY["SMD"] = smd
 ENTRY["MDT"] = mdt
@@ -544,8 +856,23 @@ def motion(d, base, size):
                     p += fs
 
 
+def ope_seq(d, base, size):
+    """SEQ in op/opNN.das (the codec call's subtitle timing, ss_main.h OpeMesSeq read by ss_term.cpp OpeMesMove):
+    16-byte records {u16 be_flag; s16 No; s32 Frame, NoMes, Timer} up to the one with Timer -1 (the end)."""
+    for o in range(base, base + size - 15, 16):
+        end = be32(d, o + 12) == 0xFFFFFFFF
+        sw16(d, o, 2)
+        sw32(d, o + 4, 3)
+        if end:
+            return
+    raise ValueError("codec SEQ at %#x: no end record" % base)
+
+
 def seq(d, base, size):
-    """SEQ (motion sequence table): u16 count, u8 flags, u8 pad, {u16 frame, u8 se, u8 free}[count]."""
+    """SEQ (motion sequence table): u16 count, u8 flags, u8 pad, {u16 frame, u8 se, u8 free}[count]. The op/*.das
+    archives use the same tag for the codec's subtitle timing (ope_seq), another layout."""
+    if fnmatch.fnmatch(CUR_FILE[0], "op/*.das"):
+        return ope_seq(d, base, size)
     n = be32(d, base) >> 16
     if 4 + 4 * n > size:
         raise ValueError("SEQ at %#x: %d keys" % (base, n))
@@ -598,6 +925,9 @@ def sat_file(d, o, end):
         sw16(d, p, 8)
         sw32(d, p + 0x10)
         p += 0x14
+    sat_blocks(d,p,end)
+
+def sat_blocks(d,p,end):
     todo = [p]
     while todo:
         b = todo.pop()
@@ -610,16 +940,44 @@ def sat_file(d, o, end):
             if fl & 1:
                 todo.append(b + 0x24)
             else:
+                if nf+ns+nw>(end-b-0x24)//2:
+                    raise ValueError("SAT block indices past the entry")
                 sw16(d, b + 0x24, nf + ns + nw)
             if not nxt:
                 break
             b += nxt
 
 
+def sat_file10(d,o,end):
+    """Older CPU SAT: 16-byte header, vertices/normals, 12-byte triangles.
+
+    This retains its distinct native CPU layout; it is not a 20-byte cSatFile.
+    Core slot 0x0D contains this format. Graphics export must not discard it.
+    """
+    if end-o<16: raise ValueError("short SAT 0x10 header")
+    nv,nn,np,nf,ns,nw,nb=struct.unpack_from('>7H',d,o+2)
+    p=o+16+12*(nv+nn)
+    if nf+ns+nw!=np or p>end or np>(end-p)//12:
+        raise ValueError("SAT 0x10 tables past the entry")
+    for i in range(np):
+        a,b,c,normal=struct.unpack_from('>4H',d,p+i*12)
+        if max(a,b,c)>=nv or normal>=nn: raise ValueError("SAT 0x10 triangle index")
+    sw16(d,o+2,7);sw32(d,o+16,3*(nv+nn))
+    for i in range(np):
+        sw16(d,p+i*12,4);sw32(d,p+i*12+8)
+    if nb:
+        p+=np*12
+        if end-p<36: raise ValueError("short SAT 0x10 block")
+        sat_blocks(d,p,end)
+
+
 def sat(d, base, size):
     """SAT / EAT (scenario / effect collision): one cSatFile (version 0xFF or 0x20), or a cSatHeader (0x80: u8 x4,
     u32 ofs[] from the header, as many as fit before the first file) of several."""
     end = base + size
+    if d[base]==0x10:
+        sat_file10(d,base,end)
+        return
     if d[base] in (0xFF, 0x20):              # a file (version 0x20 in the newer rooms)
         sat_file(d, base, end)
         return
@@ -655,6 +1013,8 @@ def itm(d, base, size):
         sw16(d, base + oid + 4 + 8 * i, 2)
         sw32(d, base + oid + 8 + 8 * i)
     for tbl, fn in ((obin, model_bin), (otpl, lambda d, b, sz: tpl(d, b))):
+        if not tbl:
+            continue                             # no table (r215, r22b: ofsBin / ofsTpl = 0)
         t = base + tbl
         k = be32(d, t)
         offs = [be32(d, t + 4 + 4 * i) for i in range(k)]
@@ -808,6 +1168,75 @@ def efm_tables(d, base, size, oid, oobj):
             SKIPPED.append("EFM@%#x (%s)" % (e, ex))
 
 
+def esp_seq(d, h, size_end):
+    """cEspSeqHead (esp.h): 0x30 header + num x 0x12C cEspSeqTbl records. prm (0xCC..0xD4) and xD4 are swapped as
+    words: esp.h orders the halfword / byte views of EspGenPrm for that (2026-11-20)."""
+    cnt = be16(d, h)
+    if h + 0x30 + 0x12C * cnt > size_end:
+        raise ValueError("est block at %#x: %d records past the end" % (h, cnt))
+    sw16(d, h)                                       # num
+    sw16(d, h + 8)                                   # flags (+ parts byte)
+    sw32(d, h + 0xC, 6)                              # pos, rot
+    sw16(d, h + 0x26)                                # Core_flg
+    for r in range(cnt):
+        e = h + 0x30 + 0x12C * r
+        sw16(d, e + 4)
+        sw32(d, e + 8, 1 + 31 + 5)                   # Tool_flg, Vec x10 (0xC..0x88), size / plus (0x88..0x9C)
+        sw32(d, e + 0xA0, 4)                         # Col_d_*
+        sw16(d, e + 0xB0, 6)                         # counts .. Life_time
+        sw16(d, e + 0xBE)                            # Anm_cnt
+        sw32(d, e + 0xCC, 3)                         # prm, xD4
+        sw32(d, e + 0xD8, 9)                         # Vec0..2
+        sw16(d, e + 0x110, 4)                        # Espgen_work16
+        sw32(d, e + 0x118, 3)                        # Espgen_vec0
+
+
+def esp_path(d, h, size_end):
+    """Path (path.h): u16 num, pad; num x PATH_UNIT 0x28 (pos, normal, Length: 7 floats; then bytes)."""
+    n = be16(d, h)
+    if h + 4 + 0x28 * n > size_end:
+        raise ValueError("path at %#x: %d points past the end" % (h, n))
+    sw16(d, h)
+    for i in range(n):
+        sw32(d, h + 4 + 0x28 * i, 7)
+
+
+def eff_scripts(d, base, size):
+    """The effect pack's est / sst / path tables (ESP_EFF_HEADER, header already swapped): id lists (SstList: u32 n;
+    {u16 no, u16 type, u32 Flg}[n]) and offset tables (SstData: u32 n; u32 ofs[n] from the table) of cEspSeqHead
+    blocks (est, sst) and Path blocks (2026-11-20: effects back; was core laser est only)."""
+    hd = struct.unpack_from("<11I", d, base + 4)
+    for oid, oofs, fn in ((hd[1], hd[7], esp_seq), (hd[2], hd[8], esp_seq), (hd[3], hd[9], esp_path)):
+        if oid and oid + 4 <= size and once(d, base + oid):
+            n = be32(d, base + oid)
+            sw32(d, base + oid)
+            for i in range(n):
+                sw16(d, base + oid + 4 + 8 * i, 2)
+                sw32(d, base + oid + 8 + 8 * i)
+        if not oofs or oofs + 4 > size or not once(d, base + oofs):
+            continue
+        t = base + oofs
+        n = be32(d, t)
+        offs = [be32(d, t + 4 + 4 * i) for i in range(n)]
+        sw32(d, t, 1 + n)
+        for o in sorted(set(offs)):
+            if o and t + o < base + size and once(d, t + o):
+                fn(d, t + o, base + size)
+
+
+def ear(d, base, size):
+    """EAR room effect areas (espgen.h SstArea): u32 num, ver_no; 8 pad; num x 0x98 SstAreaEnt (4 bytes, AREA_HIT_DATA,
+    u32 flag at 0x34; the rest pad)."""
+    n = be32(d, base)
+    sw32(d, base, 2)
+    for i in range(n):
+        e = base + 0x10 + 0x98 * i
+        if e + 0x98 > base + size:
+            raise ValueError("EAR entry %d past the end" % i)
+        area_hit(d, e + 4)
+        sw32(d, e + 0x34)
+
+
 def tex_pack(d, base, size):
     """TEX (texture.h TexData, version 3: ofsId, ofsTpl, ofsAnm at 4/8/0xC) and EFF (version 0xB, id_tex.cpp
     IdTexData: ofsId at 4, ofsTpl / ofsAnm at 0x18 / 0x1C; the effect tables between stay as they are: effects are
@@ -821,7 +1250,8 @@ def tex_pack(d, base, size):
         oid = be32(d, base + 4)
         otpl, oanm = struct.unpack_from(">2I", d, base + 0x18)
         oobjid, oobj = be32(d, base + 0x14), be32(d, base + 0x2C)
-        sw32(d, base, 12)                    # the effect script tables (est / sst / path) stay: scripts are cut
+        sw32(d, base, 12)
+        eff_scripts(d, base, size)
         efm_tables(d, base, size, oobjid, oobj)
     else:
         raise ValueError("texture pack at %#x: version %#x" % (base, ver))
@@ -1064,6 +1494,7 @@ ENTRY["BLK"] = blk
 ENTRY["SMX"] = smx
 ENTRY["TEX"] = tex_pack
 ENTRY["EFF"] = tex_pack
+ENTRY["EAR"] = ear
 ENTRY["CAM"] = cam
 ENTRY["LIT"] = lit
 ENTRY["UWF"] = uwf
@@ -1093,46 +1524,144 @@ CONVERTERS = [
 ]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("image")
-    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc"))
-    ap.add_argument("--only")
-    ap.add_argument("--tags", action="store_true", help="list the container entry tags seen and their converters")
-    a = ap.parse_args()
-    disc = Disc(a.image)
+def convert_path(disc, path, out):
+    """Convert one file; outputs are written only when the whole file converted."""
+    for pat, fn in CONVERTERS:
+        if not fnmatch.fnmatch(path, pat):
+            continue
+        DONE.clear(); gemodel.begin_file(); gemodel.SCALE.clear(); SKIPPED.clear()
+        CUTS.clear(); FIELDS.clear(); RAWTAG.clear(); STRIPPED.clear()
+        CUR_FILE[0] = path; gemodel.FILE = path
+        try:
+            raw = disc.file(path)
+            data = fn(raw)
+            ge = gemodel.sidecar()
+            if CUTS:
+                data = apply_cuts(data)
+        except ImportError:
+            # A missing converter dependency invalidates the entire staged disc.
+            raise
+        except Exception as e:
+            print("conv: %s: %s" % (path, e)); return 0
+        if SKIPPED:
+            print("conv: %s: left as is: %s" % (path, " ".join(SKIPPED[:8]) + (" ..." if len(SKIPPED) > 8 else "")))
+        dst = os.path.join(out, path)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        outputs = [(dst, data)]
+        if ge: outputs.append((dst + ".ge", ge))
+        for name, blob in outputs:
+            with open(name + ".tmp", "wb") as f: f.write(blob)
+        for name, _blob in outputs: os.replace(name + ".tmp", name)
+        if not ge and os.path.exists(dst + ".ge"): os.remove(dst + ".ge")
+        return 1
+    return 0
+
+
+def snd_run(discs, out):
+    """--snd: sound banks -> snd/ (sndconv.convert), alias.tsv, then every .das/.drs with a kept nest is rewritten with
+    the nests kept (KEEP_SND, NEST_HOOK), then the self-test. Default conv.py runs never reach this."""
+    import sndconv
+    MAP = {}
+    sndconv.convert(discs, out, MAP)
+    sndconv.write_alias(out, MAP)
+    for dk in discs:
+        for path in sorted({p for p, _, _ in MAP if p in dk.files}):
+            KEEP_SND[0] = True
+            NEST_HOOK[0] = lambda buf, nofs, n, path=path: sndconv.nest_in_place(buf, nofs, n, path, MAP)
+            try:
+                convert_path(dk, path, out)
+            finally:
+                KEEP_SND[0] = False
+                NEST_HOOK[0] = None
+    sndconv.check(out, MAP)
+
+
+def ps2_run(disc, out, only):
+    """--ps2: every .das / .drs that has a PS2 file of the same name, models and textures from the PS2 data
+    (ps2swap.py), sound nests kept as the --snd run left them in build/disc_snd (sndconv.load_map). Output to out
+    (default build/disc_ps2: a staging copy, the GameCube files in build/disc_snd stay)."""
+    import ps2swap, sndconv
+    global CUR_PATH
+    PS2_SWAP[0] = True
+    MAP = {}
+    sndconv.load_map([disc], os.path.join(ROOT, "build", "disc_snd"), MAP)
     done = 0
     for path in sorted(disc.files):
-        if a.only and not fnmatch.fnmatch(path, a.only):
+        if not path.endswith((".das", ".drs")) or (only and not fnmatch.fnmatch(path, only)):
             continue
-        for pat, fn in CONVERTERS:
-            if fnmatch.fnmatch(path, pat):
-                DONE.clear()
-                gemodel.ENTRIES.clear()
-                gemodel.SCALE.clear()
-                SKIPPED.clear()
-                CUR_FILE[0] = path
-                try:
-                    out = fn(disc.file(path))
-                except Exception as e:     # report and go on: one bad file must not stop the rest
-                    print("conv: %s: %s" % (path, e))
-                    break
-                if SKIPPED:
-                    print("conv: %s: left as is: %s" % (path, " ".join(SKIPPED[:8]) + (" ..." if len(SKIPPED) > 8 else "")))
-                dst = os.path.join(a.out, path)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                with open(dst, "wb") as f:
-                    f.write(out)
-                ge = gemodel.sidecar()
-                if ge:
-                    with open(dst + ".ge", "wb") as f:
-                        f.write(ge)
-                elif os.path.exists(dst + ".ge"):
-                    os.remove(dst + ".ge")
-                done += 1
-                break
+        if ps2swap.afs().get(os.path.splitext(os.path.basename(path))[0] + ".dat") is None:
+            continue
+        CUR_PATH = path
+        keep = any(p == path for p, _, _ in MAP)
+        KEEP_SND[0] = keep
+        NEST_HOOK[0] = (lambda buf, nofs, n, path=path: sndconv.nest_in_place(buf, nofs, n, path, MAP)) if keep else None
+        try:
+            done += convert_path(disc, path, out)
+        finally:
+            KEEP_SND[0] = False
+            NEST_HOOK[0] = None
+    print("conv: --ps2: %d files written -> %s; ps2swap %s" % (done, out, ps2swap.STATS))
+
+
+def main():
+    global CUR_PATH
+    ap = argparse.ArgumentParser()
+    ap.add_argument("image")
+    ap.add_argument("extra", nargs="*", help="--snd only: more disc images (dedupe across all of them)")
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_snd"))
+    ap.add_argument("--only")
+    ap.add_argument("--strip", action="store_true", help="cut the GC geometry of models drawn only from the sidecar (strip_model)")
+    ap.add_argument("--ge-only", action="store_true", help="only the files that have a .ge sidecar in build/disc_snd (reconvert models after a sidecar format change)")
+    ap.add_argument("--tags", action="store_true", help="list the container entry tags seen and their converters")
+    ap.add_argument("--keep-snd", action="store_true", help="keep sound nests as build/disc_snd has them (convert a subset straight into disc_snd)")
+    ap.add_argument("--snd", action="store_true", help="sound banks: nested TRANS_NEST pairs -> snd/NAME.nN.pJ.{vag,idx} + alias.tsv; .das/.drs with kept nests rewritten (LE tables, VAG offsets; sndconv.py; needs cc)")
+    ap.add_argument("--ps2", action="store_true", help="models and textures of every .das / .drs from the PS2 BIO4DAT.AFS (ps2swap.py); default --out build/disc_ps2")
+    ap.add_argument("--av", action="store_true", help="only the movies: movie/*.sfd -> movie/NAME.{h264,at3,idx} (avconv.py; needs ffmpeg and atracdenc)")
+    ap.add_argument("--bgm", action="store_true", help="only the music streams: bgm/bio4bgm.sbb + bio4evt.sbb -> bgm/NAME_sNNN.at3 + bgm/index.tsv (sndconv.py; needs cc, ffmpeg, atracdenc)")
+    a = ap.parse_args()
+    disc = Disc(a.image)
+    STRIP[0] = a.strip
+    if a.bgm:
+        import sndconv
+        sndconv.convert_bgm([disc], a.out)
+        return
+    if a.av:
+        import avconv
+        avconv.convert([disc], a.out)
+        return
+    if a.ps2:
+        ps2_run(disc, a.out if a.out != os.path.join(ROOT, "build", "disc_snd") else os.path.join(ROOT, "build", "disc_ps2"), a.only)
+        return
+    if a.snd:
+        snd_run([disc] + [Disc(x) for x in a.extra], a.out)
+        return
+    done, MAP = 0, {}
+    if a.keep_snd:                               # sound nests as the --snd run left them in build/disc_snd (like ps2_run)
+        import sndconv
+        sndconv.load_map([disc], os.path.join(ROOT, "build", "disc_snd"), MAP)
+    for path in sorted(disc.files):
+        if a.only and not any(fnmatch.fnmatch(path, o) for o in a.only.split(",")):   # comma-separated globs
+            continue
+        if a.ge_only and not os.path.exists(os.path.join(ROOT, "build", "disc", path) + ".ge"):
+            continue
+        CUR_PATH = path
+        keep = any(p == path for p, _, _ in MAP)
+        KEEP_SND[0] = keep
+        NEST_HOOK[0] = (lambda buf, nofs, n, path=path: sndconv.nest_in_place(buf, nofs, n, path, MAP)) if keep else None
+        try:
+            done += convert_path(disc, path, a.out)
+        finally:
+            KEEP_SND[0] = False
+            NEST_HOOK[0] = None
     print("conv: %s, %d files converted -> %s" % (disc.id, done, a.out))
-    print("conv: GE sidecars: %(lists)d display lists (%(lod)d with a far-view list), %(skipped)d not plain indexed lists; %(tex)d padded textures, %(tex_left)d left to the runtime decode; %(split_verts)d vertices added by splitting, %(tex_pairs)d colour + mask pairs" % gemodel.STATS)
+    if STRIP[0]:
+        print("conv: strip: %(models)d models, %(bytes)d bytes cut; models by reason kept:" % STRIP_STATS, gemodel.STRIP_WHY)
+    print("conv: GE sidecars: %(lists)d display lists (%(lod)d with a far-view list), %(skipped)d not plain indexed lists; %(tex)d padded textures, %(tex_left)d left to the runtime decode; %(split_verts)d vertices added by splitting, %(tex_pairs)d colour + mask pairs; enemy meshes %(em_tris)d -> %(em_tris_left)d triangles; GE skin data: %(skin_lists)d lists, %(skin_models)d models flagged" % gemodel.STATS)
+    print("conv: far-list gate (%.0f px): far %%(far_retry)d retried, %%(far_fail)d kept the near list; far2 %%(far2_retry)d retried, %%(far2_fail)d use the far list" % gemodel.LOD_ERR_PX % gemodel.STATS_GATE)
+    if gemodel.BAKE_STATS["models"]:
+        print("conv: baked scenery: %(models)d models, %(parts)d parts, %(tris)d -> %(near)d near / %(far)d far triangles, textures %(tex_bytes)d bytes, %(failed)d not baked" % gemodel.BAKE_STATS)
+    if gemodel.COUNT:                           # the rooms' triangle counts for the budget (gemodel.ZONE_TRIS)
+        json.dump(gemodel.ZONES, open(gemodel.ZONE_JSON, "w"), indent=0, sort_keys=True); print("conv: room triangles ->", gemodel.ZONE_JSON)
     if a.tags:
         for t in sorted(TAGS, key=lambda t: -TAGS[t]):
             print("  %-4s %5d  %s" % (t or "''", TAGS[t], "converted" if t in ENTRY else "kept" if t in NEUTRAL or not t else "BLANKED"))

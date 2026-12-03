@@ -4,20 +4,17 @@ closing brace (the first line that is exactly "}")."""
 
 SINCOS = '''
 {
-    f32 r;
-
-    x = LIMIT_ANGLE(x%s);
-    // PSP port: the paired-single Taylor series, sum of Coeff[k] * x^(k+1) for k = 0..9
-    {
-        f32 p = x, x2 = x * x, s0 = 0.0f, s1 = 0.0f;
-        for (int k = 0; k < 10; k += 2) {
-            s0 += Coeff[k] * p;
-            s1 += Coeff[k + 1] * p * x;
-            p *= x2;
-        }
-        r = s0 + s1;
+    x = x%s;
+    if (!(x < 12.0f && x > -12.0f) || (re4_r2off & 0x20)) {   // 2026-11-27: the VFPU sine is exact to 1e-6 over -12..12 rad: no wrap there
+        x = LIMIT_ANGLE(x);
     }
-    return r;
+    // PSP port (2026-11-19): VFPU sine of the wrapped angle (was the paired-single Taylor series in C, ~0.45 ms a
+    // frame; the VFPU result is within 1e-6 of libm over -12..12 rad, gx.c self-check)
+    union { f32 f; u32 u; } a, b;
+    a.f = x;
+    __asm__ volatile("mtv %%1, S000\\n" "vcst.s S001, VFPU_2_PI\\n" "vmul.s S000, S000, S001\\n" "vsin.s S000, S000\\n" "mfv %%0, S000\\n"
+                     : "=r"(b.u) : "r"(a.u));
+    return b.f;
 }
 '''
 
@@ -102,11 +99,13 @@ void DLL_Link(OSModuleHeader* pModule, void* pBss)
     return __builtin_sqrtf(x);
 }
 '''),
-        ("f32 SINF(f32 x)", "f32 SINF(f32 x)" + SINCOS % ""),
+        ("f32 SINF(f32 x)", 'extern "C" u32 re4_r2off;   // r2off.txt bit 0x20: SINF / COSF wrap every angle again\nf32 SINF(f32 x)' + SINCOS % ""),
         ("f32 COSF(f32 x)", "f32 COSF(f32 x)" + SINCOS % " + 1.5707964f"),
         ("f32 LIMIT_ANGLE(f32 x)", '''f32 LIMIT_ANGLE(f32 x)
 {
-    // PSP port: the fcmpu loops of the original
+    // PSP port: retain ordinary reduction but bound exceptional/huge inputs.
+    if (!__builtin_isfinite(x)) return 0.0f;
+    if (x > 1000.0f || x < -1000.0f) x = __builtin_fmodf(x, PI2);
     const f32 min = -PI, max = PI, step = PI2;
     if (x >= max) {
         do {
@@ -123,6 +122,74 @@ void DLL_Link(OSModuleHeader* pModule, void* pBss)
     ],
     "src/game/trans.cpp": [
         ("void CalcSk1_x(void* dst, void* src, u32 n)", GQR + '''
+extern "C" u32 sceKernelGetSystemTimeLow(void);
+extern "C" int glue_dbg_flags(void);
+extern "C" void glue_log(const char*, ...);
+extern "C" u32 re4_sk_us, re4_sk_n;   // gx.c: skinning time / vertices, shown in the prof line
+
+// PSP port: the skinning case, s16 x/y/z + s16 bone index (8 bytes) -> s16 x/y/z, C version (gxdbg 0x8000 selects it)
+static void sk_c(s16* o, const s16* v, u32 n, f32 k)
+{
+    u32 last = 0xFFFFFFFFu;
+    f32 a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0, a8 = 0, t0 = 0, t1 = 0, t2 = 0;
+    for (u32 i = 0; i < n; i++, v += 4, o += 3) {
+        u32 ix = (u32)(s32)v[3];
+        if (ix != last) {   // vertices of one bone come in runs: keep its matrix in registers
+            const f32* a = (const f32*)(re4_lc + ix * 0x30);
+            a0 = a[0]; a1 = a[1]; a2 = a[2]; a3 = a[3]; a4 = a[4]; a5 = a[5]; a6 = a[6]; a7 = a[7]; a8 = a[8];
+            t0 = a[9] * k; t1 = a[10] * k; t2 = a[11] * k;
+            last = ix;
+        }
+        f32 x = v[0], y = v[1], z = v[2];
+        int i0 = (int)(a0 * x + a3 * y + a6 * z + t0);
+        int i1 = (int)(a1 * x + a4 * y + a7 * z + t1);
+        int i2 = (int)(a2 * x + a5 * y + a8 * z + t2);
+        if (((u32)(i0 + 32768) | (u32)(i1 + 32768) | (u32)(i2 + 32768)) > 65535u) {   // saturate like the GQR store
+            i0 = i0 < -32768 ? -32768 : i0 > 32767 ? 32767 : i0;
+            i1 = i1 < -32768 ? -32768 : i1 > 32767 ? 32767 : i1;
+            i2 = i2 < -32768 ? -32768 : i2 > 32767 ? 32767 : i2;
+        }
+        o[0] = (s16)i0; o[1] = (s16)i1; o[2] = (s16)i2;
+    }
+}
+
+// the same on the VFPU: M000 = the bone's 3x4 matrix (used transposed, E000, because rs[4i+j] is column i), C100 = (x, y, z, k) so the translation is scaled by k, clamped
+// to the s16 range (C120 / C130) and truncated like (int). Needs the VFPU thread attribute (the game thread has it).
+
+static void sk_vfpu(s16* o, const s16* v, u32 n, f32 k)
+{
+    f32 hi = 32767.0f, lo = -32768.0f;
+    asm volatile(
+        "mtv %0, S103\\n\\t"
+        "mtv %1, S120\\n\\tmtv %1, S121\\n\\tmtv %1, S122\\n\\t"
+        "mtv %2, S130\\n\\tmtv %2, S131\\n\\tmtv %2, S132\\n\\t"
+        :: "r"(k), "r"(hi), "r"(lo));
+    u32 last = 0xFFFFFFFFu;
+    for (u32 i = 0; i < n; i++, v += 4, o += 3) {
+        u32 ix = (u32)(s32)v[3];
+        if (ix != last) {
+            const f32* a = (const f32*)(re4_lc + ix * 0x30);
+            asm volatile(
+                "lv.s S000, 0(%0)\\n\\tlv.s S001, 4(%0)\\n\\tlv.s S002, 8(%0)\\n\\t"
+                "lv.s S010, 12(%0)\\n\\tlv.s S011, 16(%0)\\n\\tlv.s S012, 20(%0)\\n\\t"
+                "lv.s S020, 24(%0)\\n\\tlv.s S021, 28(%0)\\n\\tlv.s S022, 32(%0)\\n\\t"
+                "lv.s S030, 36(%0)\\n\\tlv.s S031, 40(%0)\\n\\tlv.s S032, 44(%0)\\n\\t"
+                :: "r"(a) : "memory");
+            last = ix;
+        }
+        int i0, i1, i2;
+        asm volatile(
+            "mtv %3, S100\\n\\tmtv %4, S101\\n\\tmtv %5, S102\\n\\t"
+            "vi2f.t C100, C100, 0\\n\\t"
+            "vtfm4.q C110, E000, C100\\n\\t"
+            "vmin.t C110, C110, C120\\n\\tvmax.t C110, C110, C130\\n\\t"
+            "vf2iz.t C110, C110, 0\\n\\t"
+            "mfv %0, S110\\n\\tmfv %1, S111\\n\\tmfv %2, S112\\n\\t"
+            : "=r"(i0), "=r"(i1), "=r"(i2) : "r"((int)v[0]), "r"((int)v[1]), "r"((int)v[2]));
+        o[0] = (s16)i0; o[1] = (s16)i1; o[2] = (s16)i2;
+    }
+}
+
 void CalcSk1_x(void* dst, void* src, u32 n)
 {
     // PSP port: s16 x/y/z + s16 matrix index (8 bytes) -> s16 x/y/z (6 bytes), loads / stores through GQR6
@@ -137,17 +204,38 @@ void CalcSk1_x(void* dst, void* src, u32 n)
         f32 k = __builtin_ldexpf(1.0f, sc);
         s16* o = (s16*)dst;
         const s16* v = (const s16*)src;
-        for (u32 i = 0; i < n; i++, v += 4, o += 3) {
-            const f32* a = (const f32*)(re4_lc + (u32)(s32)v[3] * 0x30);
-            f32 x = v[0], y = v[1], z = v[2];
-            f32 r0 = a[0] * x + a[3] * y + a[6] * z + a[9] * k;
-            f32 r1 = a[1] * x + a[4] * y + a[7] * z + a[10] * k;
-            f32 r2 = a[2] * x + a[5] * y + a[8] * z + a[11] * k;
-            r0 = r0 < -32768.0f ? -32768.0f : r0 > 32767.0f ? 32767.0f : r0;
-            r1 = r1 < -32768.0f ? -32768.0f : r1 > 32767.0f ? 32767.0f : r1;
-            r2 = r2 < -32768.0f ? -32768.0f : r2 > 32767.0f ? 32767.0f : r2;
-            o[0] = (s16)(int)r0; o[1] = (s16)(int)r1; o[2] = (s16)(int)r2;
+        static int mode = -1;   // 0 C, 1 VFPU, 2 VFPU + compare against C (gxdbg 0x1000000)
+        static u32 cmp_n, cmp_bad, cmp_max, cmp_big;
+        if (mode < 0) {
+            int f = glue_dbg_flags();
+            mode = (f & 0x8000) ? 0 : (f & 0x1000000) ? 2 : 1;
         }
+        u32 t0 = sceKernelGetSystemTimeLow();
+        if (mode == 0) {
+            sk_c(o, v, n, k);
+        } else if (mode == 1) {
+            sk_vfpu(o, v, n, k);
+        } else {
+            s16 ref[64 * 3], in[64 * 4];
+            for (u32 c = 0; c < n; c += 64, o += 64 * 3, v += 64 * 4) {
+                u32 m = n - c < 64 ? n - c : 64;
+                for (u32 j = 0; j < m * 4; j++) in[j] = v[j];   // the source may be the destination (shape blend case)
+                sk_vfpu(o, v, m, k);
+                sk_c(ref, in, m, k);
+                for (u32 j = 0; j < m * 3; j++) {
+                    u32 df = (u32)(o[j] > ref[j] ? o[j] - ref[j] : ref[j] - o[j]);
+                    if (df) { cmp_bad++; if (df > cmp_max) cmp_max = df; }
+                    if (df > 1) cmp_big++;
+                }
+                cmp_n += m * 3;
+            }
+            if (cmp_n >= 300000) {
+                glue_log("sk compare: %u components, %u differ, %u differ by more than 1, max abs diff %u\\n", cmp_n, cmp_bad, cmp_big, cmp_max);
+                cmp_n = cmp_bad = cmp_big = 0;
+            }
+        }
+        re4_sk_us += sceKernelGetSystemTimeLow() - t0;
+        re4_sk_n += n;
         return;
     }
     for (u32 k = 0; k < n; k++, s += 8, d += 6) {
@@ -160,6 +248,25 @@ void CalcSk1_x(void* dst, void* src, u32 n)
     // PSP port: s8 x/y/z + u8 matrix index (4 bytes) -> s8 x/y/z (3 bytes)
     u8* d = (u8*)dst;
     const u8* s = (const u8*)src;
+    u32 g = psp_gqr6;
+    if ((g & 7) == 6 && ((g >> 16) & 7) == 6 && ((g >> 8) & 63) == ((g >> 24) & 63)) {
+        // s8 in and out with one scale (the skinned-normal case): the matrix on the raw values, the translation
+        // x 2^scale, no per-component ldexpf (gqr_ld / gqr_st were ~9 % of a G2.2 frame)
+        int sc = (int)((g >> 8) & 63);
+        if (sc >= 32) sc -= 64;
+        f32 kt = __builtin_ldexpf(1.0f, sc);
+        for (u32 k = 0; k < n; k++, s += 4, d += 3) {
+            const f32* a = (const f32*)(re4_lc + s[3] * 0x30);
+            f32 x = (f32)(s8)s[0], y = (f32)(s8)s[1], z = (f32)(s8)s[2];
+            int i0 = (int)(a[0] * x + a[3] * y + a[6] * z + a[9] * kt);
+            int i1 = (int)(a[1] * x + a[4] * y + a[7] * z + a[10] * kt);
+            int i2 = (int)(a[2] * x + a[5] * y + a[8] * z + a[11] * kt);
+            d[0] = (u8)(s8)(i0 < -128 ? -128 : i0 > 127 ? 127 : i0);
+            d[1] = (u8)(s8)(i1 < -128 ? -128 : i1 > 127 ? 127 : i1);
+            d[2] = (u8)(s8)(i2 < -128 ? -128 : i2 > 127 ? 127 : i2);
+        }
+        return;
+    }
     for (u32 k = 0; k < n; k++, s += 4, d += 3) {
         sk1(d, s, s[3]);
     }

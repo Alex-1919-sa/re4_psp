@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Generate G3.1 tests (one per distinct room of debug/roominfo.dat) into port/tools/checks/rooms/.
+Menu model (decomp title.cpp titleDebugMenu / room_jmp.cpp): cursor starts on row 0; UP/DOWN move rows (wrap),
+row 3 STAGE and row 4 ROOM step with LEFT/RIGHT; START ends the menu and starts the room with the row-8 ENEMY SET
+and row-11 SCENARIO defaults (ON). Start state is the port's patch: stage 1, room 1 (record index of 0x101).
+ROOM steps through the roominfo records, one step = the first record of the next / previous distinct roomNo."""
+import json, os, struct, sys
+sys.path.insert(0, os.path.dirname(__file__))
+import conv
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+OUT = os.path.join(ROOT, "port/tools/checks/rooms")
+DISC1 = os.path.expanduser("~/Downloads/re4_g4be08/disc1.gcm")
+FIRST, GAP, HOLD = 200, 12, 4      # first menu press frame, frames between presses, frames held
+START_STAGE, START_ROOM = 1, 1     # prep.py: pG->stage_no = 1; pG->room_no = 1
+SU_AFTER = [1800, 2100, 2400, 2700]  # frames after START (load time unknown)
+
+
+def read_stages(d):
+    n = struct.unpack(">I", d[:4])[0]
+    ofs = struct.unpack(">%dI" % n, d[4:4 + 4 * n])
+    out = []
+    for o in ofs:
+        c = struct.unpack(">I", d[o:o + 4])[0] if o else 0
+        out.append([struct.unpack(">HH", d[o + 4 + 32 * i:o + 8 + 32 * i])[1] for i in range(c)])
+    return out
+
+
+def firsts(recs):
+    """Record indices where a new distinct roomNo starts (what ROOM +1 lands on); wrap-aware."""
+    return [i for i, r in enumerate(recs) if i == 0 or recs[i - 1] != r]
+
+
+def moves(n, cur, tgt):
+    """(key, count) over n distinct-room steps: the shorter way round."""
+    f = (tgt - cur) % n
+    return ("RIGHT", f) if f <= n - f else ("LEFT", n - f)
+
+
+def build(stages, st, idx):
+    ns = len(stages)
+    key, k = moves(ns, START_STAGE, st)
+    ev = ["DOWN"] * 3 + [key] * k + ["DOWN"]
+    f = firsts(stages[st])
+    cur = f.index(stages[st].index(START_ROOM | st << 8)) if st == START_STAGE else 0
+    key, k = moves(len(f), cur, f.index(idx))
+    ev += [key] * k
+    return ev
+
+
+def main():
+    d = bytearray(conv.Disc(DISC1).file("debug/roominfo.dat"))
+    stages = read_stages(d)
+    os.makedirs(OUT, exist_ok=True)
+    n = 0
+    for st, recs in enumerate(stages):
+        for idx in firsts(recs):
+            room = recs[idx]
+            name = "G3.1-%x-%02x" % (st, room & 0xFF)
+            ev = build(stages, st, idx)
+            lines = ["%d %s %d" % (FIRST + GAP * i, e, HOLD) for i, e in enumerate(ev)]
+            start = FIRST + GAP * len(ev) + 30
+            lines.append("%d START %d" % (start, HOLD))
+            lines += ["%d SU 20" % (start + s) for s in SU_AFTER]
+            with open(os.path.join(OUT, name + ".input"), "w") as f:
+                f.write("\n".join(lines) + "\n")
+            t = {"name": name, "input": "port/tools/checks/rooms/%s.input" % name, "gxdbg": None, "seconds": 120,
+                 "shots": {"first": 90, "every": 10}, "room": "0x%03x" % room, "stage": st,
+                 "disc": 2 if st == 3 or room == 0x22C else 1,   # game.cpp gameStageInit: disc 2 from stage 3, except r22c
+                 "log_expect": [], "fps_min": None, "pixel": []}
+            with open(os.path.join(OUT, name + ".json"), "w") as f:
+                json.dump(t, f, indent=1)
+                f.write("\n")
+            n += 1
+    print("wrote %d tests to %s" % (n, OUT))
+
+
+if __name__ == "__main__":
+    main()

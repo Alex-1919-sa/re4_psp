@@ -1,9 +1,18 @@
 ---
 name: re4-render-debug
-description: Find and fix rendering glitches in the RE4 PSP port (black or missing ground, wrong blending, missing text or textures, shimmer, wrong colours) using the gxdbg.txt toggles, the paint-by-draw-index probe, Dolphin reference screenshots and the GX-on-GE code in port/glue/gx.c. Use when a screenshot looks wrong or the user reports graphical glitches.
+description: Find and fix rendering glitches in the RE4 PSP port (black or missing ground, wrong blending, missing text or textures, shimmer, wrong colours) using the gxdbg.txt toggles, the paint-by-draw-index probe, Dolphin reference screenshots and the native renderer (port/glue/nr.h, gx.c helpers). Use when a screenshot looks wrong or the user reports graphical glitches.
 ---
 
 # Render debugging
+
+> **2026-11-13: the GX-on-GE renderer is deleted.** Models draw only through the native renderer
+> (`port/glue/nr.h`: per-part GE CALL fragments built once per model data + texture set; `trans.cpp`
+> `NatModelRender` -> `nr_cull` / `nr_draw`). GX setters are no-ops; TEV, immediate mode, display-list decode and
+> mesh blocks are gone, so most gxdbg toggles and the paint probe below no longer act on anything. What still applies:
+> Dolphin references, the converters (gemodel / texconv), the lighting rule (vertex colours only when the game's
+> channel takes them: `chan_matsrc`, `chan_ambsrc`), and the structure check with `port/tools/lm.py`. Missing HUD,
+> text, effects, shadows are expected (STATE.md section 6), not bugs. Native renderer: `port/glue/nr.h`.
+
 
 The renderer is `port/glue/gx.c`: GX calls on sceGu, model parts drawn from offline `.ge` sidecars
 (`port/tools/gemodel.py`), textures converted offline to GE formats (`port/tools/texconv.py`). Fix causes offline in
@@ -29,10 +38,8 @@ Side by side: `build/bin/sbs OUT.png LEFT.png RIGHT.png "Dolphin" "Port"`.
 
 Port side: the `re4-run-ppsspp` skill (`input.txt` teleports + `multishot.sh` + `build/bin/sheet`).
 
-Reviewing many frames: give the sheet or the frame pairs to the `shot-reviewer` agent with a concrete checklist,
-for example: "per frame: is any ground near the player black or missing? any bright untextured slab? text visible?
-compare layout and brightness with the Dolphin frame". Open the frames it flags yourself. It does triage; finding the
-cause stays with you.
+Reviewing many frames: build one contact sheet (skill `re4-contact-sheet`) and check per frame: ground near the player
+black or missing? bright untextured slab? text visible? layout and brightness vs the Dolphin frame? Sample pixels where possible.
 
 ## 2. Narrow it down with gxdbg.txt
 
@@ -79,3 +86,10 @@ gx.c (guarded by the key), or dump the sidecar entry.
 
 Same script, same spots, new screenshot names. Compare with the before sheet, and with Dolphin where there is a
 reference. Check the fps line did not drop. Write the cause and the fix into README.md's state section.
+
+## GE time probes (2026-11-13)
+
+Where the GE time goes is measured on the device, one run per mode, never in PPSSPP: `gebusy.txt` plus `gecycle.txt`
+with one digit in `build/link/dev_N/` (table: STATE.md section 4). Run the
+baseline twice; the difference to a mode is that part's GE time. `mipf.txt` / `mip.txt` switch the mipmap filter and
+the converter's mip levels.

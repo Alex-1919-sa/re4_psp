@@ -172,8 +172,35 @@ SIGN = re.compile(r'\((?:s32|int|long|signed int)\)\s*(\((?:[^()]|\([^()]*\))*\)
 # skips every sound block. Internal sound code then never runs (the audio interrupt never fires with the glue).
 SOUND_API = [l.strip() for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "sound_api.txt")) if l.strip()]
 SOUND_RET = {"SndEndCheck": "1", "SndStrStatusCk": "((status) & 2) ? 1 : 0", "SndEmDataReadCheck": "-1",
-             "SndBgmDataReadCheck": "-1"}
+             "SndBgmDataReadCheck": "-1", "SndStatDisp": "1"}   # SndStatDisp: gameDoordemo waits for 1 (room change)
 SOUND_DEF = re.compile(r'^([A-Za-z_][\w \*]*?)\b(%s)\s*\(([^;{}]*)\)\s*\n\{' % "|".join(map(re.escape, SOUND_API)), re.M)
+
+
+# Sound on (sound.txt next to the EBOOT: re4_sound_off = 0): the sampled-SE entry points run the game's own code on the
+# AX/MIX shim (port/glue/snd.c, sceSasCore). Music, streams and the door-SE file are not converted for the PSP yet: those
+# entry points stay stubbed (re4_snd_nomus = 1) with the same "done / nothing" answers.
+SOUND_NOMUS = {"SndBgmDataReadCheck", "SndRoomBgmLoad", "SndRoomBgmMuteAll", "SndRoomBgmStart", "SndRoomBgmStartCheck",
+               "SndRoomBgmStop", "SndRoomBgmVolReset", "SndRoomBgmVolSet", "SndDoorSeLoad", "SndStatDisp"}   # sequenced BGM (bio4midi), door SE
+# Streamed music (bgm/bio4bgm + bio4evt: ATRAC3 files, port/glue/snd.c music player): these run the game's own code only
+# when re4_snd_str is set (sound.txt and the ATRAC3 module loaded); the stream state machine (snd_str1.cpp) stays, only its
+# DVD / ARAM / AX voice plumbing is replaced (PATCHES snd_str*.cpp).
+SOUND_STR = {"SndBgmTblInit", "SndBgmTblSet", "SndBgmTblSetDisable", "SndBgmTblSetEnable", "SndRoomStrStart",
+             "SndRoomStrStartCheck", "SndRoomStrStop", "SndRoomStrVolReset", "SndRoomStrVolSet", "SndStrReq",
+             "SndStrStatusCk", "SndStrVolReset", "SndStrVolSet", "SndEventStrStop"}
+SND_SE_INIT = ("u32 adr; int i, r, len; pSnd = &Snd; ARInit(aram_buf, 3); ARAlloc(0x6FC000); ARQInit(); memclr_asm(pSnd, sizeof(SND_WORK)); "
+               "adr = SND_DATA_TOP; ARAM_FREE_BASE = 0x800000; "
+               "if (re4_snd_str) { r = DvdRead(0, (void*) adr, 0, 0, 0, 0x11, __FILE__, __LINE__); str_flag = Dvd.ReadCheck(r, &len, 0, 0) > 0; "
+               "for (i = 0; i < 2; i++) { SndMem.str_file[i] = (SndStrFile*) (SND_DATA_TOP + ((u32*) SND_DATA_TOP)[i]); Snd_str_blk_init(i, SndMem.str_file[i]); } "
+               "adr += ALIGN32(len); SndMem.bgm_tbl = (SndBgmTbl*) adr; r = DvdRead(0x6A, (void*) adr, 0, 0, 0, 0x11, __FILE__, __LINE__); "
+               "Dvd.ReadCheck(r, &len, 0, 0); adr += ALIGN32(len); } "
+               "SndMem.blk_mram[0] = (u8*) adr; SndMem.blk_mram[1] = SndMem.blk_mram[0] + 0x4000; "
+               "SndMem.blk_mram[2] = SndMem.blk_mram[1] + 0x4000; SndMem.blk_mram[7] = SndMem.blk_mram[2] + 0x4000; "
+               "SndMem.mram_end = SndMem.blk_mram[7] + 0x4000; adr = (u32) SndMem.mram_end; "
+               "for (i = 3; i >= 0; i--) { SndMem.str_buf[i] = adr + 0x10000 + i * 0x8000; } "
+               "SndMem.sub_adr = SndMem.str_buf[3] + 0x8000; "
+               "r = DvdRead(0x59, (void*) SndMem.sub_adr, 0, 0, 0, 0x8001, __FILE__, __LINE__); "
+               "Dvd.ReadCheck(r, &len, 0, 0); SndMem.sub_end = SndMem.sub_adr + len; "
+               "SndDriverInit(); pSys->SndMode = Snd_get_sound_mode(); return;")
 
 
 def sound_off(rel, text):
@@ -183,20 +210,22 @@ def sound_off(rel, text):
 
     def ins(m):
         ret, name = m.group(1).strip(), m.group(2)
+        c = "re4_sound_off || re4_snd_nomus" if name in SOUND_NOMUS else "re4_sound_off || !re4_snd_str" if name in SOUND_STR else "re4_sound_off"
         if name == "SndInit":
             # the memory card screen's data (etc/memcard.das, file 0x59) rides on the sound memory: still loaded
             g = ("if (re4_sound_off) { pSnd = &Snd; u32 len_; ARAM_FREE_BASE = 0x800000; "
                  "SndMem.sub_adr = (u32) re4_snd_sub_buf; "
                  "Dvd.ReadCheck(DvdRead(0x59, (void*) SndMem.sub_adr, 0, 0, 0, 0x8001, __FILE__, __LINE__), &len_, 0, 0); "
-                 "SndMem.sub_end = SndMem.sub_adr + len_; return; }")
+                 "SndMem.sub_end = SndMem.sub_adr + len_; return; }\n    "
+                 "if (re4_snd_nomus) { " + SND_SE_INIT + " }")
         elif ret == "void" or ret.endswith(" void"):
-            g = "if (re4_sound_off) return;"
+            g = "if (%s) return;" % c
         elif name == "SndStrReq" and "blk" in m.group(3):
             # a voice / music stream request: a nonzero id, so callers that wait for the stream see it ready (status 2)
             # and already finished (0x10) instead of asking again every frame (the codec, ss_term.cpp OpeMesMove)
-            g = "if (re4_sound_off) return 0x7F000000u | (no & 0xFFFF);"
+            g = "if (%s) return 0x7F000000u | (no & 0xFFFF);" % c
         else:
-            g = "if (re4_sound_off) return %s;" % SOUND_RET.get(name, "0")
+            g = "if (%s) return %s;" % (c, SOUND_RET.get(name, "0"))
         return m.group(0) + "\n    " + g + "   // PSP port: sound off (RE4 Lite)"
     return SOUND_DEF.subn(ins, text)
 
@@ -215,6 +244,10 @@ def gc_memmap(rel, text):
     text, k = SIGN.subn(lambda m: "re4_s32(%s) %s 0" % (m.group(1), m.group(2)), text); n += k
     for var in S32P.get(r, ()):
         text = text.replace("re4_s32(%s)" % var, "re4_s32p(%s)" % var)
+    # every room module has its own setTexRender() (water render target); some are not static in the decomp, so
+    # the shared link bound r406's call to another room's copy (its own r406_work, a NULL ppMgr: crash)
+    if r.startswith("src/st"):
+        text, k = re.subn(r'^void setTexRender\(\)', 'static void setTexRender()', text, flags=re.M); n += k
     return text, n
 
 
@@ -234,7 +267,7 @@ PATCHES = {
          "    if (re4_yz2_raw) {\n        memcpy(dst, in_ev.src, in_ev.size1);\n        return;\n    }\n", 1)],
     # TaskKill of a running task assumes the caller is that task (one core: nobody else runs). On the PSP a task thread can
     # be running-but-blocked while another thread kills it: cancel that thread instead of exiting the caller.
-    "src/game/scheduler.cpp": [("        if (t->Status & TASK_SUSPEND) {\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }",
+    "src/game/scheduler.cpp": [("        t = TaskExec(TASK_ISR, func, 0);\n        t->Priority = flg;", "        t = TaskExec(TASK_ISR, func, 0);\n        if (t) {   // PSP port: the slot can still be busy; the GameCube wrote to address 5 and went on (RAM there), the PSP traps\n            t->Priority = flg;\n        }", 1), ("        if (t->Status & TASK_SUSPEND) {\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }",
                                 "        if ((t->Status & TASK_SUSPEND) || (void*) OSGetCurrentThread() != (void*) &t->Thread) {   // PSP port\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }", 1),
                                ("void TaskSleep(int ctr)\n{\n", "void TaskSleep(int ctr)\n{\n"
          "    if (pCTask == CTASK_MAIN) OSReport(\"re4: TaskSleep with pCTask MAIN from %p on thread %p (parent %p)\\n\", __builtin_return_address(0), OSGetCurrentThread(), pParentThread);   // PSP port: test log\n", 1),
@@ -243,13 +276,33 @@ PATCHES = {
          "        glue_itask_wait(&Task[TASK_ISR].Thread);   // PSP port: until the iTask is suspended / asleep / done\n"
          "        pCTask = CTASK_MAIN;\n    }\n    OSRestoreInterrupts(lv);\n}", 1), ("void TaskExit()\n{\n    TASK* t = pCTask;\n", 'extern "C" void glue_itask_wait(void*);   // PSP port: port/glue/thread.c\n\nstatic TASK* re4_ctask(const char* who)   // PSP port: the task running on this thread\n{\n    void* me = OSGetCurrentThread();\n    if (pCTask != CTASK_MAIN && (void*) &pCTask->Thread == me) {\n        return pCTask;\n    }\n    for (u32 i = 0; i < TASK_NUM; i++) {\n        if ((void*) &Task[i].Thread == me) {\n            OSReport("re4: %s on task %d while pCTask = %p\\n", who, i, pCTask);\n            return &Task[i];\n        }\n    }\n    return pCTask;\n}\n\nvoid TaskExit()\n{\n    TASK* t = re4_ctask("TaskExit");\n    pCTask = t;\n', 1)],
     "include/global.h": [("#define G_ROOM_ID (*(u16*) &pG->stage_no)", "#define G_ROOM_ID (pG->room_id)   // PSP port", 1)],
+    # the inline sqrtf / sqrt(float): the Newton steps run in double, all soft-float on the PSP (~35% of r100's CPU
+    # with cloth, 2026-11-27); the Allegrex FPU has sqrt.s. x <= 0 still returns x, as the original does.
+    "include/libc/math.h": [("        guess = _half*guess*(_three - guess*guess*x);  // now have 12 sig bits\n"
+                             "        guess = _half*guess*(_three - guess*guess*x);  // now have 24 sig bits\n"
+                             "        guess = _half*guess*(_three - guess*guess*x);  // now have 32 sig bits\n"
+                             "        y = (float)(x*guess);\n",
+                             "        if (x >= 1.17549435e-38f && x <= 3.40282347e38f) {   // PSP port: hardware sqrt.s for normal finite x\n"
+                             "            return __builtin_sqrtf(x);\n"
+                             "        }\n"
+                             "        guess = _half*guess*(_three - guess*guess*x);  // now have 12 sig bits\n"
+                             "        guess = _half*guess*(_three - guess*guess*x);  // now have 24 sig bits\n"
+                             "        guess = _half*guess*(_three - guess*guess*x);  // now have 32 sig bits\n"
+                             "        y = (float)(x*guess);   // denormal (the FPU flushes them) / inf: the original result\n", 2)],
     # start in the village (the port's scope): the title's exit state runs the debug room jump (debug/roomInfo.dat)
     # at stage 1, room 1 (MURA)
     "src/game/title.cpp": [("#define G_ROOM_ID_PREV (*(u16*) &pG->stage_prev)", "#define G_ROOM_ID_PREV (pG->room_id_prev)   // PSP port", 1), ("    w = (TITLE_WORK*) MEM_CALLOC(sizeof(TITLE_WORK), 1, 13);\n",
                             "    w = (TITLE_WORK*) MEM_CALLOC(sizeof(TITLE_WORK), 1, 13);\n"
-                            "    w->Rno0 = 7; pG->stage_no = 1; pG->room_no = 1;   // PSP port: straight to the village\n", 1)],
-    # no memory card on the PSP yet (saving comes with the SDK glue): the boot card check takes its "already done"
-    # exit
+                            "    if (!glue_title_flag()) { w->Rno0 = 7; pG->stage_no = 1; pG->room_no = 1; }   // PSP port: no title.txt = straight to the room menu\n", 1),
+                            ("void Title_task()\n", "extern \"C\" int glue_title_flag(void);   // PSP port: title.txt next to the EBOOT\n\nvoid Title_task()\n", 1),
+                            # title flow: New Game (no debug room menu) starts stage 1 room 0 (r100)
+                            ("                pRj = new cRoomJmp(roomInfoAddr);\n",
+                             "                if (glue_title_flag()) { pG->stage_no = 1; pG->room_no = 0x20; OSReport(\"re4: title: New Game, r120\\n\"); }   // PSP port: New Game = r120 (opening movie, then r100), the retail start\n"
+                             "                pRj = new cRoomJmp(roomInfoAddr);\n", 1),
+                            ("                while (!(Joy[0].trg & 0x1100)) {\n                    titleDebugMenu(w);",
+                             "                while (!glue_title_flag() && !(Joy[0].trg & 0x1100)) {   // PSP port\n                    titleDebugMenu(w);", 1)],
+    # the boot card check takes its "already done" exit (no system file is made: options are not saved, CUTS.md);
+    # save / load run on the virtual card in port/glue/card.c
     "src/game/card.cpp": [("if (pRK->reset_flag != 0 && pRK->MemcardCheckDone == 1) {",
                            "if (1 || (pRK->reset_flag != 0 && pRK->MemcardCheckDone == 1)) {   // PSP port", 1)],
     # free(NULL) read the cell header at 0xFFFFFFE4 (boot ROM, harmless) on the GameCube; it faults on the PSP
@@ -264,13 +317,18 @@ PATCHES = {
         ("        req = DVD_READ_N(name, (void*) ((u32) MemGetHeapEndAddr(MemGetCurrentHeap()) - READ_BUFF_OFS), 0, 0, 0, 0x8120);",
          "        {   // PSP port: a room larger than its buffer would overwrite what lies below it\n"
          "            DVDFileInfo fi_;\n"
-         "            if (DVDOpen(name, &fi_) && fi_.length > 0x5D0000) glue_fatal(\"Room file %s is %u bytes, the room buffer holds 0x5D0000\\n\", name, (unsigned) fi_.length);\n"
+         "            if (DVDOpen(name, &fi_)) {\n"
+         # sound nests (conv.py --snd) are appended behind the room body: only the header's first part (the body) counts
+         "                u32 h_[10], n_ = fi_.length;\n"
+         "                if (DVDReadPrio(&fi_, h_, 0x28, 0, 2) == 0x28 && h_[8] == 0 && h_[9] + 0x400 < n_) n_ = h_[9] + 0x400;\n"
+         "                if (n_ > 0x5E0000) glue_fatal(\"Room file %s is %u bytes, the room buffer holds 0x5E0000\\n\", name, (unsigned) n_);\n"
+         "            }\n"
          "        }\n"
-         "        req = DVD_READ_N(name, (void*) (re4_room_buf + 0x5D0000), 0, 0, 0, 0x8120);   // PSP port: own buffer (raw rooms); filled downwards from here", 1),
+         "        req = DVD_READ_N(name, (void*) (re4_room_buf + 0x5E0000), 0, 0, 0, 0x8120);   // PSP port: own buffer (raw rooms); filled downwards from here", 1),
         ("    if (pG->pRoom == NULL || (u32) pG->pRoom + out_data_size >= (u32) in_data_addr) {",
          "    if (pG->pRoom == NULL) {   // PSP port: the read buffer is not in the heap any more", 1), ("#define CORE_DATA_ADDR ((void*) 0x80578000)\n#define CORE_DATA_MAX 0x234000",
-                           "extern \"C\" unsigned char re4_core_buf[];   // PSP port: port/src/psp/gcram.c\n"
-                           "extern \"C\" unsigned char re4_room_buf[];\nextern \"C\" void glue_fatal(const char*, ...);\n#include <dolphin/dvd.h>\n#define CORE_DATA_ADDR ((void*) re4_core_buf)\n#define CORE_DATA_MAX 0x280000", 1),
+                           "extern \"C\" unsigned char *re4_core_buf;   // PSP port: port/src/psp/gcram.c\n"
+                           "extern \"C\" unsigned char *re4_room_buf;\nextern \"C\" void glue_fatal(const char*, ...);\n#include <dolphin/dvd.h>\n#define CORE_DATA_ADDR ((void*) re4_core_buf)\n#define CORE_DATA_MAX 0x280000", 1),
         # the Ganado modules (em10..em20) share one linked copy of em10.cpp (build.py SHARED_UNITS), so its
         # Em10SetFunc is one variable: each module slot keeps the value its prolog set (port/src/psp/compat.cpp)
         ("        m->EmInitFunc = EmInitFunc;\n", "        m->EmInitFunc = EmInitFunc;\n        re4_em10_slot_save(m - EmReadModule);   // PSP port\n", 1),
@@ -286,11 +344,11 @@ PATCHES = {
     "src/game/mes.cpp": [("    m_tex_w = t->pTex->width;\n    m_tex_h = t->pTex->height;\n",
                           "    m_tex_w = t->pTex->width;\n    m_tex_h = t->pTex->height;\n"
                           "    if (m_tex_w == 512) {   // PSP port: a split sheet (conv.py fnt_split)\n        m_tex_w = 1024;\n        m_tex_h /= 2;\n    }\n", 1),
-                         ("    fog.r = fog.g = fog.b = fog.a = 0;\n    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);\n    setAttribute(t);\n",
+                         ("    setAttribute(t);\n    // PSP: GE quad",
                           "    if (t->pTex->width == 512 && font->m_tex_w == 1024) {   // PSP port: the split sheet (conv.py fnt_split)\n"
                           "        if (u >= 512) {\n            u -= 512;\n            v += font->m_tex_h;\n        }\n"
                           "        texW = 512.0f;\n        texH = (f32) (font->m_tex_h * 2);\n    }\n"
-                          "    fog.r = fog.g = fog.b = fog.a = 0;\n    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);\n    setAttribute(t);\n", 1)],
+                          "    setAttribute(t);\n    // PSP: GE quad", 1)],
     "src/game/em.cpp": [("        EmInitFunc(pEm);\n", "        EmInitFunc(pEm);\n        re4_em10_set_reg(pEm);   // PSP port\n", 2),
                         ("void (*EmInitFunc)(cEm* em);\n", "void (*EmInitFunc)(cEm* em);\nextern \"C\" void re4_em10_set_reg(void*);\n", 1)],
     "src/em10/em10.cpp": [("    if (Em10SetFunc == 0) {\n        em->r_no_0 = 0xFF;\n        return;\n    }\n    Em10SetFunc(em);\n",
@@ -300,13 +358,15 @@ PATCHES = {
     "src/game/math_sub.cpp": [("fprintf(stderr, ", "printf(", 2)],
     # the motion's kind words start at byte 3 (odd): the PSP faults on unaligned halfword loads
     # cCtrl::work starts at 0x13 (odd): the per-type work structs (s16 timers, floats) cast onto it. 4-aligned here
-    # effects are cut (RE4 Lite): every effect pack is refused as missing (their texture halves are converted for the
-    # screen ids, the effect tables are not)
     # RE4 Lite: radio calls and cutscenes cut (the opening call needs the voice stream)
-    "src/st1/r100.cpp": [("    if (skip == 0 && !ScfFlagChk(pG, SCF_R120_EVENT_CANCEL)) {\n        OpeSetOpenTerm(0,",
+    "src/st1/r100.cpp": [("        if (W->evt[no] == 0) {\n            goto fail;", "        extern cDataUnit re4_dc_spare_unit;   // PSP port: datactrl.cpp's stand-in for NULL\n        if (W->evt[no] == 0 || W->evt[no] == &re4_dc_spare_unit) {\n            W->evt[no] = 0;\n            goto fail;", 1), ("    if (skip == 0 && !ScfFlagChk(pG, SCF_R120_EVENT_CANCEL)) {\n        OpeSetOpenTerm(0,",
                           "    if (0 && skip == 0 && !ScfFlagChk(pG, SCF_R120_EVENT_CANCEL)) {   // PSP port: radio cut\n        OpeSetOpenTerm(0,", 1)],
     "src/game/datactrl.cpp": [("    if (Dvd.FileExistCheck(name, &len) < 0) {\n        pLog->err(0, 0, \"cDataCtrl::setData(\\\"%s\\\") not found\", name);",
-                               "    if (strstr(name, \".evd\") || Dvd.FileExistCheck(name, &len) < 0) {   // PSP port: cutscenes cut\n        pLog->err(0, 0, \"cDataCtrl::setData(\\\"%s\\\") not found\", name);", 1)],
+                               "    if (strstr(name, \".evd\") || Dvd.FileExistCheck(name, &len) < 0) {   // PSP port: cutscenes cut\n        pLog->err(0, 0, \"cDataCtrl::setData(\\\"%s\\\") not found\", name);", 1),
+                              # a NULL unit was written through (r101.cpp evt00->setCommand): PPSSPP drops writes to address 4, a PSP
+                              # raises a bus error (2026-11-11). A zeroed spare reads as PPSSPP's NULL did.
+                              ("cDataUnit* cDataCtrl::setData(char* name)\n{", "cDataUnit re4_dc_spare_unit;   // PSP port: what setData returns for a missing file (callers that test for NULL compare it too)\ncDataUnit* re4_dc_spare() { return &re4_dc_spare_unit; }\ncDataUnit* cDataCtrl::setData(char* name)\n{", 1),
+                              ("        return NULL;\n    }\n    u = getNewUnit();", "        memset(&re4_dc_spare_unit, 0, sizeof re4_dc_spare_unit);   // PSP port\n        return &re4_dc_spare_unit;\n    }\n    u = getNewUnit();", 1)],
     # SMX colours are GXColor bytes read through a u32: "rgb == 0" is the low three bytes on the PSP
     "src/game/scroll.cpp": [("if ((col & ~0xFF) == 0) {", "if ((col & 0xFFFFFF) == 0) {   // PSP: bytes r g b a", 2)],
     # The shape (morph) data keeps u16 flags at byte 3: unaligned, which the GameCube reads and the PSP does not
@@ -317,8 +377,14 @@ PATCHES = {
                             "        if (logged++ < 4) OSReport(\"re4: shape data %p: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\\n\", data, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11]);\n    }", 1),
                            ("            if (w->flags[i] & 4) {", "            u32 fl_i = ((u8*) w->flags)[2 * i] | ((u8*) w->flags)[2 * i + 1] << 8;   // PSP: unaligned u16\n            if (fl_i & 4) {", 1),
                            ("                pp->Data_fmt = w->flags[i] >> 12;", "                pp->Data_fmt = fl_i >> 12;", 1),
+                           # r229: the shape data names shape table entries 9, 10 of a model that has 9 (the delta list read then
+                           # ran into the neighbouring memory, an unaligned u16 read): skip entries past the table's count
+                           ("                if (v != 0.0f) {\n                    ShapeEntry* e", "                if (v != 0.0f && w->idx[i] < ((u32*) tbl)[-1]) {   // PSP port: entry inside the table\n                    ShapeEntry* e", 1),
                            # relocated once: a GameCube pointer (0x80...) is negative, a PSP one (0x08...-0x0B...) is not
-                           ("    if (*++p >= 0) {", "    if ((u32) *++p < 0x08000000u) {   // PSP: still an offset (else relocated before)", 1)],
+                           ("    if (*++p >= 0) {", "    if ((u32) *++p < 0x08000000u) {   // PSP: still an offset (else relocated before)", 1),
+                           # PSQ_ST_S16(PSQ_L_S16(src++) * v, tmp): the psq_st rewrite (clamp) repeats its value, so src++ ran up to
+                           # three times per component: the delta list was read out of step (face morph spikes, the codec streaks)
+                           ("PSQ_ST_S16(PSQ_L_S16(src++) * v, tmp);", "PSQ_ST_S16(PSQ_L_S16(src) * v, tmp);\n                        src++;", 3)],
     # debug/roominfo.dat counts are u32 (conv.py roominfo, little-endian): the count's low byte is the first one
     "src/game/room_jmp.cpp": [("    return *((s8*) p + ofs + 3);", "    return *((s8*) p + ofs);   // PSP: little-endian u32 count", 1)],
     # PSP port: the frame phases also go to the glue's profiler (glue_prof_mark: averages in the log)
@@ -333,22 +399,61 @@ PATCHES = {
                             "    if (DbgFlagChk(pG, DBG_PAD_INFO) && pG->debug_mode && (glue_dbg_flags() & 0x100)) {   // PSP port", 1)],
     # PSP port: model parts tell the GX glue whether their positions are the model's own (static on the GE) or the
     # per-frame skinning buffers, and which model (its GE sidecar keys, gx.c dl_draw)
-    "src/game/trans.cpp": [('#include "shape.h"\n', '#include "shape.h"\nextern "C" void glue_gx_model_arrays(int mode, const void* model);\n', 1),
-                           ("GXSetArray(9, d->vtxOrig, 8);", "GXSetArray(9, d->vtxOrig, 8);\n            glue_gx_model_arrays(1, d);", 1),
-                           # RE4 Lite: no vertex lighting on the GE, the skinned normals are not read
-                           ("        nsrc = d->nrmOrig;\n        n = d->nNrm;\n        if (d->flags & 0x20000000) {",
-                            "        nsrc = d->nrmOrig;\n        n = d->nNrm;\n        if (1) {\n        } else if (d->flags & 0x20000000) {", 1),
-                           ("GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);",
-                            "GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);\n            glue_gx_model_arrays(0, d);", 1)],
+    # PSP port: the game's own frustum cull (View._box) behind a debug probe. gxdbg 0x8000000 logs culls (and culls the
+    # game makes although the sphere's centre is inside the real projection) in the paint-log frame window;
+    # 0x4000000 never culls (A/B proof)
+    # PSP port: the game culls whole models beyond View's far plane = fog end * (1 - far_play_ratio) + 1 (castle 40947, forest
+    # 70013) although the fog there is only 34-42 % opaque, so large visible models pop out. The far plane is kept at the
+    # port's draw distance (gx.c dl_far, 60000) instead; the per-part distance cut stays in gx.c. gxdbg 0x80000000 = the game's own
+    "src/game/light.cpp": [('#include "trans.h"\n', '#include "trans.h"\nextern "C" int glue_dbg_flags(void);\nstatic inline f32 re4_far(f32 f)\n{\n    return (f < 60000.0f && !(glue_dbg_flags() & 0x80000000)) ? 60000.0f : f;\n}\n', 1),
+                           ("View.setFarPlane(fog->End * (1.0f - LightEnv.far_play_ratio) + 1.0f);", "View.setFarPlane(re4_far(fog->End * (1.0f - LightEnv.far_play_ratio) + 1.0f));", 2)],
+    # PSP port: d-pad UP/DOWN is the C stick (scope / binocular zoom, io.c PADRead); the game also tilted these cameras on
+    # d-pad UP/DOWN, so zooming moved the view. Tilt stays on the analog stick; d-pad LEFT/RIGHT still turn.
+    "src/st1/r10b.cpp": [("        if (r10b_work->evt[no] == 0) {\n            goto fail;", "        extern cDataUnit re4_dc_spare_unit;   // PSP port: datactrl.cpp's stand-in for NULL\n        if (r10b_work->evt[no] == 0 || r10b_work->evt[no] == &re4_dc_spare_unit) {\n            r10b_work->evt[no] = 0;\n            goto fail;", 1)],
+    "src/game/event.cpp": [("        unit = DC.setData(p);\n        if (unit == 0) {", "        unit = DC.setData(p);\n        extern cDataUnit re4_dc_spare_unit;   // PSP port: datactrl.cpp's stand-in for NULL\n        if (unit == 0 || unit == &re4_dc_spare_unit) {", 1)],
+    "src/game/cam_extra.cpp": [("(Joy[0].on & 0xC)", "0", 2), ("if (Joy[0].on & 8)", "if (0)", 2), ("if (Joy[0].on & 4)", "if (0)", 2)],
+    "src/game/cam_qfps.cpp": [("void CameraQuasiFPS::calcDepressionRatio()\n{\n", "extern \"C\" void glue_log(const char*, ...);   // PSP port: look log\nvoid CameraQuasiFPS::calcDepressionRatio()\n{\n", 1), ("        t = -(f32) Key.substickX / C_RANGE;\n", "        t = -(f32) Key.substickX / C_RANGE;\n        { static int n; if ((n++ & 15) == 0) glue_log(\"look: C stick %d %d yaw %.2f pitch %.2f\\n\", (int) Key.substickX, (int) Key.substickY, t, m_depression_ratio); }   // PSP port: look log\n", 1)],
+    "src/game/trans_ot.cpp": [('#include "trans.h"\n', '#include "trans.h"\n#define private public\n#include "light.h"\n#undef private\nextern "C" int glue_dbg_flags(void);\nextern "C" unsigned glue_gx_frame(void);\nextern "C" unsigned glue_dbg_frame(void);\nextern "C" void glue_log(const char* fmt, ...);\nextern "C" float glue_dl_far;\nstatic int re4_cull(GEOM_SPHERE* s, GEOM_HEXAHEDRON* h, void* data)   // PSP port: test log\n{\n    {   // PSP port (RE4 Lite draw distance): a whole model past the glue draw distance is not added (its parts would all be culled late)\n        const Vec* cp = &pG->Camera.param.Campos;\n        float dx = s->pos.x - cp->x, dy = s->pos.y - cp->y, dz = s->pos.z - cp->z, r = glue_dl_far * 1.35f + s->radius;   /* fog is by view depth: at the screen corners depth = distance x ~0.75 */\n        if (dx * dx + dy * dy + dz * dz > r * r) {\n            return 0;\n        }\n    }\n    int ok = collision_sphere_hexahedron(s, h);\n    int f = glue_dbg_flags();\n    if (!(f & 0x0C000000)) {\n        return ok;\n    }\n    if (f & 0x8000000) {\n        static unsigned last = 0, calls = 0, culls = 0, falses = 0, shown = 0;\n        unsigned fr = glue_gx_frame();\n        unsigned f0 = glue_dbg_frame();\n        if (fr >= f0 && (fr % 60 < 2 || (f & 0x2000000))) {\n            CAMERA* cam = &pG->Camera;\n            if (fr != last) {\n                if (last) {\n                    glue_log("cull: frame %u calls %u culled %u falsecull %u\\n", last, calls, culls, falses);\n                }\n                last = fr; calls = culls = falses = shown = 0;\n                glue_log("cull: cam pos %.0f %.0f %.0f tgt %.0f %.0f %.0f fovy %.2f znear %.0f zfar %.0f matT %.0f %.0f %.0f\\n",\n                         cam->param.Campos.x, cam->param.Campos.y, cam->param.Campos.z, cam->param.Target.x, cam->param.Target.y,\n                         cam->param.Target.z, cam->param.Fovy, ZNEAR, ZFAR, cam->mat[0][3], cam->mat[1][3], cam->mat[2][3]);\n                glue_log("cull: fog type %d start %.0f end %.0f ratio %.4f\\n", (int) LightMgr.LightEnv.Fog.Type, LightMgr.LightEnv.Fog.Start, LightMgr.LightEnv.Fog.End, LightMgr.LightEnv.far_play_ratio);\n                glue_log("cull: box v0 %.0f %.0f %.0f v6 %.0f %.0f %.0f n0 %.3f %.3f %.3f n1 %.3f %.3f %.3f n2 %.3f %.3f %.3f\\n",\n                         h->vertex[0].x, h->vertex[0].y, h->vertex[0].z, h->vertex[6].x, h->vertex[6].y, h->vertex[6].z,\n                         h->normal[0].x, h->normal[0].y, h->normal[0].z, h->normal[1].x, h->normal[1].y, h->normal[1].z,\n                         h->normal[2].x, h->normal[2].y, h->normal[2].z);\n            }\n            calls++;\n            if (!ok) {\n                Vec v;\n                float tn, zd;\n                int inside;\n                culls++;\n                PSMTXMultVec(cam->v_mat, &s->pos, &v);\n                tn = tanf(cam->param.Fovy * 0.5f * 3.1415927f / 180.0f);\n                zd = -v.z;\n                inside = zd > ZNEAR && zd < ZFAR && v.y < zd * tn && v.y > -zd * tn && v.x < zd * tn * 1.3333334f && v.x > -zd * tn * 1.3333334f;\n                { float dx = s->pos.x - cam->param.Target.x, dy = s->pos.y - cam->param.Target.y, dz = s->pos.z - cam->param.Target.z; if (dx * dx + dy * dy + dz * dz < 2500.0f * 2500.0f && shown < 40) { shown++; glue_log("cull: NEARCULL data %p pos %.0f %.0f %.0f r %.0f view %.0f %.0f %.0f\\n", data, s->pos.x, s->pos.y, s->pos.z, s->radius, v.x, v.y, v.z); } }\n                if (inside) {\n                    falses++;\n                    if (shown++ < 12) {\n                        glue_log("cull: FALSECULL data %p pos %.0f %.0f %.0f r %.0f view %.0f %.0f %.0f\\n", data, s->pos.x, s->pos.y, s->pos.z,\n                                 s->radius, v.x, v.y, v.z);\n                    }\n                }\n            }\n        }\n    }\n    if (f & 0x4000000) {\n        return 1;\n    }\n    return ok;\n}\n', 1),
+                              ("    if (!collision_sphere_hexahedron(&sph, h)) {\n        return 0xFFFF;\n    }\n    CameraGetLookVecInverse", "    if (!re4_cull(&sph, h, data)) {\n        return 0xFFFF;\n    }\n    CameraGetLookVecInverse", 2),
+                              ("        if (!collision_sphere_hexahedron(&sph, h)) {\n            return 0xFFFF;", "        if (!re4_cull(&sph, h, data)) {\n            return 0xFFFF;", 1)],
+    "src/game/trans.cpp": [('#include "shape.h"\n', '#include "shape.h"\nextern "C" void glue_gx_model_arrays(int mode, const void* model);\nextern "C" void glue_gx_view_model(const f32 v[3][4], const f32 m[3][4]);\n', 1),
+                           # (2026-11-13: the commonModelTrans patches went with the GX model path; models are native, nr.h)
+                           # GE skinning (2026-11-12): a model flagged by gemodel.py (cModelData flags bit 28, read by nothing else) is skinned by the
+                           # GE: the blended matrices (MakeWeightPalette's ROMtx at re4_lc) are copied into the normal buffer (magic + count + n x 0x30)
+                           # and no CPU skinning runs (gx.c dl_draw sets them as GE bone matrices). gxdbg 0x4000 keeps the CPU position skinning
+                           # for the self check ("skin check" log); the shadow model (pShadowModelInfo) keeps the CPU path.
+                           ("int commonScreenMatSub(cModel* m, cModelInfo* info)\n{\n    calcWeightMat(m);\n",
+                            "extern \"C\" int glue_dbg_flags(void);\nextern \"C\" void* glue_bone_buf(const void* info, int parity, u32 bytes);\nint commonScreenMatSub(cModel* m, cModelInfo* info)\n{\n    cModelInfo* ge_info0 = info;\n    int weight_ready = 0;   // Native rigid infos need no skinning matrices.\n", 1),
+                           ("        size = d->nVtx * 6;\n        asize = size + 31;\n        asize = asize >> 5 << 5;\n",
+                            "        if (!weight_ready) { calcWeightMat(m); weight_ready = 1; }\n"
+                            "        int ge_sk = (d->flags & 0x10000000) && !(info->be_flag & 2) && ge_info0 != m->pShadowModelInfo;   // PSP port: GE skinning\n"
+                            "        int ge_np = d->weight_ext_num > 0xFF ? d->weight_ext_num : d->weight_palette_num;\n"
+                            "        size = d->nVtx * 6;\n        asize = size + 31;\n        asize = asize >> 5 << 5;\n", 1),
+                           ("        asm(\"\" : : \"r\"(size));\n        buf = GetPrimBuff(asize);\n",
+                            "        asm(\"\" : : \"r\"(size));\n        buf = GetPrimBuff(ge_sk && !(glue_dbg_flags() & 0x4000) ? 32 : asize);   // PSP port: GE skinning needs no CPU positions\n", 1),
+                           ("        buf = GetPrimBuff(asize);\n        if (PTR_INVALID2(buf)) {\n            pLog->warn(0, 0, \"commonScreenMatSub() : Nor prim alloc failed.\");",
+                            "        buf = ge_sk ? glue_bone_buf(info, pG->DblBufIdx, 16 + 0x40 * ge_np) : 0;   // PSP port: the palette's fixed buffer (gx.c mesh blocks CALL into it)\n        if (!buf) buf = GetPrimBuff(ge_sk ? ((16 + 0x40 * ge_np + 31) >> 5 << 5) : asize);\n        if (PTR_INVALID2(buf)) {\n            pLog->warn(0, 0, \"commonScreenMatSub() : Nor prim alloc failed.\");", 1),
+                           ("        setupGQR6(((d->shift << 24) | (d->shift << 8)) | 0x00070007);\n        src = d->vtxOrig;\n",
+                            "        if (ge_sk) {   // PSP port: the palette maker wrote this model's GE BONE words into pb (re4_bone_out)\n"
+                            "            u32* pb = (u32*) info->pNrmBuf[pG->DblBufIdx];\n"
+                            "            pb[0] = 0x4E494B53;   // 'SKIN' (gx.c)\n            pb[1] = ge_np;\n            re4_bone_out = 0;\n"
+                            "            DCStoreRangeNoSync(pb, 16 + ge_np * 0x40);\n"
+                            "            if (!(glue_dbg_flags() & 0x4000)) {\n                continue;\n            }\n        }\n"
+                            "        setupGQR6(((d->shift << 24) | (d->shift << 8)) | 0x00070007);\n        src = d->vtxOrig;\n", 1),
+                           ("        info->pNrmBuf[pG->DblBufIdx] = buf;\n        if (d->weight_ext_num > 0xFF) {\n",
+                            "        info->pNrmBuf[pG->DblBufIdx] = buf;\n"
+                            "        re4_bone_out = ge_sk ? (u32*) buf + 4 : 0;   // PSP port: the palette as GE BONE words (MakeWeightPalette)\n"
+                            "        re4_bone_kt = (f32) (1 << d->shift) / 32768.0f;\n"
+                            "        re4_bone_both = ge_sk && (glue_dbg_flags() & 0x4000);   // self check: the CPU skinning needs the ROMtx too\n"
+                            "        if (d->weight_ext_num > 0xFF) {\n", 1),
+                           ("        DCStoreRangeNoSync(info->pPosBuf[pG->DblBufIdx], d->nVtx * 6);\n        setupGQR6(0x32073207);\n",
+                            "        DCStoreRangeNoSync(info->pPosBuf[pG->DblBufIdx], d->nVtx * 6);\n        if (ge_sk) {\n            continue;   // PSP port: self check mode, positions only\n        }\n        setupGQR6(0x32073207);\n", 1)],
     # ETS `no`: its low byte is the etc number (little-endian: the first byte)
     "include/etc_model.h": [("            u8 pad_2;\n            u8 type; // 0x03  low byte of `no`: the etc number the Set* functions take (WindowData row)",
                              "            u8 type; // 0x02 (PSP: the low byte of no): the etc number the Set* functions take\n            u8 pad_2;", 1)],
-    # RE4 Lite: effect packs register their textures and effect models (props take their textures from them), not the
-    # effect scripts (est / sst / path stay big-endian on the disc: effects are cut)
-    "src/game/eff_sys.cpp": [("    list = (u8*) data + data->Est_id_tbl_offset;\n    estRegist(",
-                              "    if (0) {   // PSP port: effect scripts cut\n    list = (u8*) data + data->Est_id_tbl_offset;\n    estRegist(", 1),
-                             ("    pathRegist((u8*) data + data->Path_offset, list, owner);\n",
-                              "    pathRegist((u8*) data + data->Path_offset, list, owner);\n    }\n", 1)],
+    "src/game/eff_sys.cpp": [
+                             # the quad list's vertex count is a big-endian u16 for the GX decoder: a plain u16 store reads back as 1024 vertices (laser dot scattered garbage quads)
+                             ("    *(u16*) d = 4;\n", "    *(u16*) d = 0x0400;    // PSP: stored little-endian = bytes 00 04, the list's big-endian count 4\n", 1)],
     # an uninitialised destination kept for instruction matching; the original copies into prevMat
     # (main.dol 8015EE08: addi r4, r31, 0xC4). GCC leaves it NULL: a write to address 0.
     "include/ctrl.h": [("    u8 work[0x214 - 0x13];  // 0x13  per-type work area",
@@ -370,7 +475,10 @@ PATCHES = {
         ("        int kind = pInfo->pJoint_kind[i] & 0xFF;\n",
          "        int kind = pInfo->pJoint_kind[i] & 0xFF;\n"
          "        if (calls <= 3) OSReport(\"re4: IK joint %d kind %04x part %d\\n\", i, pInfo->pJoint_kind[i], pInfo->pJoint_no[i]);   // PSP port: test log\n", 1)],
-    "src/game/main.cpp": [("\nint vsync_cnt = 0;", "\nvolatile int vsync_cnt = 0;", 1), ("\nint main()\n{", "\nextern \"C\" int re4_game_main()   // PSP port: port/src/psp/psp_main.c calls it\n{", 1)],
+    "src/game/main.cpp": [("\nint vsync_cnt = 0;", "\nvolatile int vsync_cnt = 0;", 1), ("\nint main()\n{", "\nextern \"C\" int re4_game_main()   // PSP port: port/src/psp/psp_main.c calls it\n{", 1), ("if (dbg == 0 && vsync_cnt > 3599) {", "if (0 && dbg == 0 && vsync_cnt > 3599) {   // PSP port: a room load over USB (PSPLink) or a slow stick takes over 60 s", 1)],
+    # the room REL's bss lives in the program (re4_rel_link), and bssSize is still the disc's big-endian value here:
+    # 0xdc000000 (st2_1) passed the heap's signed size check and wrecked the heap cells (MemCheckHeapEnd looped forever)
+    "src/game/roomdata.cpp": [("    if (m_pModule->bssSize == 0) {\n        m_pModule_bss = 0;", "    if (1) {   // PSP port: no bss allocation\n        m_pModule_bss = 0;", 1)],
     "src/game/em_sub.cpp": [("static void EmCatchSubSet(", "void EmCatchSubSet(", 1)],
     "src/game/EtcModel.cpp": [("static int setRoomEtcBreakDisp(", "int setRoomEtcBreakDisp(", 2)],
     "src/game/quake.cpp": [("static void QuakeKill(", "void QuakeKill(", 1)],
@@ -380,6 +488,22 @@ PATCHES = {
                             "            notBinData();", 1), ("inline cParts* cModel::getPartsPtr(int idx)", "cParts* cModel::getPartsPtr(int idx)", 1),
                            ("inline int cModel::isTrans()", "int cModel::isTrans()", 1)],
     "src/game/pl_class.cpp": [("inline void cPlayer::subCharLiveCheck()", "void cPlayer::subCharLiveCheck()", 1)],
+    # the shadow / mirror model draws set the same arrays as trans.cpp: tell the glue (dl_mode, dl_model) so a GE-skinned model (palette copy in the normal buffer) is drawn by dl_draw's skin path
+    "src/game/shadow.cpp": [("extern GXTexObj IndTex[2];\n", "extern GXTexObj IndTex[2];\nextern \"C\" void glue_gx_model_arrays(int mode, const void* model);\n", 1),
+                            ("        GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);\n", "        GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);\n        glue_gx_model_arrays(0, d);\n", 2),
+                            ("            GXSetArray(9, d->vtxOrig, 8);\n", "            GXSetArray(9, d->vtxOrig, 8);\n            glue_gx_model_arrays(1, d);\n", 2)],
+    "src/game/mirror.cpp": [('#include "trans.h"\n', '#include "trans.h"\nextern "C" void glue_gx_model_arrays(int mode, const void* model);\n', 1),
+                            ("        GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);\n", "        GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);\n        glue_gx_model_arrays(0, d);\n", 1),
+                            ("            GXSetArray(9, d->vtxOrig, 8);\n", "            GXSetArray(9, d->vtxOrig, 8);\n            glue_gx_model_arrays(1, d);\n", 1)],
+    "src/game/foot_shadow.cpp": [
+        ('#include "foot_shadow.h"\n', '#include "foot_shadow.h"\n#include "player.h"\n', 1),
+        # The game's own blob shadows (type 4 lights, mode 5) work on the PSP as is. RE4 Lite: characters more than 25 m from
+        # Leon get none (12 immediate quads per character; a 1.4 m blob is a few pixels there). Cost: 0.7 fps min in G2.1.
+        ("void DrawFootShadow(cModel* pMod)\n{\n",
+         "void DrawFootShadow(cModel* pMod)\n{\n"
+         "    if (pPL != 0) {  // PSP port (RE4 Lite): no shadow beyond 25 m of Leon\n        f32 dx_ = pMod->pos.x - pPL->pos.x;\n        f32 dz_ = pMod->pos.z - pPL->pos.z;\n\n"
+         "        if (dx_ * dx_ + dz_ * dz_ > 6250000.0f) {\n            return;\n        }\n    }\n", 1),
+    ],
     "src/game/foot_shadow_tbl.cpp": [("static FootShadowTbl Em32_fs_tbl", "FootShadowTbl Em32_fs_tbl", 1)],
     "src/em21/em21.cpp": [("static CAMERA em21_trap_cam = { 0 };", "CAMERA em21_trap_cam = { 0 };", 1)],
     "src/em2a/em2a.cpp": [("static CAMERA em2a_rescue_cam = { 0 };", "CAMERA em2a_rescue_cam = { 0 };", 1)],
@@ -392,7 +516,20 @@ PATCHES = {
     "src/game/act_btn.cpp": [("(tag | 0x80000000)", "(tag & 0x7FFFFFFF)", 1)],
     "src/game/block.cpp": [("(v | 0x80000000)", "(v & 0x7FFFFFFF)", 1)],
     "src/game/sce_sys.cpp": [("(tag | 0x80000000)", "(tag & 0x7FFFFFFF)", 1), ("(v | 0x80000000)", "(v & 0x7FFFFFFF)", 1)],
-    "src/game/sce_at.cpp": [("(v | 0x80000000)", "(v & 0x7FFFFFFF)", 1)],
+    # PSP port: a room change (door demo) drops the display-list cache: the old room's entries (up to 7 MB of the 8 MB C heap)
+    # starved the new room's sidecar reads (r100 after r101: 27 lists "no GE sidecar entry", r101 after r100: 517)
+    "src/game/game.cpp": [("void gameDoordemo()\n{\n", "extern \"C\" void glue_gx_room_change(void);\n\nvoid gameDoordemo()\n{\n", 1),
+                          ("    OSReport(\"--DOORDEMO END!!\\n\");", "    glue_gx_room_change();\n    OSReport(\"--DOORDEMO END!!\\n\");", 1)],
+    "src/game/sce_at.cpp": [("(v | 0x80000000)", "(v & 0x7FFFFFFF)", 1),
+                            # test log (G3.4): both pick-up tasks (with / without a model) name the item they add
+                            ("    itemInfo(it->item_id, &info);\n    switch (info.type) {\n    case 0:\n    case 4:",
+                             "    OSReport(\"--ITEM GET %d x%d\\n\", it->item_id, it->item_num);\n"
+                             "    itemInfo(it->item_id, &info);\n    switch (info.type) {\n    case 0:\n    case 4:", 2),
+                            # test log (G3.4): a created item (enemy drops) is logged and its place kept for the GOITEM pad command
+                            ("    cObj* obj;\n\n#line 4005 \"D:/Bio4/Prog/sce_at.cpp\"\n",
+                             "    cObj* obj;\n    OSReport(\"--ITEM DROP %d x%d\\n\", (int) id, num);\n"
+                             "    re4_last_drop[0] = pos->x; re4_last_drop[1] = pos->y; re4_last_drop[2] = pos->z;\n\n#line 4005 \"D:/Bio4/Prog/sce_at.cpp\"\n", 1),
+                            ("void sceAtGetItem(SCE_AT_ITEM* w);", "extern \"C\" float re4_last_drop[3];\nvoid sceAtGetItem(SCE_AT_ITEM* w);", 1)],
     "include/main_mem.h": [("#define VALID_PTR(p) ((u32) (p) >= 0x80000000 && (u32) (p) <= 0x82FFFFFF)",
                             "#define VALID_PTR(p) ((u32) (p) >= RE4_PTR_LO && (u32) (p) <= RE4_PTR_HI)   // PSP RAM", 1)],
     "src/game/main_mem.cpp": [("if (SysMem.Elf_end_addr > 0x8034FFFF) {", "if (0) {   // PSP port: the program does not end below the fixed areas", 1)],
@@ -402,6 +539,64 @@ PATCHES = {
                                ("0x817FFFFF", "RE4_PTR_HI", 3)],
     # functions without a return statement (the original returned whatever r3 held; GCC 15 treats running off
     # the end as unreachable and builds endless loops from it): the values the callers expect
+    # PSP port: GCC drops the base-class vptr store at the end of a destructor (lifetime DSE), so a deleted camera
+    # (m_Free, ~CameraMotion poisons it with 9s) keeps a poisoned vptr; the next `delete m_pProc` on the stale
+    # pointer jumped into 0x09090909 (r222, r229). Clear the pointer after each delete.
+    "src/game/cam_ctrl.cpp": [("delete m_pProc;", "delete m_pProc; m_pProc = NULL;   // PSP port: stale pointer", 9)],
+    # streamed music (port/glue/snd.c): the stream state machine runs as is; DVD reads, ARAM DMA and the AX voices are replaced
+    "src/game/snd_str0.cpp": [
+        ("u32 Snd_str_prepare(u16 blk_no, u16 req_no, char* name, s8 no)\n{\n",
+         "static int re4_str_blk;   // PSP port: the stream block of the request (Snd_str_init needs it for the music player)\n"
+         "u32 Snd_str_prepare(u16 blk_no, u16 req_no, char* name, s8 no)\n{\n    re4_str_blk = blk_no;\n", 1),
+        ("    if (Snd_str_ax_voice_init(str, rit->ch, rit->poly) == 1) {",
+         "    if (re4_snd_str) re4_mus_prep(idx, re4_str_blk, rit->str_no, shd->rate, shd->flag, shd->samples, shd->lptop_nbl, shd->lpend_nbl);   // PSP port\n"
+         "    if (Snd_str_ax_voice_init(str, rit->ch, rit->poly) == 1) {", 1)],
+    "src/game/snd_str2.cpp": [
+        ("void Snd_str_dvd_read_sub(SND_STR* str)\n{\n    u32 blks;\n    u8* dst;\n",
+         "void Snd_str_dvd_read_sub(SND_STR* str)\n{\n    u32 blks;\n    u8* dst;\n\n"
+         "    if (re4_snd_str) {   // PSP port: no DVD ring; \"ready\" (status 2) when the music player has its first data\n"
+         "        if (!(str->be_flag & 0x2) && re4_mus_ready(str->work_id)) {\n            str->be_flag &= ~0x4;\n            str->be_flag |= 0x2;\n        }\n"
+         "        return;\n    }\n", 1),
+        ("void Snd_str_aram_dma_sub(SND_STR* str)\n{\n    u8* src;\n    u32 ofs;\n",
+         "void Snd_str_aram_dma_sub(SND_STR* str)\n{\n    u8* src;\n    u32 ofs;\n\n    if (re4_snd_str) return;   // PSP port: no ARAM ring\n", 1),
+        ("void Snd_str_get_now_play_nbl(SND_STR* str)\n{\n    u32 cur;\n",
+         "void Snd_str_get_now_play_nbl(SND_STR* str)\n{\n    u32 cur;\n\n"
+         "    if (re4_snd_str) {   // PSP port: the music player ended (voice state 0): end the stream like the one-shot voice would\n"
+         "        if (str->now_play_idx != -1 && str->ax_voice_l->pb.state == 0) {\n            str_play_end(str);\n        }\n        return;\n    }\n", 1)],
+    "src/game/snd_str3.cpp": [
+        ("    str->ax_voice_l = AXAcquireVoice(31, cb_str_voice_drop, 0);",
+         "    str->ax_voice_l = re4_snd_str ? (AXVPB*) re4_mus_voice(str->work_id, 0) : AXAcquireVoice(31, cb_str_voice_drop, 0);   // PSP port: music player voice", 1),
+        ("    str->ax_voice_r = AXAcquireVoice(31, cb_str_voice_drop, 0);",
+         "    str->ax_voice_r = re4_snd_str ? (AXVPB*) re4_mus_voice(str->work_id, 1) : AXAcquireVoice(31, cb_str_voice_drop, 0);", 1)],
+    "src/game/snd_str4.cpp": [
+        ("    str->file_pos = str->buff_one * pos;\n",
+         "    str->file_pos = str->buff_one * pos;\n    if (re4_snd_str) re4_mus_seek(str->work_id, ((str->shd_flag & 0x1) ? 28672u : 57344u) * pos);   // PSP port\n", 1)],
+    # PSP port (2026-11-27): movies through port/glue/mov.c (offline GE DXT1 frames + VAG audio, no CRI Sofdec, no firmware
+    # codecs). The game heap is not swapped out to ARAM: mov.c's buffers come from the glue heap.
+    "src/game/sofdec.cpp": [
+        ("int cSofdec::initWork(const char* fname)\n{\n    if (Dvd.FileExistCheck(fname, NULL) == -1) {",
+         "extern \"C\" int re4_mov_exists(const char*);   // PSP port: port/glue/mov.c\n"
+         "int cSofdec::initWork(const char* fname)\n{\n    if (!re4_mov_exists(fname)) {   // PSP port: the converted NAME.mvd (installed assets have no .sfd)", 1),
+        ("void cSofdec::initApp(const char* fname)\n{",
+         "extern \"C\" { int re4_mov_open(const char*); int re4_mov_tick(void); int re4_mov_started(void); void re4_mov_draw(void);\n"
+         "               void re4_mov_pause(int); void re4_mov_close(void); }   // PSP port: port/glue/mov.c\n"
+         "void cSofdec::initApp(const char* fname)\n{", 1),
+        ("    strcpy(m_ap_obj.fname, fname);\n",
+         "    strcpy(m_ap_obj.fname, fname);\n    m_ap_obj.disp_flag = 0; m_width = 480; m_height = 272; re4_mov_open(fname); return;   // PSP port\n", 1),
+        ("int cSofdec::startApp()\n{\n", "int cSofdec::startApp()\n{\n    return 1;   // PSP port: mov.c opened in initApp\n", 1),
+        ("    ADXM_ExecMain();\n", "    {   // PSP port: mov.c\n        int r = re4_mov_tick();\n        m_ap_obj.mwstat = re4_mov_started() ? 2 : 1;\n        return r;\n    }\n    ADXM_ExecMain();\n", 1),
+        ("        drawTex();\n", "        re4_mov_draw();   // PSP port\n", 1),
+        ("    mwPlyDestroy(m_ap_obj.mwply);\n", "    re4_mov_close();   // PSP port\n", 1),
+        ("    Mem_free(m_ap_obj.mwsfd_wkadr);\n    if (m_scn_ctrl", "    if (m_ap_obj.mwsfd_wkadr) Mem_free(m_ap_obj.mwsfd_wkadr);   // PSP port: never allocated\n    if (m_scn_ctrl", 1),
+        ("    if (Screen.width != 512.0f) {", "    if (0) {   // PSP port: the movie quad covers the screen as it is", 1),
+        ("    if (!StaFlagChk(pG, STA_TITLE)) {\n        MemDestroyHeap(11);", "    if (0) {   // PSP port: no heap swap\n        MemDestroyHeap(11);", 1),
+        ("    if (!StaFlagChk(pG, STA_TITLE)) {\n        m_save_cur_heap", "    if (0) {   // PSP port: no heap swap (mov.c uses the glue heap)\n        m_save_cur_heap", 1),
+        ("    mwPlyPause(m_ap_obj.mwply, sw);", "    re4_mov_pause(sw);   // PSP port", 1)],
+    # PSP port: a room without an EAR table = outside every area
+    "src/game/esp_app.cpp": [("    ent = sys->Area_addr->ent;\n    for (i = 0; i < sys->Area_addr->num; i++, ent++) {\n        if (AreaHitCheck(&ent->area, pos) == 1) {\n            if (ent->flag & 1) {",
+                              "    if (sys->Area_addr == NULL) {   // PSP port: no effect areas\n        return 0;\n    }\n    ent = sys->Area_addr->ent;\n    for (i = 0; i < sys->Area_addr->num; i++, ent++) {\n        if (AreaHitCheck(&ent->area, pos) == 1) {\n            if (ent->flag & 1) {", 1),
+                             ("    ent = sys->Area_addr->ent;\n    for (i = 0; i < sys->Area_addr->num; i++, ent++) {\n        if (areaNo == ent->area_no) {",
+                              "    if (sys->Area_addr == NULL) {   // PSP port: no effect areas\n        return 0;\n    }\n    ent = sys->Area_addr->ent;\n    for (i = 0; i < sys->Area_addr->num; i++, ent++) {\n        if (areaNo == ent->area_no) {", 1)],
     "src/game/dvd.cpp": [("    DVD_READINFO info;\n\n    if (readCheckMain(id, &info) == 1) {",
                           "    DVD_READINFO info;\n    int r_ = readCheckMain(id, &info);   // PSP port: returned at the end\n\n    if (r_ == 1) {", 1),
                          ("            t = (*ph)->sndType;\n", "            t = (*ph)->sndType;\n            if (re4_sound_off) { *ph += 2; return; }   // PSP port: sound off - skip sound blocks\n", 2),
@@ -530,6 +725,8 @@ def main():
                 rel = os.path.relpath(os.path.join(dirpath, name), port)
                 if not os.path.exists(os.path.join(dec, rel)):
                     changed += put(os.path.join(tree, rel), open(os.path.join(port, rel), "rb").read())
+    # the GE immediate-draw API (port/glue/ge_imm.h) for game code
+    changed += put(os.path.join(tree, "include", "ge_imm.h"), open(os.path.join(a.root, "port", "glue", "ge_imm.h"), "rb").read())
     print("prep: %d files, %d rewritten spots, %d changed" % (files, rewrites, changed))
     if UNTIED_ASM:   # outputs of empty asms not tied to an input: undefined values in GCC, check them by hand
         open(os.path.join(a.root, "build", "untied_asm.txt"), "w").write("\n".join(sorted(set(UNTIED_ASM))) + "\n")

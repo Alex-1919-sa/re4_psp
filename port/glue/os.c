@@ -3,6 +3,7 @@
 #include <pspthreadman.h>
 #include <psprtc.h>
 #include <pspintrman.h>
+#include <pspkerror.h>
 #include <pspdebug.h>
 #include <pspiofilemgr.h>
 #include <stdio.h>
@@ -16,15 +17,23 @@ static SceLwMutexWorkarea big;
 static int big_ok;
 static int big_depth;                 /* lock depth of the owner (only the owner touches it) */
 static void *lk_ra[8], *lk_ra2[8];   /* who took each lock level (glue_lock caller, game caller): the stall log */
+u32 glue_n_lock;                      /* calls per frame report (gx.c prof lines) */
+static u32 big_t0;
+/* 2026-11-27 finding: a LwMutex does not stop preemption like OSDisableInterrupts. Device rapid route: outermost holds of
+ * 3-7 ms in gameplay (cDvdQueue::Read caller) and 66 ms at a room change (OSWakeupThread), the AX callback (re4_ax) waits
+ * that long. Boosting the holder to 0x12 hung the load in PPSSPP (main thread suspended for good): not used. */
+u32 glue_lock_hold_max; void *glue_lock_hold_ra;   /* longest outermost hold (snd.c 5 s line: the AX callback waits on it) */
+int glue_lock_timing;   /* locktime.txt (gx.c): the hold timing above; off by default (2026-11-27: 2 timer syscalls per outermost lock) */
 void glue_lock(void)
 {
+    glue_n_lock++;
     if (!big_ok) {
         sceKernelCreateLwMutex(&big, "re4_intr", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, 0);
         big_ok = 1;
     }
     sceKernelLockLwMutex(&big, 1, 0);
     if (big_depth < 8) { lk_ra[big_depth] = __builtin_return_address(0); lk_ra2[big_depth] = 0; }
-    if (++big_depth == 1) glue_suspend_point();   /* a pending suspend (thread.c) stops this thread here */
+    if (++big_depth == 1) { if (glue_lock_timing) big_t0 = sceKernelGetSystemTimeLow(); glue_suspend_point(); }   /* a pending suspend (thread.c) stops this thread here */
 }
 /* the vblank thread's lock: after about a second without it, logs who holds it and where it was taken (a stuck lock
  * shows up in the log instead of as a silent hang) */
@@ -32,15 +41,29 @@ void glue_lock_vi(void)
 {
     if (!big_ok) { glue_lock(); return; }
     for (int i = 0;; i++) {
-        if (sceKernelTryLockLwMutex(&big, 1) == 0) { big_depth++; return; }
-        if (i == 200) {
+        SceUInt timeout = 1000000;
+        int r = sceKernelLockLwMutex(&big, 1, &timeout);
+        if (r == 0) { if (++big_depth == 1 && glue_lock_timing) big_t0 = sceKernelGetSystemTimeLow(); return; }
+        if ((u32)r != (u32)SCE_KERNEL_ERROR_WAIT_TIMEOUT)
+            glue_fatal("VI lock failed: %08x\n", (unsigned)r);
+        if (i == 0) {
             glue_log("lock: held by thread %d depth %d, taken at %p/%p %p/%p %p/%p\n", ((int *)&big)[1], big_depth,
                      lk_ra[0], lk_ra2[0], lk_ra[1], lk_ra2[1], lk_ra[2], lk_ra2[2]);
         }
-        sceKernelDelayThread(5000);
     }
 }
-void glue_unlock(void) { big_depth--; sceKernelUnlockLwMutex(&big, 1); if (big_depth == 0) glue_stress(); }
+int glue_lock_held_by_me(void) { return big_ok && ((int *)&big)[1] == sceKernelGetThreadId() && ((int *)&big)[0] > 0; }
+void glue_lock_dump(void)
+{
+    glue_log("hang: lock count %d owner %d depth %d, taken at %p/%p %p/%p %p/%p\n", ((int *)&big)[0], ((int *)&big)[1], big_depth,
+             lk_ra[0], lk_ra2[0], lk_ra[1], lk_ra2[1], lk_ra[2], lk_ra2[2]);
+}
+void glue_unlock(void)
+{
+    if (big_depth == 1 && glue_lock_timing) { u32 d = sceKernelGetSystemTimeLow() - big_t0; if (d > glue_lock_hold_max) { glue_lock_hold_max = d; glue_lock_hold_ra = lk_ra2[0] ? lk_ra2[0] : lk_ra[0]; } }
+    big_depth--; sceKernelUnlockLwMutex(&big, 1);
+    if (big_depth == 0) glue_stress();
+}
 /* test: random 0..2 ms delays or yields when gxdbg.txt has bit 0x1000 */
 void glue_stress(void)
 {
@@ -71,7 +94,7 @@ int glue_lock_release_all(void)
 }
 void glue_lock_restore(int d)
 {
-    if (d > 0) { sceKernelLockLwMutex(&big, d, 0); big_depth = d; }
+    if (d > 0) { sceKernelLockLwMutex(&big, d, 0); big_depth = d; if (glue_lock_timing) big_t0 = sceKernelGetSystemTimeLow(); }
 }
 
 /* level = 1 when this call took the lock (the SDK returns the previous MSR[EE]) */
@@ -140,6 +163,7 @@ void glue_fatal(const char *fmt, ...)
     char msg[256];
     va_list ap; va_start(ap, fmt); vsnprintf(msg, sizeof msg, fmt, ap); va_end(ap);
     glue_log("re4 FATAL: %s", msg);
+    glue_memmap("fatal");
     glue_log_flush();
     pspDebugScreenInit();                  /* say it on screen too: the console has no other output */
     pspDebugScreenPrintf("\n RE4 PSP stopped:\n\n %s\n The log is %slog.txt\n\n Press HOME to exit.\n", msg, glue_root);
@@ -160,11 +184,12 @@ void OSPanic(const char *file, int line, const char *fmt, ...)
 typedef void (*OSErrorHandler)(u16 error, void *ctx, ...);
 OSErrorHandler OSSetErrorHandler(u16 error, OSErrorHandler h) { (void)error; (void)h; return 0; }
 
-/* ------------------------------------------------------------------ arena (the game sets up its own heaps in re4_gcram) */
-extern unsigned char re4_gcram[];
+/* ------------------------------------------------------------------ arena (the game sets up its own heaps in re4_m_main) */
+unsigned char *re4_m_low, *re4_m_main;
+#define RE4_HEAP_EXTRA 0x200000u   /* = psp_prelude.h */
 static void *arena_lo, *arena_hi;
-void *OSGetArenaLo(void) { if (!arena_lo) arena_lo = re4_gcram; return arena_lo; }
-void *OSGetArenaHi(void) { if (!arena_hi) arena_hi = re4_gcram + (0x817F4000u - 0x80350000u); return arena_hi; }
+void *OSGetArenaLo(void) { if (!arena_lo) arena_lo = re4_m_main; return arena_lo; }
+void *OSGetArenaHi(void) { if (!arena_hi) arena_hi = re4_m_main + (0x817F4000u - 0x807AC000u) + RE4_HEAP_EXTRA; return arena_hi; }
 void OSSetArenaLo(void *p) { arena_lo = p; }
 void OSSetArenaHi(void *p) { arena_hi = p; }
 u32 OSGetConsoleSimulatedMemSize(void) { return 0x01800000; }
@@ -172,7 +197,8 @@ void *OSGetSaveRegion_start, *OSGetSaveRegion_end;
 void OSSetSaveRegion(void *start, void *end) { OSGetSaveRegion_start = start; OSGetSaveRegion_end = end; }
 
 /* ------------------------------------------------------------------ console */
-void OSInit(void) { glue_lock(); glue_unlock(); }
+static void clock_init(void);
+void OSInit(void) { glue_lock(); glue_unlock(); clock_init(); }
 u32 OSGetConsoleType(void) { return 0x00000003; }          /* OS_CONSOLE_RETAIL3 */
 BOOL DBIsDebuggerPresent(void) { return 0; }
 u32 OSGetResetButtonState(void) { return 0; }
@@ -190,9 +216,39 @@ BOOL OSInitFont(void *fontData) { (void)fontData; return 0; }
 char *OSGetFontTexture(char *string, void **image, s32 *x, s32 *y, s32 *width) { (void)image; (void)x; (void)y; if (width) *width = 0; return string && *string ? string + 1 : string; }
 
 /* ------------------------------------------------------------------ time (the GameCube timebase: 40.5 MHz) */
+static OSTime rtc_time_base;
+static u64 rtc_sys_us_base;
+static int rtc_time_ready;
+static int leap_year(int y) { return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0); }
+static OSTime psp_clock_ticks(const ScePspDateTime *d)
+{
+    s64 days = 0;
+    if (d->year >= 2000) for (int y = 2000; y < d->year; y++) days += leap_year(y) ? 366 : 365;
+    else for (int y = d->year; y < 2000; y++) days -= leap_year(y) ? 366 : 365;
+    static const int md[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    for (int m = 1; m < d->month && m <= 12; m++) days += md[m - 1] + (m == 2 && leap_year(d->year));
+    days += d->day - 1;
+    s64 sec = days * 86400 + d->hour * 3600 + d->minute * 60 + d->second;
+    return (OSTime)(sec * GC_TIMER_HZ + (s64)d->microsecond * (GC_TIMER_HZ / 1000000u) +
+                    (s64)d->microsecond * (GC_TIMER_HZ % 1000000u) / 1000000u);
+}
+static void clock_init(void)
+{
+    ScePspDateTime now;
+    if (sceRtcGetCurrentClockLocalTime(&now) == 0) {
+        rtc_time_base = psp_clock_ticks(&now);
+        rtc_sys_us_base = sceKernelGetSystemTimeWide();
+        rtc_time_ready = 1;
+    }
+}
 OSTime OSGetTime(void)
 {
     u64 us = sceKernelGetSystemTimeWide();
+    if (rtc_time_ready) {
+        u64 elapsed = us - rtc_sys_us_base;
+        return rtc_time_base + (OSTime)((elapsed / 1000000u) * GC_TIMER_HZ +
+                                        ((elapsed % 1000000u) * GC_TIMER_HZ) / 1000000u);
+    }
     return (OSTime)(us * (GC_TIMER_HZ / 1000000u) + (us * (GC_TIMER_HZ % 1000000u)) / 1000000u);
 }
 OSTick OSGetTick(void) { return (OSTick)OSGetTime(); }
@@ -200,32 +256,35 @@ OSTick OSGetTick(void) { return (OSTick)OSGetTime(); }
 void OSTicksToCalendarTime(OSTime ticks, OSCalendarTime *td)
 {
     /* GameCube epoch 2000-01-01; good enough for save stamps */
-    s64 us = ticks / (GC_TIMER_HZ / 1000000);
+    s64 us = (ticks / GC_TIMER_HZ) * 1000000 + ((ticks % GC_TIMER_HZ) * 1000000) / GC_TIMER_HZ;
     s64 secs = us / 1000000;
     memset(td, 0, sizeof *td);
     td->usec = (int)(us % 1000); td->msec = (int)((us / 1000) % 1000);
     td->sec = (int)(secs % 60); td->min = (int)((secs / 60) % 60); td->hour = (int)((secs / 3600) % 24);
     s64 days = secs / 86400;
-    td->wday = (int)((days + 6) % 7);
+    s64 epoch_days = days;
     int y = 2000;
+    while (days < 0) { y--; days += leap_year(y) ? 366 : 365; }
+    td->wday = (int)((epoch_days + 6) % 7); if (td->wday < 0) td->wday += 7;
     for (;;) {
-        int dy = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 366 : 365;
+        int dy = leap_year(y) ? 366 : 365;
         if (days < dy) break;
         days -= dy; y++;
     }
     td->year = y; td->yday = (int)days;
     static const int md[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    int leap = (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)), m = 0;
+    int leap = leap_year(y), m = 0;
     while (m < 11 && days >= md[m] + (m == 1 && leap)) { days -= md[m] + (m == 1 && leap); m++; }
     td->mon = m; td->mday = (int)days + 1;
 }
 OSTime OSCalendarTimeToTicks(OSCalendarTime *td)
 {
     s64 days = 0;
-    for (int y = 2000; y < td->year; y++) days += (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 366 : 365;
+    if (td->year >= 2000) for (int y = 2000; y < td->year; y++) days += leap_year(y) ? 366 : 365;
+    else for (int y = td->year; y < 2000; y++) days -= leap_year(y) ? 366 : 365;
     days += td->yday;
     s64 secs = days * 86400 + td->hour * 3600 + td->min * 60 + td->sec;
-    return (OSTime)secs * GC_TIMER_HZ + (OSTime)td->msec * (GC_TIMER_HZ / 1000) + (OSTime)td->usec * (GC_TIMER_HZ / 1000000);
+    return (OSTime)secs * GC_TIMER_HZ + (OSTime)td->msec * (GC_TIMER_HZ / 1000) + (OSTime)((s64)td->usec * GC_TIMER_HZ / 1000000);
 }
 
 /* ------------------------------------------------------------------ stopwatches */
@@ -243,7 +302,6 @@ void OSResetStopwatch(OSStopwatch *sw) { OSInitStopwatch(sw, sw->name); }
 
 /* ------------------------------------------------------------------ caches, CPU registers: nothing to do on the PSP CPU side */
 void DCFlushRange(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
-void DCFlushRangeNoSync(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
 void DCStoreRange(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
 void DCStoreRangeNoSync(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
 void DCInvalidateRange(void *p, u32 n) { sceKernelDcacheWritebackInvalidateRange(p, n); }
@@ -257,3 +315,41 @@ void PPCMtpmc1(u32 v) { (void)v; }
 void PPCMtpmc2(u32 v) { (void)v; }
 void PPCMtpmc3(u32 v) { (void)v; }
 void PPCMtpmc4(u32 v) { (void)v; }
+
+/* The firmware refuses a PRX whose image (text + data + bss) is 32 MB or more (LoadModule 0x80020148, measured on a
+ * PSP-2000 with ARK 6.61), so the three buffers above live in user-partition blocks taken at start. RE4_LATE_KB is
+ * their total (port/src/psp/gcram.c declares the pointers): link.py adds it to the stub's memory need. */
+#define RE4_LATE_KB 29100
+extern unsigned char *re4_core_buf, *re4_snd_sub_buf, *re4_room_buf;
+static unsigned char *late_alloc(const char *name, unsigned size)
+{
+    SceUID id = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, name, PSP_SMEM_Low, size, NULL);
+    unsigned char *p = id >= 0 ? (unsigned char *)sceKernelGetBlockHeadAddr(id) : 0;
+    if (!p) glue_log("re4: cannot allocate %s (%u KB): %08x\n", name, size >> 10, (unsigned)id);
+    glue_mm_note(name, p, size);
+    return p;
+}
+int re4_bufs_init(void)
+{
+    re4_m_main = late_alloc("re4_main", 0x817F4000u - 0x807AC000u + RE4_HEAP_EXTRA + 0xC000);   /* biggest first; +0xC000: the font address past the heap end */
+    re4_m_low = late_alloc("re4_low", 0xA0000);
+    if (!re4_m_main || !re4_m_low) return 0;
+    re4_core_buf = late_alloc("re4_core", 0x280000);
+    re4_snd_sub_buf = late_alloc("re4_snd", 0x100000);
+    re4_room_buf = late_alloc("re4_room", 0x5E0000);
+    return re4_core_buf && re4_snd_sub_buf && re4_room_buf;
+}
+
+/* Real PSP threads start with the FPU exceptions (invalid, divide by zero, overflow...) enabled; PPSSPP ignores them.
+ * The game computes NaN / infinity on purpose (sofdec.cpp: __float_nan = 0.0f / 0.0f, run by a static constructor):
+ * on the device that was "FPU Exception (V)" before main (measured: PSP-2000, ARK 6.61). Clear the enable bits in
+ * every thread that runs game code; the constructor of priority 101 runs before the game's own constructors. */
+void re4_fpu_noexc(void)
+{
+    unsigned f;
+    __asm__ volatile("cfc1 %0, $31" : "=r"(f));
+    f &= ~(0x0F80u | 0x3F000u);
+    __asm__ volatile("ctc1 %0, $31" : : "r"(f));
+}
+__attribute__((constructor(101))) static void re4_fpu_ctor(void) { re4_fpu_noexc(); }
+
