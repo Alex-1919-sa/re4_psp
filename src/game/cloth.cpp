@@ -12,6 +12,7 @@
 #include "main_mem.h"
 #include "trans_ot.h"
 #include <dolphin/os.h>
+#include "ge_imm.h"
 
 // game/trans_lit.cpp defines it with Vec* pos; this unit was built with the by-value prototype (three words
 // in r5..r7), so trans_lit.h is not included.
@@ -345,11 +346,8 @@ void ClothDraw()
 // two-sided textured triangle strip per row with the vertex normals.
 void clothTrans(Cloth* pCL)
 {
-    Mtx texMtx;
     GXTexObj* tex = pCL->tex;
-    GXTexObj* tex2 = pCL->pTobjA;
     GXTlutObj* tlut = pCL->pTlobjC;
-    int nStages;
     int i;
     int j;
     int k;
@@ -357,15 +355,6 @@ void clothTrans(Cloth* pCL)
     f32 r;
 
     CameraSetProjection(1);
-    PSMTXIdentity(texMtx);
-    GXSetCullMode(0);
-    GXSetZMode(1, 3, 1);
-    GXSetNumChans(1);
-    GXSetTevColorIn(0, 0xF, 8, 0xA, 0xF);
-    GXSetTevColorOp(0, 0, 0, 2, 1, 0);
-    GXSetTevAlphaIn(0, 7, 4, 5, 7);
-    GXSetTevAlphaOp(0, 0, 0, 2, 1, 0);
-    GXSetTevOrder(0, 0, 0, 4);
     cModel model;
     u8 modelPad[0x320 - sizeof(cModel)];  // see the cModel size note above
     PSMTXIdentity(model.mat);
@@ -381,54 +370,48 @@ void clothTrans(Cloth* pCL)
     } else {
         r = model.LightInfo.Size.y;
     }
-    commonClothLightSet(model.LightInfo.pLight, 8, model.pos, r);
-    GXSetChanMatColor(4, pCL->color);
-    GXSetNumTexGens(1);
-    GXLoadTexObj(tex, 0);
+    // PSP: the GX lit channel (commonClothLightSet: ambient + up to 8 diffuse lights with the radius fade) per vertex
+    // on the CPU, in world space; colour = texture x material x light x 4 (CPU x 2, GE doubling), alpha x 4 on the CPU.
+    // Lost: the second texture stage (pTobjA), spot cones and the GX attenuation curves (linear radius fade only).
+    (void) r;
+    Vec lp[8];
+    f32 lc[8][3], lrad[8];
+    int nl = 0;
+    GXColor amb = LightMgr.getEnvPtr()->AmbientScr;
+    for (i = 0; i < 8; i++) {
+        cLight* l = model.LightInfo.pLight[i];
+        if (l == NULL || l->Type == 7) {
+            continue;
+        }
+        l->getPos(&lp[nl]);
+        lc[nl][0] = l->Col.r * l->Intensity;
+        lc[nl][1] = l->Col.g * l->Intensity;
+        lc[nl][2] = l->Col.b * l->Intensity;
+        lrad[nl] = l->Radius;
+        nl++;
+    }
     if (tlut != 0) {
-        GXLoadTlut(tlut, 0);
+        ge_imm_tlut(tlut, 0);
     }
-    GXLoadTexMtxImm(texMtx, 0x1E, 1);
-    GXSetTexCoordGen2(0, 1, 4, 0x1E, 0, 0x7D);
-    if (pCL->blendMode == 0) {
-        GXSetBlendMode(1, 4, 5, 0);
-    } else {
-        GXSetBlendMode(1, 1, 1, 0);
-        GXSetZMode(1, 3, 0);
+    GeMode m = { GE_ALPHA, GE_Z_GE, GE_AT_GT(4), GE_T_MODA | GE_DBL, GE_ZW | GE_FOG };
+    if (pCL->blendMode != 0) {
+        m.src = GE_ONE;
+        m.dst = GE_ONE;
+        m.fl = GE_FOG;
     }
-    GXSetAlphaCompare(4, 4, 1, 4, 0xFF);
-    nStages = 1;
-    if (tex2 != 0) {
-        nStages = 2;
-        GXSetZCompLoc(0);
-        GXSetBlendMode(1, 4, 5, 0);
-        GXLoadTexObj(tex2, 1);
-        GXSetTevOrder(1, 0, 1, 4);
-        GXSetTevOp(1, 0);
-    }
-    GXSetNumTevStages(nStages);
+    Mtx wm;
+    Mtx vm;
     {
         Mtx scale;
-        Mtx tmp;
         PSMTXScale(scale, pCL->Scale, pCL->Scale, pCL->Scale);
-        PSMTXConcat(pCL->mat, scale, tmp);
-        PSMTXConcat(pG->Camera.v_mat, tmp, scale);
-        GXLoadPosMtxImm(scale, 0);
-        PSMTXInverse(scale, tmp);
-        PSMTXTranspose(tmp, scale);
-        GXLoadNrmMtxImm(scale, 0);
+        PSMTXConcat(pCL->mat, scale, wm);
+        PSMTXConcat(pG->Camera.v_mat, wm, vm);
     }
-    GXSetCurrentMtx(0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(10, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 10, 0, 4, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
+    f32 ma = pCL->color.a * 4.0f;
+    u32 ca = ma > 255.0f ? 255 : (u32) ma;
     for (i = 0; i < pCL->divV - 1; i++) {
-        GXBegin(0x98, 0, pCL->divH * 2);
-        for (j = 0; j < pCL->divH * 2; j++) {
+        GeVtx* v = ge_imm(&m, GE_STRIP, pCL->divH * 2, tex, 0);
+        for (j = 0; j < pCL->divH * 2; j++, v++) {
             Vec* pp;
             Vec* pn;
             if (j & 1) {
@@ -440,9 +423,37 @@ void clothTrans(Cloth* pCL)
             }
             pp = &pCL->pVer[k];
             pn = &pCL->pNor[k];
-            GXPosition3f32(pp->x, pp->y, pp->z);
-            GXNormal3f32(pn->x, pn->y, pn->z);
-            GXTexCoord2f32((f32) (j / 2) / (f32) (pCL->divH - 1), (f32) (i + t) / (f32) (pCL->divV - 1));
+            Vec w, n;
+            PSMTXMultVec(wm, pp, &w);
+            PSMTXMultVecSR(pCL->mat, pn, &n);
+            f32 nn = n.x * n.x + n.y * n.y + n.z * n.z;
+            nn = nn > 0.0f ? 1.0f / sqrtf(nn) : 0.0f;
+            f32 c[3] = { (f32) amb.r, (f32) amb.g, (f32) amb.b };
+            for (int q = 0; q < nl; q++) {
+                f32 dx = lp[q].x - w.x, dy = lp[q].y - w.y, dz = lp[q].z - w.z;
+                f32 d = sqrtf(dx * dx + dy * dy + dz * dz);
+                f32 f = d > 0.0f ? (dx * n.x + dy * n.y + dz * n.z) * nn / d : 0.0f;
+                if (f < 0.0f) {
+                    f = 0.0f;   // GX diffuse clamp
+                }
+                if (lrad[q] > 0.0f) {
+                    f *= d < lrad[q] ? (lrad[q] - d) / lrad[q] : 0.0f;
+                }
+                c[0] += lc[q][0] * f;
+                c[1] += lc[q][1] * f;
+                c[2] += lc[q][2] * f;
+            }
+            u32 cc[3];
+            const u8 mc[3] = { pCL->color.r, pCL->color.g, pCL->color.b };
+            for (int q = 0; q < 3; q++) {
+                f32 x = (c[q] > 255.0f ? 255.0f : c[q]) * mc[q] * (2.0f / 255.0f);
+                cc[q] = x > 255.0f ? 255 : (u32) x;
+            }
+            ge_xf(v, vm, pp->x, pp->y, pp->z);
+            v->u = (f32) (j / 2) / (f32) (pCL->divH - 1);
+            v->v = (f32) (i + t) / (f32) (pCL->divV - 1);
+            v->c = ge_rgba(cc[0], cc[1], cc[2], ca);
         }
     }
 }
+

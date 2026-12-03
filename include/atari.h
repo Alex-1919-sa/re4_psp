@@ -90,7 +90,22 @@ public:
     u16 edge_num;       // 0x2C
     u8 pad_2E[2];
     cSatBlock* block_p;  // 0x30  root block
-    u8 pad_34[0x58 - 0x34];
+    f32 bmin[3];     // 0x34  PSP port: piece-space bounding box of vtx (set by operator=)
+    f32 bmax[3];     // 0x40
+    u8 pad_4C[0x58 - 0x4C];
+    // PSP port: 0 when segment a-b, grown by margin, cannot touch the box (conservative reject)
+    int boxMayHit(const Vec* a, const Vec* b, f32 margin) const {
+        const f32* pa = &a->x;
+        const f32* pb = &b->x;
+        for (int k = 0; k < 3; k++) {
+            f32 lo = pa[k] < pb[k] ? pa[k] : pb[k];
+            f32 hi = pa[k] < pb[k] ? pb[k] : pa[k];
+            if (hi < bmin[k] - margin || lo > bmax[k] + margin) {
+                return 0;
+            }
+        }
+        return 1;
+    }
     cSatFile* pFile; // 0x58
     u32 x5C;         // 0x5C
     Mtx mat;         // 0x60  piece -> world

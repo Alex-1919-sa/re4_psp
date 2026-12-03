@@ -7,6 +7,7 @@
 #include "math_sub.h"
 #include <stdio.h>
 #include <string.h>
+extern "C" void glue_sincos3(const float* ang, float* s, float* c);   // PSP port: port/glue/sdkmath.c
 
 
 // v * s into a static (unused).
@@ -259,9 +260,45 @@ void TransMatrix(Mtx m, Vec* pos)
     m[2][3] = pos->z;
 }
 
-// The game's Euler rotation matrix (radians): m = Rz(rot.z) * Ry(rot.y) * Rx(rot.x), i.e. a
-// vector is rotated about X first, then Y, then Z; translation cleared. Used for every model angle.
-void RotMatrix(Mtx m, Vec* vec)
+extern "C" int glue_rot_vfpu;
+extern "C" u32 glue_rot_vfpu_checks, glue_rot_vfpu_bad;
+extern "C" u32 re4_r2off;
+
+static void rotMatrixVfpu(Mtx m, const Vec* angle, const Vec* pos, const Vec* scale)
+{
+    __asm__ volatile(
+        "lv.s S000, 0(%0)\n" "lv.s S001, 4(%0)\n" "lv.s S002, 8(%0)\n"
+        "vcst.s S010, VFPU_2_PI\n" "vscl.t C000, C000, S010\n"
+        "vsin.t C100, C000\n" "vcos.t C110, C000\n"
+        "vmul.s S300, S102, S110\n" "vmul.s S301, S102, S100\n"
+        "vmul.s S302, S112, S100\n" "vmul.s S303, S112, S110\n"
+        "vmul.s S200, S112, S111\n"
+        "vmul.s S201, S302, S101\n" "vsub.s S201, S201, S300\n"
+        "vmul.s S202, S303, S101\n" "vadd.s S202, S202, S301\n"
+        "vmul.s S210, S102, S111\n"
+        "vmul.s S211, S301, S101\n" "vadd.s S211, S211, S303\n"
+        "vmul.s S212, S300, S101\n" "vsub.s S212, S212, S302\n"
+        "vneg.s S220, S101\n" "vmul.s S221, S111, S100\n" "vmul.s S222, S111, S110\n"
+        :: "r"(angle) : "memory");
+    if (pos) {
+        __asm__ volatile(
+            "lv.s S300, 0(%0)\n" "lv.s S301, 4(%0)\n" "lv.s S302, 8(%0)\n"
+            "vmul.t C200, C200, C300\n" "vmul.t C210, C210, C300\n" "vmul.t C220, C220, C300\n"
+            "lv.s S203, 0(%1)\n" "lv.s S213, 4(%1)\n" "lv.s S223, 8(%1)\n"
+            :: "r"(scale), "r"(pos) : "memory");
+    } else {
+        __asm__ volatile("vzero.q R203\n" ::: "memory");
+    }
+    if (((u32)m & 15u) == 0) {
+        __asm__ volatile("sv.q C200, 0(%0)\n" "sv.q C210, 16(%0)\n" "sv.q C220, 32(%0)\n"
+                         :: "r"(m) : "memory");
+    } else {
+        __asm__ volatile("usv.q C200, 0(%0)\n" "usv.q C210, 16(%0)\n" "usv.q C220, 32(%0)\n"
+                         :: "r"(m) : "memory");
+    }
+}
+
+static void rotMatrixReference(Mtx m, Vec* vec)
 {
     f32 sx;
     f32 sy;
@@ -274,12 +311,17 @@ void RotMatrix(Mtx m, Vec* vec)
     f32 szsx;
     f32 czcx;
 
-    sx = sinf(vec->x);
-    sy = sinf(vec->y);
-    sz = sinf(vec->z);
-    cx = cosf(vec->x);
-    cy = cosf(vec->y);
-    cz = cosf(vec->z);
+    {   // PSP port (2026-11-19): one VFPU sin/cos of all three angles instead of six libm calls
+        f32 sv[4];
+        f32 cv[4];
+        glue_sincos3(&vec->x, sv, cv);
+        sx = sv[0];
+        sy = sv[1];
+        sz = sv[2];
+        cx = cv[0];
+        cy = cv[1];
+        cz = cv[2];
+    }
     szcx = sz * cx;
     szsx = sz * sx;
     czsx = cz * sx;
@@ -299,6 +341,41 @@ void RotMatrix(Mtx m, Vec* vec)
     m[2][3] = 0.0f;
 }
 
+static void transformReference(Mtx m, Vec* angle, Vec* pos, Vec* scale)
+{
+    rotMatrixReference(m, angle);
+    if (pos) {
+        TransMatrix(m, pos);
+        ScaleMatrix(m, scale);
+    }
+}
+
+static __attribute__((noinline, cold)) void verifyRotMatrix(Mtx m, Vec* angle, Vec* pos, Vec* scale)
+{
+    Mtx actual;
+    rotMatrixVfpu(actual, angle, pos, scale);
+    transformReference(m, angle, pos, scale);
+    ++glue_rot_vfpu_checks;
+    if (memcmp(m, actual, sizeof actual)) ++glue_rot_vfpu_bad;
+}
+
+void TransformMatrix(Mtx m, Vec* angle, Vec* pos, Vec* scale)
+{
+    if (glue_rot_vfpu == 1) {
+        rotMatrixVfpu(m, angle, pos, scale);
+    } else if (glue_rot_vfpu == 2) {
+        verifyRotMatrix(m, angle, pos, scale);
+    } else {
+        transformReference(m, angle, pos, scale);
+    }
+}
+
+// Euler rotation in radians, Rz * Ry * Rx, with translation cleared.
+void RotMatrix(Mtx m, Vec* angle)
+{
+    TransformMatrix(m, angle, 0, 0);
+}
+
 // RotMatrix using the game's fast SINF/COSF (zero angles short-cut); same matrix. Used by the
 // effect and parts code.
 void low_RotMatrix(Mtx m, Vec* vec)
@@ -314,6 +391,13 @@ void low_RotMatrix(Mtx m, Vec* vec)
     f32 szcx;
     f32 czsx;
 
+    // PSP port (2026-11-27): one VFPU sin/cos triple (rotMatrixVfpu, same Rz Ry Rx) instead of up to 3 SINF + 3 COSF;
+    // the VFPU sine needs no wrap within 12 rad (r2off.txt bit 0x20: the scalar path)
+    if (!(re4_r2off & 0x20) && vec->x < 12.0f && vec->x > -12.0f && vec->y < 12.0f && vec->y > -12.0f && vec->z < 12.0f &&
+        vec->z > -12.0f) {
+        rotMatrixVfpu(m, vec, 0, 0);
+        return;
+    }
     if (vec->x == 0.0f) {
         sx = 0.0f;
         cx = 1.0f;
@@ -427,7 +511,20 @@ int de_Boor_Cox(int n, f32* p, f32 t, int order, f32* B)
     f32* q;
     int i;
     int j;
+    // PSP port (2026-11-27, PS2 de_Boor_Cox: 1360-byte stack frame): small sizes on the stack, no heap calls; r2off bit 2: the heap
+    f32 stk_B[72][4];
+    f32* stk_row[72];
+    f32 stk_q[72];
+    int stk = n + m <= 72 && m <= 4 && !(re4_r2off & 2);
 
+    if (stk) {
+        for (i = 0; i < n + m; i++) {
+            stk_row[i] = stk_B[i];
+        }
+        tmp_B = stk_row;
+        q = stk_q;
+        goto ready;
+    }
     tmp_B = malloc_2dim_array_f32(n + m, m);
     if (tmp_B == NULL) {
         pLog->err(0, 0, "de_Boor_Cox(): tmp_B -> Memory Allocation Error!");
@@ -440,7 +537,7 @@ int de_Boor_Cox(int n, f32* p, f32 t, int order, f32* B)
         free_2dim_array_f32(n + m, m, tmp_B);
         return 0;
     }
-
+ready:
     for (i = 0; i < n + m; i++) {
         for (j = 0; j < m; j++) {
             tmp_B[i][j] = 0.0f;
@@ -493,8 +590,10 @@ int de_Boor_Cox(int n, f32* p, f32 t, int order, f32* B)
     for (i = 0; i < n; i++) {
         B[i] = tmp_B[i][m - 1];
     }
-    Mem_free(q);
-    free_2dim_array_f32(n + m, m, tmp_B);
+    if (!stk) {
+        Mem_free(q);
+        free_2dim_array_f32(n + m, m, tmp_B);
+    }
     return 1;
 }
 

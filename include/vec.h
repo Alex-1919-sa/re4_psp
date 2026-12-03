@@ -69,6 +69,34 @@ void PSMTXQuat(Mtx m, const Quaternion* q);
 }
 #endif
 
+#ifdef __psp__
+/* PSP (2026-11-20): the small Vec ops inline, same expressions as sdkmath.c's C_ versions (bit-identical results).
+ * Each call cost two jumps (PSVEC wrapper -> C_VEC). Function-like macros after the declarations: the extern ones
+ * stay for code that takes an address. */
+static inline void re4_vadd(const Vec* a, const Vec* b, Vec* o) { f32 x = a->x + b->x, y = a->y + b->y, z = a->z + b->z; o->x = x; o->y = y; o->z = z; }
+static inline void re4_vsub(const Vec* a, const Vec* b, Vec* o) { f32 x = a->x - b->x, y = a->y - b->y, z = a->z - b->z; o->x = x; o->y = y; o->z = z; }
+static inline void re4_vscale(const Vec* s, Vec* o, f32 k) { f32 x = s->x * k, y = s->y * k, z = s->z * k; o->x = x; o->y = y; o->z = z; }
+static inline f32 re4_vdot(const Vec* a, const Vec* b) { return (a->z * b->z) + ((a->x * b->x) + (a->y * b->y)); }
+static inline f32 re4_vsqmag(const Vec* v) { return v->z * v->z + ((v->x * v->x) + (v->y * v->y)); }
+static inline f32 re4_vsqdist(const Vec* a, const Vec* b)
+{
+    f32 x = a->x - b->x, y = a->y - b->y, z = a->z - b->z;
+    return (z * z) + ((x * x) + (y * y));
+}
+static inline void re4_vcross(const Vec* a, const Vec* b, Vec* o)
+{
+    f32 x = (a->y * b->z) - (a->z * b->y), y = (a->z * b->x) - (a->x * b->z), z = (a->x * b->y) - (a->y * b->x);
+    o->x = x; o->y = y; o->z = z;
+}
+#define PSVECAdd(a, b, o) re4_vadd(a, b, o)
+#define PSVECSubtract(a, b, o) re4_vsub(a, b, o)
+#define PSVECScale(s, o, k) re4_vscale(s, o, k)
+#define PSVECDotProduct(a, b) re4_vdot(a, b)
+#define PSVECSquareMag(v) re4_vsqmag(v)
+#define PSVECSquareDistance(a, b) re4_vsqdist(a, b)
+#define PSVECCrossProduct(a, b, o) re4_vcross(a, b, o)
+#endif
+
 #endif
 
 // Mtx copy as the original's inlined word loop (three rows of four f32 through row pointers); a plain

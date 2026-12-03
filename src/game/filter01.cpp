@@ -8,6 +8,7 @@
 #include "db_log.h"
 #include "trans_ot.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Depth-of-field filter: copies the frame buffer to a half-size texture and draws it back
 // shifted by `level_tbl1[level]` pixels, in front of / behind the focus depth.
@@ -92,6 +93,17 @@ static inline void Filter01CopyEFB(u8* vf)
     GXInvalidateTexAll();
 }
 
+// PSP: one screen quad of the blur copy at (x, y), depth z, white with alpha a
+static void Filter01Quad(const GeMode* m, GXTexObj* tex, f32 x, f32 y, f32 z, u32 a)
+{
+    u32 c = ge_rgba(0xFF, 0xFF, 0xFF, a);
+    GeVtx* v = ge_imm(m, GE_QUADS, 4, tex, 0);
+    ge_v(&v[0], x, y, z, 0.0f, 0.0f, c);
+    ge_v(&v[1], x + (f32) SCR_W, y, z, 1.0f, 0.0f, c);
+    ge_v(&v[2], x + (f32) SCR_W, y + (f32) SCR_H, z, 1.0f, 1.0f, c);
+    ge_v(&v[3], x, y + (f32) SCR_H, z, 0.0f, 1.0f, c);
+}
+
 // OT callback: copies the frame, then draws it back 1..4 times shifted diagonally by the level's
 // pixel offset (type 0: number of taps from the level; type 1: four taps scaled by level*0.33 plus
 // an extra fade pass for levels > 1), each pass Z-tested at the focus depth (+100 per pass).
@@ -99,9 +111,6 @@ void Filter01Render(LensEffectWork* w)
 {
     GXTexObj tex;
     Mtx44 proj;
-    Mtx mv;
-    GXColor col = { 0, 0, 0, 0 };
-    GXColor amb;
     f32 lv = level_tbl1[(u8) w->level];
     f32 z = 0.0f;
     f32 x;
@@ -117,52 +126,25 @@ void Filter01Render(LensEffectWork* w)
         return;
     }
     DCInvalidateRange(filter01_buff, 0x38000);
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
     Filter01CopyEFB(vfilter);
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
     GXInitTexObj(&tex, filter01_buff, SCR_W / 2, SCR_H / 2, 6, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(0);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 1, 1, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 1, 1, 1, 0, 2, 1);
-    GXSetChanAmbColor(4, amb);
-    GXSetNumChans(1);
-    GXLoadTexObj(&tex, 0);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 15, 15, 15, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
     x = 0.0f;
     y = 0.0f;
     cx = 0.0f;
     cy = 0.0f;
+    // PSP: GE state (GX: blend SRCALPHA/INVSRCALPHA, colour = texture, alpha = the lit vertex alpha); near: z GEQUAL, far: z LEQUAL
+    static const GeMode m_near = { GE_ALPHA, GE_Z_LE, GE_NOAT, GE_T_DECAL, 0 };
+    static const GeMode m_far = { GE_ALPHA, GE_Z_GE, GE_NOAT, GE_T_DECAL, 0 };
+    const GeMode* m = &m_far;
     switch (w->Mode) {
     case 0:
-        GXSetZMode(1, 6, 0);
+        m = &m_near;
         z = (f32) w->z;
         break;
     case 1:
-        GXSetZMode(1, 3, 0);
         z = (f32) w->z;
         break;
     default:
@@ -216,19 +198,7 @@ void Filter01Render(LensEffectWork* w)
             if (z > 65536.0f) {
                 z = 65536.0f;
             }
-            GXBegin(0x80, 0, 4);
-            GXPosition3f32(x + 0.0f, y + 0.0f, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(0.0f, 0.0f);
-            GXPosition3f32(x + (f32) SCR_W, y + 0.0f, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(1.0f, 0.0f);
-            GXPosition3f32(x + (f32) SCR_W, y + (f32) SCR_H, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(1.0f, 1.0f);
-            GXPosition3f32(x + 0.0f, y + (f32) SCR_H, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(0.0f, 1.0f);
+            Filter01Quad(m, &tex, x, y, z, 0x40);   // GX lit channel (amb = mat = vertex, no lights): 0x80 x 0x80
         }
     } else if (w->type == 1) {
         int n = 4;
@@ -258,19 +228,7 @@ void Filter01Render(LensEffectWork* w)
             if (z > 65536.0f) {
                 z = 65536.0f;
             }
-            GXBegin(0x80, 0, 4);
-            GXPosition3f32(x + 0.0f, y + 0.0f, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(0.0f, 0.0f);
-            GXPosition3f32(x + (f32) SCR_W, y + 0.0f, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(1.0f, 0.0f);
-            GXPosition3f32(x + (f32) SCR_W, y + (f32) SCR_H, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(1.0f, 1.0f);
-            GXPosition3f32(x + 0.0f, y + (f32) SCR_H, z);
-            GXColor4u8(0xFF, 0xFF, 0xFF, 0x80);
-            GXTexCoord2f32(0.0f, 1.0f);
+            Filter01Quad(m, &tex, x, y, z, 0x40);   // GX lit channel (amb = mat = vertex, no lights): 0x80 x 0x80
         }
         if (w->level > 1.0f) {
             f32 a = w->level - 1.0f;
@@ -284,19 +242,7 @@ void Filter01Render(LensEffectWork* w)
             alpha = (u8) a;
             if (a > 0.0f) {
                 Filter01CopyEFB(vfilter);
-                GXBegin(0x80, 0, 4);
-                GXPosition3f32(x + 0.25f, y + 0.25f, z);
-                GXColor4u8(0xFF, 0xFF, 0xFF, alpha);
-                GXTexCoord2f32(0.0f, 0.0f);
-                GXPosition3f32(x + (f32) SCR_W + 0.25f, y + 0.25f, z);
-                GXColor4u8(0xFF, 0xFF, 0xFF, alpha);
-                GXTexCoord2f32(1.0f, 0.0f);
-                GXPosition3f32(x + (f32) SCR_W + 0.25f, y + (f32) SCR_H + 0.25f, z);
-                GXColor4u8(0xFF, 0xFF, 0xFF, alpha);
-                GXTexCoord2f32(1.0f, 1.0f);
-                GXPosition3f32(x + 0.25f, y + (f32) SCR_H + 0.25f, z);
-                GXColor4u8(0xFF, 0xFF, 0xFF, alpha);
-                GXTexCoord2f32(0.0f, 1.0f);
+                Filter01Quad(m, &tex, x + 0.25f, y + 0.25f, z, alpha * alpha / 255);   // lit: vertex alpha squared
             }
         }
     }

@@ -479,7 +479,134 @@ void Light00_Move(cLight* pLi)
 // Picks the lights for a model: every alive, enabled light (EnableMask vs LightInfo.EnableMask, kind
 // on, not a foot-shadow type 4, SelectMask bit, non-black colour, volume hit test) up to 8, stored in
 // LightInfo.pLight; during an event only lights on event-flagged parents.
+// PSP port (2026-11-21, docs/profile.md P2): the lights that pass the model-independent tests (alive, not a foot-shadow
+// light, kind on, non-black) are gathered once per frame into a small table; each model then scans only those, in
+// index order (setModel2 read ~3 cache lines of every light for every model: 42 D-misses a call, 152 calls a frame).
+// The tests are pure, so the order of the checks does not change the result. ltabv.txt: every call compared with the
+// full scan (log: ltab).
+extern "C" u32 glue_frames_presented;
+extern "C" int glue_ltab_verify;
+extern "C" u32 re4_r2off;   // r2off.txt bit 0x1: up to 8 lights a model (GC) instead of 4 (PS2 setModel2 0x223BA0)
+// 2026-11-28: World / Radius copied too (lightHitCheck's light-side reads, two lines of each cLight a model; lights move in LightMove,
+// before the trans phase). r2off bit 0x800000: read from the light (old). ltabv.txt also counts copies that differ from the light.
+struct LTabEnt { cLight* l; u16 i; u8 EnableMask, Attribute; Vec World; f32 Radius; };
+static u32 s_ltab_stale;
+static LTabEnt s_ltab[128];   // 2026-11-27: any nArray (r100 / r103 have more than 64 works; the full scan was 7 % of r103)
+static u32 s_ltab_over, s_ltab_logged, s_ltab_n, s_ltab_frame = 0xFFFFFFFF, s_ltab_gframe, s_ltab_arr, s_ltab_bad;   // rebuilt when a frame is presented or the game frame counts on
+static void setModel2_full(cLightMgr* mgr, cModel* pMod);
+// lightHitCheckSphere / lightHitCheckBBox on the table's copy of the light (same expressions)
+static inline int lightHitCheckTab(cModel* pMod, int type, const LTabEnt* e)
+{
+    if (type == 2) {
+        if (e->Radius == 0.0f) {
+            return 1;
+        }
+        Vec p = e->World;
+        PSMTXMultVec(pMod->LightInfo.imat, &p, &p);
+        Vec* size = &pMod->LightInfo.Size;
+        f32 sx = size->x * pMod->scale.x, sy = size->y * pMod->scale.y, sz = size->z * pMod->scale.z;
+        f32 r = e->Radius;
+        return !(p.x - r > sx || p.x + r < -sx || p.z - r > sz || p.z + r < -sz || p.y - r > sy || p.y + r < -sy);
+    }
+    Vec pos;
+    Vec lpos = e->World;
+    cLightInfo* li = &pMod->LightInfo;
+    li->getPos(pMod, &pos);
+    return GetDistance3(&pos, &lpos) < li->Size.x + e->Radius || e->Radius == 0.0f;
+}
 void cLightMgr::setModel2(cModel* pMod)
+{
+    if (s_ltab_frame != glue_frames_presented || s_ltab_gframe != pG->Frame_cnt || s_ltab_arr != nArray) {
+        s_ltab_frame = glue_frames_presented;
+        s_ltab_gframe = pG->Frame_cnt;
+        s_ltab_arr = nArray;
+        s_ltab_n = 0;
+        s_ltab_over = 0;
+        for (u32 i = 0; i < nArray; i++) {
+            cLight* l = fastAt(i);
+            if ((l->be_flag & 3) != 3 || l->Id == 4 || !checkKind(l->Kind) || (l->DispCol.r | l->DispCol.g | l->DispCol.b) == 0) {
+                continue;
+            }
+            if (s_ltab_n == 128) {
+                s_ltab_over = 1;   // more qualifying lights than the table holds: the full scan
+                static int told;
+                if (!told++) {
+                    OSReport("ltab: more than 128 lights (nArray %u): full scan\n", nArray);
+                }
+                break;
+            }
+            LTabEnt* e = &s_ltab[s_ltab_n++];
+            e->l = l;
+            e->i = (u16) i;
+            e->EnableMask = l->EnableMask;
+            e->Attribute = l->Attribute;
+            e->World = l->World;
+            e->Radius = l->Radius;
+        }
+    }
+    if (s_ltab_arr != s_ltab_logged) {
+        s_ltab_logged = s_ltab_arr;
+        OSReport("ltab: nArray %u, %u lights in the table%s\n", nArray, s_ltab_n, s_ltab_over ? " (full)" : "");
+    }
+    if (s_ltab_over) {
+        setModel2_full(this, pMod);
+        return;
+    }
+    cLight* ref[8];
+    if (glue_ltab_verify) {
+        setModel2_full(this, pMod);
+        memcpy(ref, pMod->LightInfo.pLight, sizeof ref);
+    }
+    int n = 0;
+    u32 em = pMod->LightInfo.EnableMask, sel = pMod->LightInfo.SelectMask;
+    int nomask = StaFlagChk(pG, STA_NO_LIGHTMASK) || StaFlagChk(pG, STA_THERMO_GRAPH);
+    int susp = StaFlagChk(pG, STA_SUSPEND);
+    int scrAttr = pMod->id == 2 && (((cObjScr*) pMod)->Attribute & 1);
+    int type = pMod->LightInfo.getType();
+    int hitfast = !(re4_r2off & 0x800000) && type != 0;   // cylinder: the original (reads the parts)
+    memclr_asm(pMod->LightInfo.pLight, sizeof(pMod->LightInfo.pLight));
+    for (u32 k = 0; k < s_ltab_n; k++) {
+        const LTabEnt* e = &s_ltab[k];
+        cLight* l = e->l;
+        if (!(e->EnableMask & em) && ((em & 0x41) || !l->isParent(pMod))) {
+            continue;
+        }
+        if (scrAttr && (e->Attribute & 4)) {
+            continue;
+        }
+        if (e->i <= 31 && !((1 << e->i) & sel) && !nomask) {
+            continue;
+        }
+        if (glue_ltab_verify && (memcmp(&e->World, &l->World, sizeof(Vec)) || e->Radius != l->Radius) && s_ltab_stale++ < 20) {
+            OSReport("ltab: stale light copy %u frame %u\n", e->i, glue_frames_presented);
+        }
+        if (!(hitfast ? lightHitCheckTab(pMod, type, e) : lightHitCheck(pMod, l))) {
+            continue;
+        }
+        cModel* parent = l->pParent;
+        if (susp && parent != 0 && !(parent->be_flag & 0x800)) {
+            continue;
+        }
+        if (n > 7) {
+            if (DbgFlagChk(pG, DBG_LIGHT_ERR_CHECK)) {
+                pLog->warn(6, 3, "MODEL'S LIGHT OVER 8 !! [%08X]", pMod);
+            }
+            pMod->error();
+            break;
+        }
+        pMod->LightInfo.pLight[n] = l;
+        n++;
+        if (n == 4 && !(re4_r2off & 1) && !glue_ltab_verify) {
+            break;   // PSP port (2026-11-27): PS2 keeps the first four in index order (its VU1 programs light with 4; the GE has 4)
+        }
+    }
+    if (glue_ltab_verify && memcmp(ref, pMod->LightInfo.pLight, sizeof ref) && s_ltab_bad++ < 20) {
+        OSReport("ltab: mismatch model %p frame %u\n", pMod, glue_frames_presented);
+    }
+}
+
+// The original scan (more than 64 lights, and the ltabv.txt check).
+static void setModel2_full(cLightMgr* mgr, cModel* pMod)
 {
     cLight* l;
     cModel* parent;
@@ -489,8 +616,8 @@ void cLightMgr::setModel2(cModel* pMod)
     f32 pri[8];
 
     memclr_asm(pMod->LightInfo.pLight, sizeof(pMod->LightInfo.pLight));
-    for (i = 0; i < nArray; i++) {
-        l = fastAt(i);
+    for (i = 0; i < mgr->nArray; i++) {
+        l = mgr->fastAt(i);
         if ((l->be_flag & 3) != 3) {
             continue;
         }
@@ -507,7 +634,7 @@ void cLightMgr::setModel2(cModel* pMod)
         if (l->Id == 4) {
             continue;
         }
-        if (!checkKind(l->Kind)) {
+        if (!mgr->checkKind(l->Kind)) {
             continue;
         }
         if (pMod->id == 2 && (((cObjScr*) pMod)->Attribute & 1) && (l->Attribute & 4)) {
@@ -518,7 +645,7 @@ void cLightMgr::setModel2(cModel* pMod)
                 continue;
             }
         }
-        if ((*(u32*) &l->DispCol & 0xFFFFFF00) == 0) {
+        if ((l->DispCol.r | l->DispCol.g | l->DispCol.b) == 0) {
             continue;
         }
         if (!lightHitCheck(pMod, l)) {
@@ -564,7 +691,7 @@ void cLightMgr::setCloth(cModel* pMod, u32 lightNum)
         if (!(l->EnableMask & 0x10)) {
             continue;
         }
-        if ((*(u32*) &l->DispCol & 0xFFFFFF00) == 0) {
+        if ((l->DispCol.r | l->DispCol.g | l->DispCol.b) == 0) {
             continue;
         }
         if (!lightHitCheck(pMod, l)) {

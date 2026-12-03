@@ -21,6 +21,8 @@ void calcModelAddr(cModelData* data);
 void calcModelOffset(cModelData* data);
 void calcTplOffset(TEXPalette* tpl);
 void getBoundingBox(cModelData* data, cBoundingBox* bound);
+extern "C" void glue_model_probe(void* d);
+extern "C" void glue_model_unpoison(void* d);
 void drawBoundingBox(Mtx m, cBoundingBox* bound);
 int GetModelInfoNum(cModelInfo* info);
 cModelInfo* GetModelInfoAddr(cModelInfo* info, int no);
@@ -240,9 +242,7 @@ void cModel::partsMatCalc()
 
     for (p = pList; p; p = p->pList) {
         MtxPtr m = p->l_mat;
-        RotMatrix(m, &p->ang);
-        TransMatrix(m, &p->pos);
-        ScaleMatrix(m, &p->scale);
+        TransformMatrix(m, &p->ang, &p->pos, &p->scale);
         PSMTXCopy(m, p->mat);
     }
 }
@@ -397,16 +397,182 @@ void cModel::zeroPartsPosInit(Vec* vPos, Vec* vAng)
     matUpdate();
 }
 
+extern "C" int glue_scope_profile;
+extern "C" int glue_scope_begin(int id);
+extern "C" void glue_bone_caller(const void*);
+extern "C" void glue_scope_end(int id);
+
+bool re4ParentFirstPose(cModel* model)
+{
+    cParts* first = model->pList;
+    if (!(model->be_flag & 0x2000) || !VALID_PTR(first) || !VALID_PTR(first->pParent)) return false;
+    // Only a parent-first hierarchy guarantees that the final world pass
+    // won't read a matrix that would have been written by the omitted pass.
+    cParts* expected = first;
+    unsigned index = 0;
+    for (cParts* part = first; part; part = part->pList, ++expected, ++index) {
+        if (part != expected || index >= model->nParts) return false;
+        if (part->motParts.flags & 2) continue;
+        u32 parent = (u32) part->pParent;
+        if (part->pParent != model &&
+            (parent < (u32) first || parent >= (u32) part || (parent - (u32) first) % sizeof(cParts))) return false;
+    }
+    return true;
+}
+
+extern "C" int glue_pose_nonuniform;
+extern "C" u32 glue_pose_nonuniform_checks, glue_pose_nonuniform_bad;
+
+static inline Vec inversePartScale(const Vec& scale)
+{
+    const f32 x = scale.x != 0.0f ? 1.0f / scale.x : 0.0f;
+    const f32 y = scale.y == scale.x ? x : (scale.y != 0.0f ? 1.0f / scale.y : 0.0f);
+    const f32 z = scale.z == scale.x ? x : scale.z == scale.y ? y :
+                  (scale.z != 0.0f ? 1.0f / scale.z : 0.0f);
+    const Vec inverse = {x, y, z};
+    return inverse;
+}
+
+static __attribute__((noinline)) void concatScaledPart(const cCoord* parent, const f32 (*local)[4],
+                                                       f32 (*out)[4], Vec* world)
+{
+    const f32 (*matrix)[4] = parent->mat;
+    const Vec* scale = &parent->r_scale;
+    const Vec inverse = inversePartScale(*scale);
+    u32 ix, iy, iz;
+    __builtin_memcpy(&ix, &inverse.x, sizeof ix);
+    __builtin_memcpy(&iy, &inverse.y, sizeof iy);
+    __builtin_memcpy(&iz, &inverse.z, sizeof iz);
+
+#define LOAD_PART_ROWS(load) \
+    __asm__ volatile( \
+        load " C000, 0(%0)\n" load " C010, 16(%0)\n" load " C020, 32(%0)\n" \
+        load " C100, 0(%1)\n" load " C110, 16(%1)\n" load " C120, 32(%1)\n" \
+        :: "r"(matrix), "r"(local) : "memory")
+    if ((((u32)matrix | (u32)local) & 15u) == 0) {
+        LOAD_PART_ROWS("lv.q");
+    } else {
+        LOAD_PART_ROWS("ulv.q");
+    }
+#undef LOAD_PART_ROWS
+
+    // Keep the common math between the alignment-dependent loads and stores.
+    __asm__ volatile(
+        "vidt.q C030\n" "vidt.q C130\n"
+        "vdot.q S300, C000, R103\n" "vdot.q S301, C010, R103\n" "vdot.q S302, C020, R103\n"
+        "sv.s S300, 0(%0)\n" "sv.s S301, 4(%0)\n" "sv.s S302, 8(%0)\n"
+        "mtv %1, S310\n" "mtv %2, S311\n" "mtv %3, S312\n"
+        "vmul.t C000, C000, C310\n" "vmul.t C010, C010, C310\n" "vmul.t C020, C020, C310\n"
+        "vmmul.q M200, M100, M000\n"
+        "lv.s S320, 0(%4)\n" "lv.s S321, 4(%4)\n" "lv.s S322, 8(%4)\n"
+        "vmul.t C200, C200, C320\n" "vmul.t C210, C210, C320\n" "vmul.t C220, C220, C320\n"
+        "vmov.t R203, C300\n"
+        :: "r"(world), "r"(ix), "r"(iy), "r"(iz), "r"(scale) : "memory");
+
+    if (((u32)out & 15u) == 0) {
+        __asm__ volatile("sv.q C200, 0(%0)\n" "sv.q C210, 16(%0)\n" "sv.q C220, 32(%0)\n"
+                         :: "r"(out) : "memory");
+    } else {
+        __asm__ volatile("usv.q C200, 0(%0)\n" "usv.q C210, 16(%0)\n" "usv.q C220, 32(%0)\n"
+                         :: "r"(out) : "memory");
+    }
+}
+
+static __attribute__((noinline, cold)) void verifyScaledPart(const cParts* part, const cCoord* parent)
+{
+    Mtx matrix;
+    Vec world;
+    concatScaledPart(parent, part->l_mat, matrix, &world);
+    ++glue_pose_nonuniform_checks;
+    const Vec translation = {matrix[0][3], matrix[1][3], matrix[2][3]};
+    if (memcmp(&world, &part->world, sizeof world) ||
+        memcmp(&translation, &part->world, sizeof translation) ||
+        memcmp(matrix[0], part->mat[0], 3 * sizeof(f32)) ||
+        memcmp(matrix[1], part->mat[1], 3 * sizeof(f32)) ||
+        memcmp(matrix[2], part->mat[2], 3 * sizeof(f32))) {
+        ++glue_pose_nonuniform_bad;
+    }
+}
+
+static inline void updatePartWorld(cParts* p)
+{
+    Vec tmp;
+    Mtx m1;
+    Mtx m2;
+    cCoord* parent = p->pParent;
+    MtxPtr m;
+
+    if (p->motParts.flags & 2) {
+        return;
+    }
+    m = parent->mat;
+    const Vec& parentScale = parent->r_scale;
+    bool restoreTranslation = parentScale.x != parentScale.y || parentScale.y != parentScale.z;
+    if (restoreTranslation) {
+        if (glue_pose_nonuniform == 1) {
+            concatScaledPart(parent, p->l_mat, p->mat, &p->world);
+            restoreTranslation = false;
+        } else {
+            const Vec sc = inversePartScale(parentScale);
+            tmp.x = p->l_mat[0][3];
+            tmp.y = p->l_mat[1][3];
+            tmp.z = p->l_mat[2][3];
+            PSMTXMultVec(m, &tmp, &p->world);
+            // The inverse and forward scale apply to the spatial columns.
+            for (int i = 0; i < 3; i++) {
+                m1[i][0] = m[i][0] * sc.x;
+                m1[i][1] = m[i][1] * sc.y;
+                m1[i][2] = m[i][2] * sc.z;
+                m1[i][3] = m[i][3];
+            }
+            PSMTXConcat(m1, p->l_mat, p->mat);
+            for (int i = 0; i < 3; i++) {
+                p->mat[i][0] *= parentScale.x;
+                p->mat[i][1] *= parentScale.y;
+                p->mat[i][2] *= parentScale.z;
+            }
+            if (glue_pose_nonuniform == 2) {
+                verifyScaledPart(p, parent);
+            }
+        }
+    } else {
+        PSMTXConcat(m, p->l_mat, p->mat);
+        // PSP port: parent * (l_mat translation, 1) is the concat's translation column (same VFPU dot)
+        p->world.x = p->mat[0][3];
+        p->world.y = p->mat[1][3];
+        p->world.z = p->mat[2][3];
+    }
+    m = p->mat;
+    if (p->motParts.flags & 0x40000000) {
+        p->motParts.flags &= ~0x40000000;
+        const Vec& rotation = p->inv_offset;
+        // Ganado waist tracking requests this even when the offset is zero.
+        if (rotation.x != 0.0f || rotation.y != 0.0f || rotation.z != 0.0f) {
+            PSMTXRotRad(m2, 'x', rotation.x);
+            PSMTXConcat(m, m2, m);
+            PSMTXRotRad(m2, 'z', rotation.z);
+            PSMTXConcat(m, m2, m);
+            PSMTXRotRad(m2, 'y', rotation.y);
+            PSMTXConcat(m2, m, m);
+            restoreTranslation = true;
+        }
+    }
+    if (restoreTranslation) {
+        m[0][3] = p->world.x;
+        m[1][3] = p->world.y;
+        m[2][3] = p->world.z;
+    }
+    p->r_scale.x = parent->r_scale.x * p->scale.x;
+    p->r_scale.y = parent->r_scale.y * p->scale.y;
+    p->r_scale.z = parent->r_scale.z * p->scale.z;
+}
+
 // Computes every parts' world matrix from its parent (parent mat * l_mat, with non-uniform parent
 // scale removed and re-applied), applies pending addRot corrections (flag 0x40000000), stores the
 // world position and the accumulated r_scale; parts with motParts flag 2 (IK-fixed) are skipped.
 void cModel::partsWorldCalc()
 {
     cParts* p;
-    Vec tmp;
-    Vec sc;
-    Mtx m1;
-    Mtx m2;
 
     r_scale = scale;
     p = pList;
@@ -418,45 +584,12 @@ void cModel::partsWorldCalc()
         pLog->err(2, 0, "partsWorldCalc() PARENT ADDR ERR %08x", p->pParent);
         return;
     }
+    if (glue_scope_profile) glue_bone_caller(__builtin_return_address(0));
+    const int sample = glue_scope_profile && glue_scope_begin(0); // SCOPE_BONES
     for (; p; p = p->pList) {
-        cCoord* parent = p->pParent;
-        MtxPtr m;
-
-        if (p->motParts.flags & 2) {
-            continue;
-        }
-        tmp.x = p->l_mat[0][3];
-        tmp.y = p->l_mat[1][3];
-        tmp.z = p->l_mat[2][3];
-        m = parent->mat;
-        PSMTXMultVec(m, &tmp, &p->world);
-        if (parent->r_scale.x != parent->r_scale.y || parent->r_scale.y != parent->r_scale.z) {
-            sc.x = (parent->r_scale.x != 0.0f) ? 1.0f / parent->r_scale.x : 0.0f;
-            sc.y = (parent->r_scale.y != 0.0f) ? 1.0f / parent->r_scale.y : 0.0f;
-            sc.z = (parent->r_scale.z != 0.0f) ? 1.0f / parent->r_scale.z : 0.0f;
-            PSMTXScale(m1, sc.x, sc.y, sc.z);
-            PSMTXConcat(parent->mat, m1, m1);
-            PSMTXConcat(m1, p->l_mat, p->mat);
-            PSMTXScale(m1, parent->r_scale.x, parent->r_scale.y, parent->r_scale.z);
-            PSMTXConcat(p->mat, m1, p->mat);
-        } else {
-            PSMTXConcat(m, p->l_mat, p->mat);
-        }
-        m = p->mat;
-        if (p->motParts.flags & 0x40000000) {
-            p->motParts.flags &= ~0x40000000;
-            PSMTXRotRad(m2, 'x', p->inv_offset.x);
-            PSMTXConcat(m, m2, m);
-            PSMTXRotRad(m2, 'z', p->inv_offset.z);
-            PSMTXConcat(m, m2, m);
-            PSMTXRotRad(m2, 'y', p->inv_offset.y);
-            PSMTXConcat(m2, m, m);
-        }
-        TransMatrix(m, &p->world);
-        p->r_scale.x = parent->r_scale.x * p->scale.x;
-        p->r_scale.y = parent->r_scale.y * p->scale.y;
-        p->r_scale.z = parent->r_scale.z * p->scale.z;
+        updatePartWorld(p);
     }
+    if (sample) glue_scope_end(0);
     Motion.Pos_world = pos;
 }
 
@@ -1177,15 +1310,37 @@ void cModel::motionPause()
     MotionPause(this);
 }
 
+extern "C" int glue_pose_fused;
+extern "C" u32 glue_pose_fused_frame, glue_pose_fused_count;
+extern "C" u32 glue_frames_presented;
+extern "C" int glue_hokan_verify;
+void re4HashMotionPose(const cModel* model);
+
 // Rebuilds the model matrix (cCoord), all parts matrices and the light volume matrix.
 void cModel::matUpdate()
 {
     cCoord::matUpdate();
-    if (pList != NULL) {
+    if (glue_pose_fused && glue_frames_presented >= glue_pose_fused_frame &&
+        re4ParentFirstPose(this)) {
+        // A child is visited after its parent. Keep its freshly built
+        // local matrix hot and avoid copying it to world before overwriting it.
+        ++glue_pose_fused_count;
+        r_scale = scale;
+        for (cParts* part = pList; part; part = part->pList) {
+            TransformMatrix(part->l_mat, &part->ang, &part->pos, &part->scale);
+            if (part->motParts.flags & 2) {
+                PSMTXCopy(part->l_mat, part->mat);
+            } else {
+                updatePartWorld(part);
+            }
+        }
+        Motion.Pos_world = pos;
+    } else if (pList != NULL) {
         partsMatCalc();
         partsWorldCalc();
     }
     LightInfo.updateMatrix(this);
+    if (glue_hokan_verify) re4HashMotionPose(this);
 }
 
 // Parts constructor: nothing beyond cModel.
@@ -1357,7 +1512,9 @@ cModelInfo* cModInfoMgr::create(void* bin, void* tpl)
         if (d->shapeOfs != 0) {
             info->be_flag |= 2;
         }
+        glue_model_unpoison(d);
         getBoundingBox(info->model_addr, &info->bound);
+        glue_model_probe(d);   // PSP port: GC geometry size count / strip probe (gx_dl.h)
     }
     return info;
 }

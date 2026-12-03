@@ -17,15 +17,29 @@
 #include "view.h"
 #include "trans.h"
 #include "trans_lit.h"
+#include "ge_imm.h"
 
 
 int GetDrawTmpBufType();        // game/TmpBuf.cpp (C++ linkage)
+
+static void loadEffectNormalMatrix(Mtx model)
+{
+#ifdef __psp__
+    // The PSP GX shim flushes pending draws without reading the matrix.
+    GXLoadNrmMtxImm(model, 0);
+#else
+    Mtx inv;
+    PSMTXInverse(model, inv);
+    PSMTXTranspose(inv, inv);
+    GXLoadNrmMtxImm(inv, 0);
+#endif
+}
 
 void EspCommonTransShimmer(cEsp* esp, int type, u32 blur);
 void EspCommonTransNega(cEsp* esp, u32 type);
 int EspEstSetSelect(int owner, int id, int no, cEsp** out, int bNoSuspend);
 void GetPosXY(Vec* p0, Vec* p1, Vec* p2, Vec* p3, f32 u, f32 v, Vec* out);
-void Esp1b_SpTrans(cEsp* esp);
+void Esp1b_SpTrans(cEsp* esp, const GeMode* m, GXTexObj* tex, GXTexObj* mask, u32 c, const f32 (*tm)[4]);
 
 
 // The effect code converts with 3.14, not PI.
@@ -68,84 +82,188 @@ void Esp1b_SpTrans(cEsp* esp);
         }                                                                                         \
     }
 
-// Default Trans (draw) entry shared by the sprite effects: dispatches to the shimmer / nega variants,
-// otherwise draws the sprite quad (g_EspCommonDisplayList) with the effect's texture, an optional
-// mask texture in TEV stage 1, and the colour from ChannelSet.
-void EspCommonTrans(cEsp* esp)
+// PSP: GX blend factor (effect data) -> GE factor
+static const u8 esp_ge_fac[8] = { GE_ZERO, GE_ONE, GE_F_SC, GE_F_ISC, GE_F_SA, GE_F_ISA, GE_F_DA, GE_F_IDA };
+
+// PSP: the sprite draws' GE state (was CommonStateSet + the effect's GX blend): no cull, alpha > 1 (> 0x80 with
+// Tool_flg 0x100000), z LEQUAL, z write with 0x200000, the room's fog and the particle fill cap in 3D.
+void EspGeMode(cEsp* esp, GeMode* m)
 {
-    static int s_proj_type;
-    static int s_tex_no;
-    static cAnm* s_pAnm;
-    static int s_ptn_no;
-    Mtx inv;
+    m->op = esp->m_Blend_mode == 1 ? 1 : esp->m_Blend_mode == 3 ? 3 : 0;   // GX subtract: dst - src, factors ignored
+    m->src = esp->m_Blend_mode == 3 ? GE_ONE : esp_ge_fac[esp->m_Src_factor & 7];
+    m->dst = esp->m_Blend_mode == 3 ? GE_ONE : esp_ge_fac[esp->m_Dst_factor & 7];
+    m->zf = GE_Z_GE;
+    m->at = 7;
+    m->aref = esp->m_Tool_flg & 0x100000 ? 0x80 : 1;
+    m->tfx = GE_T_MODA;
+    m->fl = esp->m_Tool_flg & 0x200000 ? GE_ZW : 0;
+    if (!ESP_PARTS_SCREEN(esp)) {
+        m->fl |= GE_FOG | GE_CAP;
+    }
+}
+
+// PSP: ChannelSet's colour as the GE vertex colour (texture x colour on the GE). Tool_flg 0x40: lit by the effect
+// lights (ambient + each light's colour x intensity; the GX channel had no diffuse term), 0x40 / 0x80: colour x 4 (x 2
+// here, x 2 by the GE's colour doubling: GE_DBL), 0x20000: alpha x 4.
+extern "C" u32 re4_r2off;
+static int esp_inb, espLit_ok;   // PSP: inside EspBatchAdd; espLit valid for this run
+static f32 espLit[3];
+u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m)
+{
+    f32 r = col.r, g = col.g, b = col.b, a = col.a;
+    if (esp->m_Tool_flg & 0x40) {
+        f32 lr, lg, lb;
+        if (esp_inb && espLit_ok && !(re4_r2off & 0x200000)) {   // PSP: the light sum is constant within one ExecOt run
+            lr = espLit[0], lg = espLit[1], lb = espLit[2];
+        } else {
+        cEspSystem* sys = g_pEspSys;
+        GXColor amb = LightMgr.getEnvPtr()->AmbientEsp;
+        lr = amb.r, lg = amb.g, lb = amb.b;
+        for (int i = 0; i < sys->EspLightEnv.Light_num; i++) {
+            cLight* l = sys->EspLightEnv.LightData[i];
+            if (l != NULL) {
+                lr += l->Col.r * l->Intensity;
+                lg += l->Col.g * l->Intensity;
+                lb += l->Col.b * l->Intensity;
+            }
+        }
+        if (esp_inb) {
+            espLit[0] = lr, espLit[1] = lg, espLit[2] = lb, espLit_ok = 1;
+        }
+        }
+        r *= (lr > 255.0f ? 255.0f : lr) * (1.0f / 255.0f);
+        g *= (lg > 255.0f ? 255.0f : lg) * (1.0f / 255.0f);
+        b *= (lb > 255.0f ? 255.0f : lb) * (1.0f / 255.0f);
+    }
+    if (esp->m_Tool_flg & 0xC0) {
+        r *= 2.0f;
+        g *= 2.0f;
+        b *= 2.0f;
+        m->tfx |= GE_DBL;
+    }
+    if (esp->m_Tool_flg & 0x20000) {
+        a *= 4.0f;
+    }
+    return ge_rgba(r > 255.0f ? 255 : (u32) r, g > 255.0f ? 255 : (u32) g, b > 255.0f ? 255 : (u32) b, a > 255.0f ? 255 : (u32) a);
+}
+
+// PSP: the effect texture's GXTexObj for pattern ptn (its TLUT loaded for CI formats) and its work in *out (the
+// texture matrix, texmtx 0x1E on the GameCube, goes onto the uvs); NULL when unregistered.
+static GXTexObj* EspGeTexNoTlut(int id, int ptn, ESP_TEX_WK** out)   // EspGeTex without the TLUT load (espPrep; espEmit loads it)
+{
+    ESP_TEX_WK* w = &g_pEspSys->Esp_tex_tbl[id];
+
+    if (w->Owner == EFF_NONE) {
+        pLog->err(0, 0, "ESP : TexId[%x] no data", id);
+        return NULL;
+    }
+    *out = w;
+    return &w->pTex_obj_start[ptn];
+}
+GXTexObj* EspGeTex(int id, int ptn, ESP_TEX_WK** out)
+{
+    ESP_TEX_WK* w = &g_pEspSys->Esp_tex_tbl[id];
+
+    if (w->Owner == EFF_NONE) {
+        pLog->err(0, 0, "ESP : TexId[%x] no data", id);
+        return NULL;
+    }
+    if (w->texHdr->format - 8 <= 1) {
+        ge_imm_tlut(&w->tlut, 0);
+    }
+    *out = w;
+    return &w->pTex_obj_start[ptn];
+}
+
+// PSP: the mask texture of Tool_flg 0x4000 (TEV stage 1 on the GameCube: alpha from the mask) in *tex; NULL without one
+GXTexObj* EspGeMask(cEsp* esp, GXTexObj* tex)
+{
+    if (!(esp->m_Tool_flg & 0x4000)) {
+        return NULL;
+    }
+    int no = esp->m_MaskTex_id;
+    ESP_TEX_WK* tw = EspGetTexWk(no, 1);
+    if (tw->Owner == EFF_NONE) {
+        pLog->err(0, 0, "ESP : Mask_TexId[%x] no data", no);
+        return NULL;
+    }
+    TEXDescriptor* td = TEXGet(tw->Tpl_addr, esp->m_MaskPtn_no);
+    TEXHeader* th = td->textureHeader;
+    if (th->format == 8 || th->format == 9) {
+        GXTlutObj tlut;
+        GXInitTexObjCI(tex, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
+        GXInitTlutObj(&tlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
+        ge_imm_tlut(&tlut, 1);
+    } else {
+        GXInitTexObj(tex, th->data, th->width, th->height, th->format, 0, 0, 0);
+    }
+    return tex;
+}
+
+// Default Trans (draw) entry shared by the sprite effects: dispatches to the shimmer / nega variants,
+// otherwise draws the sprite quad (the GameCube's g_EspCommonDisplayList: unit square, uv through the texture
+// matrix) with the effect's texture, an optional mask texture and the colour from ChannelSet. PSP: GE vertices.
+// PSP port (2026-11-27, perf-steps round 2 item 7): m_Mat is diag(sx, sy, 1) plus a translation in x, y; R x m_Mat in
+// closed form instead of a full PSMTXConcat (r2off.txt bit 0x40: the concat).
+static inline void espRotDiag(Mtx r, Mtx m)
+{
+    f32 a = m[0][0], b = m[1][1], tx = m[0][3], ty = m[1][3];
+    for (int i = 0; i < 3; i++) {
+        m[i][3] = r[i][0] * tx + r[i][1] * ty + r[i][3];
+        m[i][0] = r[i][0] * a;
+        m[i][1] = r[i][1] * b;
+        m[i][2] = r[i][2];
+    }
+}
+
+// PSP port (2026-11-27): EspCommonTrans in two parts. espPrep: the CPU work (colour, matrix, texture lookup, GE mode / colour)
+// with no GE effect; espEmit: the projection and the texture slot state, the TLUT, the GE draw. EspCommonTrans runs both per
+// sprite; ExecOt's sprite runs (EspBatchAdd / EspBatchDraw) run espPrep for the whole run first, then espEmit per entry in the
+// same order (the model batch's idea: each part's code stays in the I-cache). r2off bit 0x100000: per sprite (old).
+struct EspRec {
+    cEsp* esp;
+    GXTexObj* tex;
+    GXTexObj* mask;
+    ESP_TEX_WK* tw;
+    GXTexObj mtex;
+    GeMode m;
+    u32 c;
+    int ok;   // 0: nothing to draw; 1: draw; 2: shimmer / negative (the whole EspCommonTrans in emit)
+};
+static int espAnm_id = -1;   // espAnm's last id, within one run only (texture data can change between runs)
+static int espAnm(int id, cAnm** pp)   // espPrep's texture animation: the lookup EspCommonTrans's prologue makes (same id, same result)
+{
+    int& s_id = espAnm_id;
+    static cAnm* s_p;
+    if (id != s_id) {
+        if (!EspGetAnmAddr(id, &s_p)) {
+            s_id = -1;
+            return 0;
+        }
+        s_id = id;
+    }
+    *pp = s_p;
+    return 1;
+}
+static void espPrep(cEsp* esp, EspRec* r)
+{
     f32 sx;
     f32 sy;
     f32 ox;
     f32 oy;
+    cAnm* s_pAnm;
 
-    if (esp->m_Shimmer_type != 0) {
-        EspCommonTransShimmer(esp, esp->m_Shimmer_pow, esp->m_Shimmer_type);
+    r->esp = esp;
+    r->ok = 0;
+    if (esp->m_Shimmer_type != 0 || (esp->m_Tool_flg & 0x2000)) {
+        r->ok = 2;
         return;
     }
-    if (esp->m_Tool_flg & 0x2000) {
-        EspCommonTransNega(esp, 2);
+    if (!espAnm(esp->m_Tex_id, &s_pAnm)) {
         return;
     }
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    if (OtGetPrevKind() != 8) {
-        if (ESP_PARTS_SCREEN(esp)) {
-            Mtx44 proj;
-            s_proj_type = 0;
-            C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
-            GXSetProjection(proj, 1);
-        } else {
-            s_proj_type = 1;
-            CameraCurrentProjection();
-        }
-        if (!EspGetAnmAddr(esp->m_Tex_id, &s_pAnm)) {
-            pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
-            s_tex_no = -1;
-            return;
-        }
-        EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-        s_tex_no = esp->m_Tex_id;
-        s_ptn_no = esp->m_Ptn_no;
-        esp->CommonStateSet();
-        GXClearVtxDesc();
-        GXSetVtxDesc(9, 1);
-        GXSetVtxDesc(0xA, 1);
-        GXSetVtxDesc(0xD, 1);
-        GXSetVtxAttrFmt(0, 9, 1, 1, 0);
-        GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-        GXSetVtxAttrFmt(0, 0xD, 1, 1, 0);
-    } else {
-        if (ESP_PARTS_SCREEN(esp)) {
-            if (s_proj_type != 0) {
-                Mtx44 proj;
-                s_proj_type = 0;
-                C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
-                GXSetProjection(proj, 1);
-            }
-        } else {
-            if (s_proj_type != 1) {
-                s_proj_type = 1;
-                CameraCurrentProjection();
-            }
-        }
-        if (s_tex_no != esp->m_Tex_id) {
-            if (!EspGetAnmAddr(esp->m_Tex_id, &s_pAnm)) {
-                pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
-                s_tex_no = -1;
-                return;
-            }
-        }
-        if (s_tex_no != esp->m_Tex_id || s_ptn_no != esp->m_Ptn_no) {
-            EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-            s_ptn_no = esp->m_Ptn_no;
-        }
-        s_tex_no = esp->m_Tex_id;
-    }
-    if (!esp->ChannelSet()) {
+    GXColor col;
+    if (!esp->ChannelCol(&col)) {
         return;
     }
     sx = esp->m_Size_base_x * esp->m_Size_mul;
@@ -187,7 +305,11 @@ void EspCommonTrans(cEsp* esp)
             esp->m_Mat[1][3] = -(oy * sy);
         }
         low_RotMatrix(m, &esp->m_Ang);
-        PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
+        if (re4_r2off & 0x40) {
+            PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
+        } else {
+            espRotDiag(m, esp->m_Mat);
+        }
         esp->m_Mat[0][3] += esp->m_Pos.x;
         esp->m_Mat[1][3] += esp->m_Pos.y;
         esp->m_Mat[2][3] += esp->m_Pos.z;
@@ -219,10 +341,27 @@ void EspCommonTrans(cEsp* esp)
             esp->m_Mat[1][1] = -sy;
             esp->m_Mat[1][3] = -(oy * sy);
         }
-        PSMTXRotRad(m, 'z', esp->m_Ang.z);
-        PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
-        PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m2);
-        PSMTXMultVec(m2, &esp->m_Pos, &p);
+        if (re4_r2off & 0x40) {
+            PSMTXRotRad(m, 'z', esp->m_Ang.z);
+            PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
+            PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m2);
+            PSMTXMultVec(m2, &esp->m_Pos, &p);
+        } else {
+            if (esp->m_Ang.z != 0.0f) {   // Rz x m_Mat: [c sx, -s sy, 0, c tx - s ty; s sx, c sy, 0, s tx + c ty; 0 0 1 0]
+                f32 sn = SINF(esp->m_Ang.z), cs = COSF(esp->m_Ang.z);
+                f32 a = esp->m_Mat[0][0], b = esp->m_Mat[1][1], tx = esp->m_Mat[0][3], ty = esp->m_Mat[1][3];
+                esp->m_Mat[0][0] = cs * a;
+                esp->m_Mat[0][1] = -sn * b;
+                esp->m_Mat[0][3] = cs * tx - sn * ty;
+                esp->m_Mat[1][0] = sn * a;
+                esp->m_Mat[1][1] = cs * b;
+                esp->m_Mat[1][3] = sn * tx + cs * ty;
+            }
+            Vec w;   // camera x (parent x pos): two vector transforms instead of a matrix concat
+            PSMTXMultVec(esp->parent->mat, &esp->m_Pos, &w);
+            PSMTXMultVec(pG->Camera.v_mat, &w, &p);
+            (void) m2;
+        }
         esp->m_Mat[0][3] += p.x;
         esp->m_Mat[1][3] += p.y;
         esp->m_Mat[2][3] += p.z;
@@ -253,7 +392,11 @@ void EspCommonTrans(cEsp* esp)
             esp->m_Mat[1][3] = -(oy * sy);
         }
         low_RotMatrix(m, &esp->m_Ang);
-        PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
+        if (re4_r2off & 0x40) {
+            PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
+        } else {
+            espRotDiag(m, esp->m_Mat);
+        }
         if (esp->m_Tool_flg & 0x80000) {
             Mtx m3;
             PSMTXRotRad(m3, 'y', EspGetCameraPan() * (3.1415927f / 180.0f));
@@ -265,81 +408,137 @@ void EspCommonTrans(cEsp* esp)
         PSMTXConcat(esp->parent->mat, esp->m_Mat, esp->m_Mat);
         PSMTXConcat(pG->Camera.v_mat, esp->m_Mat, esp->m_Mat);
     }
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    if (esp->m_Tool_flg & 0x4000) {
-        int no = esp->m_MaskTex_id;
-        ESP_TEX_WK* tw = EspGetTexWk(no, 1);
-        if (tw->Owner == EFF_NONE) {
-            pLog->err(0, 0, "ESP : Mask_TexId[%x] no data", no);
-        } else {
-            GXTexObj tex;
-            GXTlutObj tlut;
-            GXTexObj* pTex = &tex;
-            GXTlutObj* pTlut = &tlut;
-            TEXDescriptor* td = TEXGet(tw->Tpl_addr, esp->m_MaskPtn_no);
-            TEXHeader* th = td->textureHeader;
+    r->tex = EspGeTexNoTlut(esp->m_Tex_id, esp->m_Ptn_no, &r->tw);
+    if (r->tex == NULL) {
+        return;
+    }
+    r->mask = EspGeMask(esp, &r->mtex);
+    EspGeMode(esp, &r->m);
+    r->c = EspGeColor(esp, col, &r->m);
+    r->ok = 1;
+}
+static int espProlog(cEsp* esp)   // the projection and the texture animation slot (GE / static state), 0: no texture data
+{
+    static int s_proj_type;
+    static int s_tex_no;
+    static cAnm* s_pAnm;
 
-            if (th->format == 8 || th->format == 9) {
-                GXInitTexObjCI(pTex, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
-                GXInitTlutObj(pTlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
-                GXLoadTlut(pTlut, 1);
-            } else {
-                GXInitTexObj(pTex, th->data, th->width, th->height, th->format, 0, 0, 0);
-            }
-            GXLoadTexObj(pTex, 1);
-            GXLoadTexMtxImm(tw->_Mtx, 0x21, 1);
-            GXSetTexCoordGen(1, 1, 4, 0x21);
-            GXSetNumTevStages(2);
-            GXSetNumTexGens(2);
-            GXSetTevOrder(1, 1, 1, 4);
-            GXSetTevColorIn(1, 0xF, 0xF, 0xF, 0);
-            GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-            GXSetTevAlphaIn(1, 7, 4, 5, 7);
-            if (esp->m_Tool_flg & 0x20000) {
-                GXSetTevAlphaOp(1, 0, 0, 2, 1, 0);
-            } else {
-                GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-            }
+    if (OtGetPrevKind() != 8) {
+        if (ESP_PARTS_SCREEN(esp)) {
+            Mtx44 proj;
+            s_proj_type = 0;
+            C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
+            GXSetProjection(proj, 1);
+        } else {
+            s_proj_type = 1;
+            CameraCurrentProjection();
         }
-    }
-    {
-        // The flag word is read into a local for the first test only: with two plain reads the
-        // pre-cse jump threading merges the compares; the original kept one compare in cr7.
-        u32 sysFlags = pG->Status_flg[1];
-        if ((!(sysFlags & 0x80) && (esp->m_Tool_flg & 0x8000)) || (StaFlagChk(pG, STA_ALPHA_DRAW2) && (esp->m_Tool_flg & 0x800000))) {
-            GXSetAlphaUpdate(1);
+        if (!EspGetAnmAddr(esp->m_Tex_id, &s_pAnm)) {
+            pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
+            s_tex_no = -1;
+            return 0;
         }
-    }
-    if (esp->m_Tool_flg & 0x200000) {
-        GXSetZMode(1, 3, 1);
-        GXSetDstAlpha(1, 0);
-    }
-    if (esp->m_Tool_flg & 0x100000) {
-        GXSetAlphaCompare(4, 0x80, 1, 4, 0x80);
-    }
-    if (esp->m_Flg & 0x10) {
-        Esp1b_SpTrans(esp);
+        s_tex_no = esp->m_Tex_id;
     } else {
-        GXCallDisplayList(g_EspCommonDisplayList, 0x60);
+        if (ESP_PARTS_SCREEN(esp)) {
+            if (s_proj_type != 0) {
+                Mtx44 proj;
+                s_proj_type = 0;
+                C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
+                GXSetProjection(proj, 1);
+            }
+        } else {
+            if (s_proj_type != 1) {
+                s_proj_type = 1;
+                CameraCurrentProjection();
+            }
+        }
+        if (s_tex_no != esp->m_Tex_id) {
+            if (!EspGetAnmAddr(esp->m_Tex_id, &s_pAnm)) {
+                pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
+                s_tex_no = -1;
+                return 0;
+            }
+        }
+        s_tex_no = esp->m_Tex_id;
     }
-    if (esp->m_Tool_flg & 0x4000) {
-        GXSetNumTevStages(1);
-        GXSetNumTexGens(1);
+    return 1;
+}
+static void espEmit(EspRec* r)
+{
+    cEsp* esp = r->esp;
+    if (r->ok == 2) {
+        if (esp->m_Shimmer_type != 0) {
+            EspCommonTransShimmer(esp, esp->m_Shimmer_pow, esp->m_Shimmer_type);
+        } else {
+            EspCommonTransNega(esp, 2);
+        }
+        return;
     }
-    if (esp->m_Tool_flg & 0x200000) {
-        GXSetZMode(1, 3, 0);
-        GXSetDstAlpha(0, 0);
+    if (!espProlog(esp) || !r->ok) {
+        return;
     }
+    ESP_TEX_WK* tw = r->tw;
+    if (tw->texHdr->format - 8 <= 1) {
+        ge_imm_tlut(&tw->tlut, 0);
+    }
+    GXTexObj* tex = r->tex;
+    GXTexObj* mask = r->mask;
+    const GeMode& m = r->m;
+    u32 c = r->c;
     if (esp->m_Tool_flg & 0x100000) {
-        GXSetAlphaCompare(4, 1, 1, 4, 1);
+        Esp1b_SpTrans(esp, &m, tex, mask, c, tw->_Mtx);
+        return;
     }
-    if (esp->m_Tool_flg & 0x808000) {
-        GXSetAlphaUpdate(0);
+    static const f32 q[4][2] = { { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f }, { 0.0f, 0.0f } };   // x y; uv (x, 1 - y)
+    GeVtx* v = ge_imm(&m, GE_QUADS, 4, tex, mask);
+#ifdef RE4_ESP_QUAD_REF   // the original per-vertex transform (reference for ge_unit_quad)
+    for (int i = 0; i < 4; i++) {
+        f32 s0 = q[i][0], t0 = 1.0f - q[i][1];
+        ge_xf(&v[i], esp->m_Mat, q[i][0], q[i][1], 0.0f);
+        v[i].u = tw->_Mtx[0][0] * s0 + tw->_Mtx[0][1] * t0 + tw->_Mtx[0][2] + tw->_Mtx[0][3];
+        v[i].v = tw->_Mtx[1][0] * s0 + tw->_Mtx[1][1] * t0 + tw->_Mtx[1][2] + tw->_Mtx[1][3];
+        v[i].c = c;
     }
+#else
+    (void) q;
+    if (v) {
+        ge_unit_quad(v, esp->m_Mat, tw->_Mtx, c);
+    }
+#endif
+}
+
+
+void EspCommonTrans(cEsp* esp)
+{
+    EspRec r;
+    espAnm_id = -1;
+    espPrep(esp, &r);
+    espEmit(&r);
+}
+
+#define ESP_BATCH 256
+static EspRec esp_b[ESP_BATCH];
+static int esp_bn, esp_bcur;
+void EspBatchReset()
+{
+    esp_bn = esp_bcur = 0;
+    espAnm_id = -1;
+    espLit_ok = 0;
+}
+int EspBatchAdd(void* p)   // 0: the run is full
+{
+    if (esp_bn >= ESP_BATCH) {
+        return 0;
+    }
+    esp_inb = 1;
+    espPrep((cEsp*) p, &esp_b[esp_bn++]);
+    esp_inb = 0;
+    return 1;
+}
+void EspBatchDraw()
+{
+    espEmit(&esp_b[esp_bcur++]);
 }
 
 // Heat shimmer sprite: the frame is copied into a texture and drawn back through an indirect
@@ -356,10 +555,11 @@ void EspCommonTransShimmer(cEsp* esp, int u_pow, u32 Blur_type)
         {0.0f, 0.0029762f, -0.167f, 0.0f},
         {0.0f, 0.0f, 1.0f, 0.0f},
     };
+    u32 EspGeChanCol(cEsp* esp, GXColor col);   // esp01.cpp
+    void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
     Mtx44 proj;
-    Mtx inv;
     cAnm* anm;
-    GXColor fog;
+    GXColor col;
     f32 sx;
     f32 sy;
     f32 ox;
@@ -367,29 +567,17 @@ void EspCommonTransShimmer(cEsp* esp, int u_pow, u32 Blur_type)
     f32 x0;
     f32 y0;
     f32 z;
-    f32 zero;
-    f32 s0;
-    f32 s1;
-    f32 t0;
-    f32 t1;
     f32 ofs;
-    f32 scale;
-    u8 stages;
-    int texGens;
     int copyOk;
     void* buf;
 
-    scale = (f32) u_pow * (1.0f / 32.0f) + 1.0f;
-    if (!esp->ChannelSet()) {
+    if (!esp->ChannelCol(&col)) {
         return;
     }
     if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
         pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
         return;
     }
-    GXSetCullMode(0);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetZMode(1, 3, 0);
     CameraCurrentProjection();
     if (ESP_PARTS_SCREEN(esp)) {
         PSMTXIdentity(esp->m_Mat);
@@ -417,27 +605,17 @@ void EspCommonTransShimmer(cEsp* esp, int u_pow, u32 Blur_type)
         PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m);
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
+    // PSP: GE state: the screen copy x the ChannelSet colour (TEV scale 1), alpha from the colour (x the mask), alpha >
+    // 1, z LEQUAL without write, no fog (GXSetFog off on the GameCube)
+    GeMode m;
+    EspGeMode(esp, &m);
+    m.aref = 1;
+    m.fl = 0;
     sx = esp->m_Size_base_x * esp->m_Size_mul;
     sy = esp->m_Size_base_y * esp->m_Size_mul;
     ox = -anm->Cx;
     oy = (f32) anm->Cy;
     z = 1.0f;
-    zero = 0.0f;
     if (ox == 0.0f) {
         ox = -anm->Width * 0.5f;
     }
@@ -446,14 +624,8 @@ void EspCommonTransShimmer(cEsp* esp, int u_pow, u32 Blur_type)
     }
     x0 = ox * sx / anm->Width;
     y0 = oy * sy / anm->Height;
-    ESP_TEXCOORD_SET()
     GXTexObj tex;
-    f32 indMtx[2][3];
-    f32 dot;
-    texGens = 0;
     copyOk = 1;
-    fog.r = fog.g = fog.b = fog.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
     if (esp->m_Tool_flg & 0x1000) {
         if (GetDrawTmpBufType() == 2) {
             copyOk = 0;
@@ -478,7 +650,6 @@ void EspCommonTransShimmer(cEsp* esp, int u_pow, u32 Blur_type)
         GXInvalidateTexAll();
     }
     GXInitTexObj(&tex, buf, (u32) Screen.width / 2, (u32) ((f32) ((u32) Screen.height / 2) - ofs), 6, 0, 0, 0);
-    GXLoadTexObj(&tex, 1);
     g_Get_tex_obj = tex;
     Mtx tm;
     Mtx pm;
@@ -488,154 +659,33 @@ void EspCommonTransShimmer(cEsp* esp, int u_pow, u32 Blur_type)
         } else {
             PSMTXConcat(Matrix2, esp->m_Mat, tm);
         }
-        GXLoadTexMtxImm(tm, 0x1E, 1);
-        GXSetTexCoordGen(texGens, 1, 0, 0x1E);
     } else {
         C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.6666667f, 0.5f, 0.5f);
         PSMTXConcat(pm, esp->m_Mat, tm);
-        GXLoadTexMtxImm(tm, 0x1E, 0);
-        GXSetTexCoordGen(texGens, 0, 0, 0x1E);
     }
-    texGens++;
-    GXSetNumIndStages(1);
-    GXSetTexCoordGen(texGens, 1, 4, 0x3C);
-    texGens++;
-    GXSetIndTexOrder(0, 1, 0);
-    GXSetIndTexCoordScale(0, 0, 0);
-    if (ESP_PARTS_SCREEN(esp)) {
-        dot = 2500.0f;
-    } else {
-        Vec dir;
-        Vec d;
-        Vec p;
-        CAMERA* cam;
-
-        if (esp->parent != pEffParentWorld) {
-            PSMTXMultVec(esp->parent->mat, &esp->m_Pos, &p);
-        } else {
-            p = esp->m_Pos;
-        }
-        cam = &pG->Camera;
-        dir.x = cam->param.Target.x - cam->param.Campos.x;
-        dir.y = cam->param.Target.y - cam->param.Campos.y;
-        dir.z = cam->param.Target.z - cam->param.Campos.z;
-#line 865 "D:/Bio4/Prog/esp_sub.cpp"
-        VECNormalize(&dir, &dir);
-        d.x = p.x - cam->param.Campos.x;
-        d.y = p.y - cam->param.Campos.y;
-        d.z = p.z - cam->param.Campos.z;
-        dot = PSVECDotProduct(&dir, &d);
+    // TODO PSP: the indirect warp (the sprite texture offsetting the copy's uvs; strength from Col_a, u_pow and the
+    // camera distance, mode Blur_type) has no GE equivalent; the draw samples an EFB copy and is skipped in the GE
+    // path anyway.
+    if (Blur_type - 1 > 2) {
+        pLog->err(0, 0, "ESP_SHIMMER : BLUR_TYPE[%x] invalid", Blur_type);
     }
-    if (dot < 1500.0f) {
-        dot = 1500.0f;
+    GXTexObj mtex;
+    GXTexObj* mask = EspGeMask(esp, &mtex);   // PSP: shares the copy's uvs (TODO: its own uvs are lost)
+    if (mask != NULL && (esp->m_Tool_flg & 0x20000)) {
+        col.a = col.a > 63 ? 255 : col.a * 4;
     }
-    if (Blur_type != 3) {
-        indMtx[1][1] = indMtx[0][0] = esp->m_Col_a * (1.0f / 255.0f) * 0.04f * 1000.0f / dot * scale;
-        indMtx[0][1] = 0.0f;
-        indMtx[0][2] = 0.0f;
-        indMtx[1][0] = 0.0f;
-        indMtx[1][2] = 0.0f;
-    } else {
-        static f32 prm1 = 0.5f;
-        static f32 prm2 = 0.0f;
-        static f32 prm3 = 0.0f;
-        static f32 prm4 = Screen.height * 0.5f / Screen.width;
-
-        indMtx[0][0] = prm1;
-        indMtx[0][1] = prm2;
-        indMtx[0][2] = 0.0f;
-        indMtx[1][0] = prm3;
-        indMtx[1][1] = prm4;
-        indMtx[1][2] = 0.0f;
+    m.tfx = mask != NULL ? GE_T_MODA : GE_T_MOD;
+    u32 c = EspGeChanCol(esp, col);
+    int proj3d = !ESP_PARTS_SCREEN(esp);
+    static const f32 q[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+    GeVtx* v = ge_imm(&m, GE_QUADS, 4, &tex, mask);
+    for (int i = 0; i < 4; i++, v++) {
+        f32 px = x0 + sx * q[i][0];
+        f32 py = y0 - sy * q[i][1];
+        ge_xf(v, esp->m_Mat, px, py, z);
+        EspGeTexGen(v, tm, proj3d, px, py, z);
+        v->c = c;
     }
-    GXSetIndTexMtx(1, indMtx, 1);
-    {
-        u8 signedOfs;
-        u8 replace;
-
-        switch (Blur_type) {
-        case 1:
-            signedOfs = 0;
-            replace = 0;
-            break;
-        case 2:
-            signedOfs = 1;
-            replace = 0;
-            break;
-        case 3:
-            signedOfs = 0;
-            replace = 1;
-            break;
-        default:
-            pLog->err(0, 0, "ESP_SHIMMER : BLUR_TYPE[%x] invalid", Blur_type);
-            signedOfs = 0;
-            replace = 1;
-            break;
-        }
-        stages = 1;
-        GXSetTevIndWarp(0, 0, signedOfs, replace, 1);
-    }
-    GXSetTevOrder(0, 0, 1, 4);
-    GXSetTevColorIn(0, 0xF, 8, 0xA, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    if (esp->m_Tool_flg & 0x4000) {
-        int no = esp->m_MaskTex_id;
-        ESP_TEX_WK* tw = EspGetTexWk(no, 1);
-        if (tw->Owner == EFF_NONE) {
-            pLog->err(0, 0, "ESP : Mask_TexId[%x] no data", no);
-        } else {
-            GXTexObj tex2;
-            GXTexObj* pTex = &tex2;
-            GXTlutObj* pTlut = (GXTlutObj*) indMtx;
-            TEXDescriptor* td = TEXGet(tw->Tpl_addr, esp->m_MaskPtn_no);
-            TEXHeader* th = td->textureHeader;
-
-            if (th->format == 8 || th->format == 9) {
-                GXInitTexObjCI(pTex, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
-                GXInitTlutObj(pTlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
-                GXLoadTlut(pTlut, 1);
-            } else {
-                GXInitTexObj(pTex, th->data, th->width, th->height, th->format, 0, 0, 0);
-            }
-            GXLoadTexObj(pTex, 2);
-            GXLoadTexMtxImm(tw->_Mtx, 0x21, 1);
-            GXSetTexCoordGen(texGens, 1, 4, 0x21);
-            GXSetTevOrder(1, texGens, 2, 4);
-            GXSetTevColorIn(1, 0xF, 0xF, 0xF, 0);
-            GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-            GXSetTevAlphaIn(1, 7, 4, 5, 7);
-            if (esp->m_Tool_flg & 0x20000) {
-                GXSetTevAlphaOp(1, 0, 0, 2, 1, 0);
-            } else {
-                GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-            }
-            stages = 2;
-            texGens++;
-        }
-    }
-    GXSetNumTevStages(stages);
-    GXSetNumTexGens(texGens);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x0, y0, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s0, t0);
-    GXPosition3f32(x0 + sx, y0, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s1, t0);
-    GXPosition3f32(x0 + sx, y0 - sy, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s1, t1);
-    GXPosition3f32(x0, y0 - sy, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s0, t1);
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(0);
-    GXSetNumIndStages(0);
-    GXSetTevDirect(0);
-    GXSetTevDirect(1);
-    LightMgr.setFog();
 }
 
 // Frame-buffer sprite: the frame is copied into a texture and drawn on the sprite quad,
@@ -647,10 +697,11 @@ void EspCommonTransNega(cEsp* esp, u32 type)
         {0.0f, 0.0029762f, -0.167f, 0.0f},
         {0.0f, 0.0f, 1.0f, 0.0f},
     };
+    u32 EspGeChanCol(cEsp* esp, GXColor col);   // esp01.cpp
+    void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
     Mtx44 proj;
-    Mtx inv;
     cAnm* anm;
-    GXColor fog;
+    GXColor col;
     void* buf;
     f32 sx;
     f32 sy;
@@ -659,13 +710,8 @@ void EspCommonTransNega(cEsp* esp, u32 type)
     f32 x0;
     f32 y0;
     f32 z;
-    f32 zero;
-    f32 s0;
-    f32 s1;
-    f32 t0;
-    f32 t1;
 
-    if (!esp->ChannelSet()) {
+    if (!esp->ChannelCol(&col)) {
         return;
     }
     if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
@@ -700,27 +746,17 @@ void EspCommonTransNega(cEsp* esp, u32 type)
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
     GXTexObj tex;
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    esp->CommonStateSet();
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
+    // PSP: GE state: alpha > 1, z LEQUAL without write, no fog (GXSetFog off on the GameCube)
+    GeMode m;
+    EspGeMode(esp, &m);
+    m.aref = 1;
+    m.tfx = GE_T_MOD;
+    m.fl = 0;
     sx = esp->m_Size_base_x * esp->m_Size_mul;
     sy = esp->m_Size_base_y * esp->m_Size_mul;
     ox = -anm->Cx;
     oy = (f32) anm->Cy;
     z = 1.0f;
-    zero = 0.0f;
     if (ox == 0.0f) {
         ox = -anm->Width * 0.5f;
     }
@@ -729,9 +765,6 @@ void EspCommonTransNega(cEsp* esp, u32 type)
     }
     x0 = ox * sx / anm->Width;
     y0 = oy * sy / anm->Height;
-    ESP_TEXCOORD_SET()
-    fog.r = fog.g = fog.b = fog.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
     buf = GetDrawTmpBufAddr(3);
     if (buf == NULL) {
         pLog->warn(0, 0, "Esp0d() : not enough memory");
@@ -744,70 +777,28 @@ void EspCommonTransNega(cEsp* esp, u32 type)
     GXPixModeSync();
     GXInvalidateTexAll();
     GXInitTexObj(&tex, buf, (u32) Screen.width / 2, (u32) ((f32) ((u32) Screen.height / 2) - ofs), 6, 0, 0, 0);
-    GXLoadTexObj(&tex, 1);
-    if (ESP_PARTS_SCREEN(esp)) {
-        Mtx tm;
-
+    Mtx tm;
+    int proj3d = !ESP_PARTS_SCREEN(esp);
+    if (!proj3d) {
         PSMTXConcat(Matrix, esp->m_Mat, tm);
-        GXLoadTexMtxImm(tm, 0x1E, 1);
-        GXSetTexCoordGen(0, 1, 0, 0x1E);
     } else {
-        Mtx tm;
         Mtx pm;
 
         C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.6666667f, 0.5f, 0.5f);
         PSMTXConcat(pm, esp->m_Mat, tm);
-        GXLoadTexMtxImm(tm, 0x1E, 0);
-        GXSetTexCoordGen(0, 0, 0, 0x1E);
     }
-    GXSetTevOrder(0, 0, 1, 4);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 8);
-    switch (type) {
-    case 0:
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        break;
-    case 1:
-        GXSetTevColorOp(0, 0, 0, 1, 1, 0);
-        break;
-    case 2:
-        GXSetTevColorOp(0, 0, 0, 2, 1, 0);
-        break;
+    // TODO PSP: approximated as copy x colour. The GameCube drew colour x (1 - copy x 1/2/4 (type)) with the alpha of
+    // the sprite's own texture (TEV stage 2): no GE equivalent. The draw samples an EFB copy and is skipped anyway.
+    u32 c = EspGeChanCol(esp, col);
+    static const f32 q[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+    GeVtx* v = ge_imm(&m, GE_QUADS, 4, &tex, 0);
+    for (int i = 0; i < 4; i++, v++) {
+        f32 px = x0 + sx * q[i][0];
+        f32 py = y0 - sy * q[i][1];
+        ge_xf(v, esp->m_Mat, px, py, z);
+        EspGeTexGen(v, tm, proj3d, px, py, z);
+        v->c = c;
     }
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXSetTevOrder(1, 0xFF, 0xFF, 4);
-    GXSetTevColorIn(1, 0xA, 0xF, 0, 0xF);
-    GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(1, 7, 7, 7, 5);
-    GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-    GXSetNumTexGens(2);
-    GXSetTexCoordGen(1, 1, 4, 0x3C);
-    GXSetNumTevStages(2);
-    GXSetTevOrder(2, 1, 0, 4);
-    GXSetTevColorIn(2, 0xF, 0xF, 0xF, 0);
-    GXSetTevColorOp(2, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(2, 7, 0, 4, 7);
-    GXSetTevAlphaOp(2, 0, 0, 0, 1, 0);
-    GXSetNumTevStages(3);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x0, y0, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s0, t0);
-    GXPosition3f32(x0 + sx, y0, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s1, t0);
-    GXPosition3f32(x0 + sx, y0 - sy, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s1, t1);
-    GXPosition3f32(x0, y0 - sy, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s0, t1);
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(0);
-    GXSetNumIndStages(0);
-    GXSetTevDirect(0);
-    GXSetTevDirect(1);
-    LightMgr.setFog();
 }
 
 // Base move: only reached for an id without its own class; logs the id.
@@ -970,10 +961,6 @@ int cEsp::AnmMove()
 int cEsp::ChannelSet()
 {
     GXColor col;
-    GXColor fin;
-    Vec p;
-    Vec dir;
-    Vec d;
     cEspSystem* sys = g_pEspSys;
 
     if (m_Tool_flg & 0x40) {
@@ -992,6 +979,20 @@ int cEsp::ChannelSet()
         GXSetNumChans(1);
         GXSetChanCtrl(4, 0, 0, 0, 0, 0, 2);
     }
+    int ret = ChannelCol(&col);
+    GXSetChanMatColor(4, col);
+    return ret;
+}
+
+// PSP: ChannelSet's colour without the GX state: 1 when its alpha is not zero
+int cEsp::ChannelCol(GXColor* out)
+{
+    GXColor col;
+    GXColor fin;
+    Vec p;
+    Vec dir;
+    Vec d;
+
     if (m_Flg & 1) {
         col.r = (u8) (m_Col_r * m_Col_a * (1.0f / 255.0f));
         col.g = (u8) (m_Col_g * m_Col_a * (1.0f / 255.0f));
@@ -1023,8 +1024,16 @@ int cEsp::ChannelSet()
         dir.x = cam->param.Target.x - cam->param.Campos.x;
         dir.y = cam->param.Target.y - cam->param.Campos.y;
         dir.z = cam->param.Target.z - cam->param.Campos.z;
+        // PSP port (2026-11-27, PS2 ColorSet reads a ready direction): normalized once per camera; r2off bit 0x10: every sprite
+        static Vec s_raw, s_dir;
+        if ((re4_r2off & 0x10) || dir.x != s_raw.x || dir.y != s_raw.y || dir.z != s_raw.z) {
+            s_raw = dir;
 #line 1798 "D:/Bio4/Prog/esp_sub.cpp"
-        VECNormalize(&dir, &dir);
+            VECNormalize(&dir, &dir);
+            s_dir = dir;
+        } else {
+            dir = s_dir;
+        }
         d.x = p.x - cam->param.Campos.x;
         d.y = p.y - cam->param.Campos.y;
         d.z = p.z - cam->param.Campos.z;
@@ -1040,14 +1049,8 @@ int cEsp::ChannelSet()
             }
         }
     }
-    GXSetChanMatColor(4, col);
-    {
-        int ret = 0;
-        if (col.a != 0) {
-            ret = 1;
-        }
-        return ret;
-    }
+    *out = col;
+    return col.a != 0;
 }
 
 // Transforms position, speed and acceleration by m (world attachment); with Tool_flg bit 0 also
@@ -1500,34 +1503,19 @@ struct Esp1bSpWork {
 
 // Draws esp1b's deformed sprite: the unit quad with the three corner offsets of Esp1bSpWork,
 // subdivided div x div, as textured quads with an up normal.
-void Esp1b_SpTrans(cEsp* esp)
+void Esp1b_SpTrans(cEsp* esp, const GeMode* m, GXTexObj* tex, GXTexObj* mask, u32 c, const f32 (*tm)[4])
 {
     static Vec p0;
     static Vec p1;
     static Vec p2;
     static Vec p3;
     static Vec ret;
-    Esp1bSpWork* w = (Esp1bSpWork*) &esp->pad_EC[0xC];
+    Esp1bSpWork* w = (Esp1bSpWork*) ((u8*)esp + sizeof(cEsp));   // PSP port: cEsp1b::m_Free follows cEsp (0xF8); pad_EC[0xC] is 0xFC under gcc (div read from Vec0.x: hang / overrun, r214, 2026-11-20)
     u32 div;
     u32 i;
     u32 j;
     f32 step;
-    f32 u;
-    f32 u1;
-    f32 v;
-    f32 v1;
-    f32 tu;
-    f32 tu1;
-    f32 tv;
-    f32 tv1;
 
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
     div = w->div;
     p0.x = 0.0f;
     p0.y = 1.0f;
@@ -1541,47 +1529,24 @@ void Esp1b_SpTrans(cEsp* esp)
     p3.x = w->p3.x + 0.0f;
     p3.y = w->p3.y + 0.0f;
     p3.z = w->p3.z + 1.0f;
-    GXBegin(0x80, 0, div * 4 * div);
-    step = 1.0f / (f32) div;
-    v = 0.0f;
-    tv = 0.0f;
-    for (i = 0; i < div; i++) {
-        v1 = v + step;
-        tv1 = tv + step;
-        u = 0.0f;
-        tu = 0.0f;
-        for (j = 0; j < div; j++) {
-            u1 = u + step;
-            tu1 = tu + step;
-            GetPosXY(&p0, &p1, &p2, &p3, u, v, &ret);
-            GXPosition3f32(ret.x, ret.y, ret.z);
-            GXNormal3s8(0, 1, 0);
-            GXTexCoord2f32(tu, tv);
-            GetPosXY(&p0, &p1, &p2, &p3, u1, v, &ret);
-            GXPosition3f32(ret.x, ret.y, ret.z);
-            GXNormal3s8(0, 1, 0);
-            GXTexCoord2f32(tu1, tv);
-            GetPosXY(&p0, &p1, &p2, &p3, u1, v1, &ret);
-            GXPosition3f32(ret.x, ret.y, ret.z);
-            GXNormal3s8(0, 1, 0);
-            GXTexCoord2f32(tu1, tv1);
-            GetPosXY(&p0, &p1, &p2, &p3, u, v1, &ret);
-            GXPosition3f32(ret.x, ret.y, ret.z);
-            GXNormal3s8(0, 1, 0);
-            GXTexCoord2f32(tu, tv1);
-            u = u1;
-            tu = tu1;
-        }
-        v += step;
-        tv += step;
+    if (div == 0 || div > 64) {
+        return;
     }
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 1, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 1, 0);
+    step = 1.0f / (f32) div;
+    for (i = 0; i < div; i++) {   // PSP: a row of quads per call; uvs through the texture matrix (texmtx 0x1E)
+        GeVtx* v = ge_imm(m, GE_QUADS, div * 4, tex, mask);
+        for (j = 0; j < div; j++) {
+            static const u8 k[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+            for (int n = 0; n < 4; n++, v++) {
+                f32 u = (j + k[n][0]) * step, t = (i + k[n][1]) * step;
+                GetPosXY(&p0, &p1, &p2, &p3, u, t, &ret);
+                ge_xf(v, esp->m_Mat, ret.x, ret.y, ret.z);
+                v->u = tm[0][0] * u + tm[0][1] * t + tm[0][2] + tm[0][3];
+                v->v = tm[1][0] * u + tm[1][1] * t + tm[1][2] + tm[1][3];
+                v->c = c;
+            }
+        }
+    }
 }
 
 // The split object's .sdata is padded to 8 bytes.

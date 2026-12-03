@@ -9,6 +9,7 @@
 #include "db_log.h"
 #include "trans_ot.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Captured-screen overlay: Filter0bCapture copies the frame buffer to a half-size texture that
 // is blended back with filter0b_alpha (once per SetAlpha) inside the letterbox area.
@@ -99,79 +100,40 @@ void Filter0bGetEFB(int div, int div2)
 void Filter0bRender()
 {
     DCInvalidateRange(filter0b_buff, 0x38000);
-    GXColor col = { 0, 0, 0, 0 };
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
     GXSetScissor(0, 56, SCR_W, SCR_H - 111);
     Filter0bDrawBuffer();
     SetScissorState();
     LightMgr.setFog();
 }
 
-// Draws the capture buffer as a screen quad (letterboxed) with the given alpha.
+// Draws the capture buffer as a screen quad (letterboxed) with the given alpha. PSP: GE vertices
+// (GX: blend SRCALPHA/INVSRCALPHA, no z, colour = texture, alpha = vertex).
 void Filter0bGXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, f32 ofs, int div)
 {
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_DECAL, 0 };
     GXTexObj tex;
+    u32 c = ge_rgba(0xFF, 0xFF, 0xFF, (u8) alpha);
 
     GXInitTexObj(&tex, filter0b_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 6, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x - ofs, y - ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s + ofs, y - ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s + ofs, y + (f32) SCR_H / s + ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 1.0f);
-    GXPosition3f32(x - ofs, y + (f32) SCR_H / s + ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 1.0f);
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &tex, 0);
+    ge_v(&q[0], x - ofs, y - ofs, z, u, v, c);
+    ge_v(&q[1], x + (f32) SCR_W / s + ofs, y - ofs, z, u + 1.0f, v, c);
+    ge_v(&q[2], x + (f32) SCR_W / s + ofs, y + (f32) SCR_H / s + ofs, z, u + 1.0f, v + 1.0f, c);
+    ge_v(&q[3], x - ofs, y + (f32) SCR_H / s + ofs, z, u, v + 1.0f, c);
 }
 
 // Draws the captured frame once with filter0b_alpha and clears the alpha.
 void Filter0bDrawBuffer()
 {
     Mtx44 proj;
-    Mtx mv;
-    GXColor amb = { 0, 0, 0, 0 };
     f32 y = 0.0f;
     f32 z;
     u8 a;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(0);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 0, 1, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 0, 1, 1, 0, 2, 1);
-    GXSetChanAmbColor(4, amb);
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 15, 15, 15, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
     y = 0.0f;
-    GXSetZMode(0, 6, 0);
     z = 65530.0f;
     a = filter0b_alpha;
     filter0b_alpha = 0;

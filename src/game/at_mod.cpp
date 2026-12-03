@@ -110,6 +110,40 @@ void YarareAddCube(cEm* em, YARARE_INFO* box, f32 x, f32 y, f32 z, f32 w, f32 h,
 // body's world position (m_flag 0x200, non-zero radius), pushes `em` against every other
 // character and then every object (__em_at_core), stores the old positions and recomputes the
 // parts world positions. A body without collision only marks m_stat bit0.
+// PSP (2026-11-13): the active characters and objects are collected into arrays. EmAtCheck runs for every
+// character and walked both active lists three times (village: 50 characters, 246 objects, none collidable): ~22k list
+// nodes a frame, 9 % of the device frame (dev_27). The collidable ones (the original's test) are kept; the arrays are
+// rebuilt each frame and when any list link or head changes (re4_unit_link_gen), and each call tests them again. A unit
+// that turns collidable later in the frame joins the next frame. 2026-11-20: the be_flag filter is gone (not in the
+// original; enemies were seen inside Leon), and every active unit in the arrays cost 6.5 ms on the device (dev_147).
+// Over AT_MAX of a kind: the old walk.
+#define AT_MAX 512
+static cModel* atEm[AT_MAX];
+static cModel* atObj[AT_MAX];
+static int atNe, atNo;
+static u32 atFrame = ~0u, atGen;
+static void *atHe, *atHo;   // list heads: a head change is not a setNext
+extern "C" u32 re4_unit_link_gen;
+static inline int atOn(cModel* m) { return (m->atari.m_flag & 0x200) && m->atari.m_radius2 != 0.0f; }
+static int atCollect()
+{
+    u32 f = pG->Frame_cnt;   // the game's loop count (also ticks without a GX frame: loads, dialogs)
+    if (f != atFrame || atGen != re4_unit_link_gen || atHe != (void*) EmMgr.getActiveWork() || atHo != (void*) ObjMgr.getActiveWork()) {
+        atFrame = f;
+        atGen = re4_unit_link_gen;
+        atHe = EmMgr.getActiveWork();
+        atHo = ObjMgr.getActiveWork();
+        atNe = atNo = 0;
+        for (cEm* m = EmMgr.getActiveWork(); m != 0; m = EmMgr.getNext(m)) {
+            if (atOn(m) && atNe++ < AT_MAX) atEm[atNe - 1] = m;
+        }
+        for (cObj* o = ObjMgr.getActiveWork(); o != 0; o = ObjMgr.getNext(o)) {
+            if (atOn(o) && atNo++ < AT_MAX) atObj[atNo - 1] = o;
+        }
+    }
+    return atNe <= AT_MAX && atNo <= AT_MAX;
+}
+
 void EmAtCheck(cModel* pMod)
 {
     cEm* m;
@@ -120,6 +154,18 @@ void EmAtCheck(cModel* pMod)
         return;
     }
     pMod->atari.getPos(pMod, &pMod->atari.m_Pos);
+    if (atCollect()) {
+        int i;
+        for (i = 0; i < atNe; i++) if (atOn(atEm[i])) atEm[i]->atari.getPos(atEm[i], &atEm[i]->atari.m_Pos);
+        for (i = 0; i < atNe; i++) if (atEm[i] != pMod && atOn(atEm[i])) __em_at_core(pMod, atEm[i]);
+        for (i = 0; i < atNe; i++) if (atOn(atEm[i])) atEm[i]->atari.m_oldPos = atEm[i]->atari.m_Pos;
+        for (i = 0; i < atNo; i++) if (atOn(atObj[i])) atObj[i]->atari.getPos(atObj[i], &atObj[i]->atari.m_Pos);
+        for (i = 0; i < atNo; i++) if (atObj[i] != pMod && atOn(atObj[i])) __em_at_core(pMod, atObj[i]);
+        for (i = 0; i < atNo; i++) if (atOn(atObj[i])) atObj[i]->atari.m_oldPos = atObj[i]->atari.m_Pos;
+        PartsWorldPosCalc(pMod);
+        pMod->atari.m_stat &= ~1;
+        return;
+    }
     for (m = EmMgr.getActiveWork(); m != 0; m = EmMgr.getNext(m)) {
         if ((m->atari.m_flag & 0x200) && m->atari.m_radius2 != 0.0f) {
             m->atari.getPos(m, &m->atari.m_Pos);
@@ -271,73 +317,30 @@ u32 At_em_rect_rect_ck(cModel* pMod, cModel* pMod2)
     return ret;
 }
 
-// Box vs box with rotation: tests pMod's four corners against pMod2's box and pushes it out of
-// the deepest one.
+// Keep RotVector's arithmetic and corner order, sharing the rotation across the four corners.
+static void bodyBoxCorners(cModel* model, Vec corners[4])
+{
+    Mtx rotation;
+    low_RotMatrix(rotation, &model->ang);
+    const f32 rx = model->atari.m_radius;
+    const f32 rz = model->atari.m_radius2;
+    for (int i = 0; i < 4; i++) {
+        Vec v = {i < 2 ? rx : -rx, 0.0f, i == 0 || i == 3 ? rz : -rz};
+        PSVECAdd(&v, &model->atari.m_offset, &v);
+        PSMTXMultVec(rotation, &v, &v);
+        PSVECAdd(&v, &model->pos, &corners[i]);
+    }
+}
+
+// Tests the two rotated collision boxes for overlap.
 int em_rect2_ck_sub(cModel* pMod, cModel* pMod2)
 {
-    Vec v;
-    Vec ra[4];
-    Vec rb[4];
+    Vec ra[4], rb[4];
     cAtariInfo* ia = &pMod->atari;
     cAtariInfo* ib = &pMod2->atari;
     int ret;
-
-    {
-        f32 rx = ia->m_radius;
-        f32 rz = ia->m_radius2;
-        v.x = rx;
-        v.y = 0.0f;
-        v.z = rz;
-        PSVECAdd(&v, &ia->m_offset, &v);
-        RotVector(&v, &pMod->ang, &v);
-        PSVECAdd(&v, &pMod->pos, &ra[0]);
-        v.x = rx;
-        v.y = 0.0f;
-        v.z = -rz;
-        PSVECAdd(&v, &ia->m_offset, &v);
-        RotVector(&v, &pMod->ang, &v);
-        PSVECAdd(&v, &pMod->pos, &ra[1]);
-        v.x = -rx;
-        v.y = 0.0f;
-        v.z = -rz;
-        PSVECAdd(&v, &ia->m_offset, &v);
-        RotVector(&v, &pMod->ang, &v);
-        PSVECAdd(&v, &pMod->pos, &ra[2]);
-        v.x = -rx;
-        v.y = 0.0f;
-        v.z = rz;
-        PSVECAdd(&v, &ia->m_offset, &v);
-        RotVector(&v, &pMod->ang, &v);
-        PSVECAdd(&v, &pMod->pos, &ra[3]);
-    }
-    {
-        f32 rx = ib->m_radius;
-        f32 rz = ib->m_radius2;
-        v.x = rx;
-        v.y = 0.0f;
-        v.z = rz;
-        PSVECAdd(&v, &ib->m_offset, &v);
-        RotVector(&v, &pMod2->ang, &v);
-        PSVECAdd(&v, &pMod2->pos, &rb[0]);
-        v.x = rx;
-        v.y = 0.0f;
-        v.z = -rz;
-        PSVECAdd(&v, &ib->m_offset, &v);
-        RotVector(&v, &pMod2->ang, &v);
-        PSVECAdd(&v, &pMod2->pos, &rb[1]);
-        v.x = -rx;
-        v.y = 0.0f;
-        v.z = -rz;
-        PSVECAdd(&v, &ib->m_offset, &v);
-        RotVector(&v, &pMod2->ang, &v);
-        PSVECAdd(&v, &pMod2->pos, &rb[2]);
-        v.x = -rx;
-        v.y = 0.0f;
-        v.z = rz;
-        PSVECAdd(&v, &ib->m_offset, &v);
-        RotVector(&v, &pMod2->ang, &v);
-        PSVECAdd(&v, &pMod2->pos, &rb[3]);
-    }
+    bodyBoxCorners(pMod, ra);
+    bodyBoxCorners(pMod2, rb);
     if (fabsf(ra[0].y - rb[0].y) > ia->m_height + ib->m_height) {
         ret = 0;
     } else if (At_rect_rect_ck(ra, rb) != 0) {
@@ -621,6 +624,11 @@ BOOL EmHitCheck(Vec* ret_cross, Vec* ret_norm, Vec* pos0, Vec* pos1, u32 flag)
 }
 
 // Same against every live object (except id 2): nearest hit / normal.
+#ifdef __psp__
+extern "C" {
+u32 re4_unit_link_gen;   // PSP port: bumped by every cUnit list link write (cManager.h setNext)
+}
+#endif
 int ObjHitCheck(Vec* ret_cross, Vec* ret_norm, Vec* pos0, Vec* pos1, u32 flag)
 {
     Vec h;
@@ -633,6 +641,55 @@ int ObjHitCheck(Vec* ret_cross, Vec* ret_norm, Vec* pos0, Vec* pos1, u32 flag)
     if (ret_cross != 0) {
         *ret_cross = *pos1;
     }
+#ifdef __psp__
+    // PSP port: the camera casts ~5 rays a frame (flag 1: box bodies only) through ~250 list works, ~3 of them box
+    // bodies; the walk was all cache misses (1.1 ms/frame on the device). The box bodies are collected once per frame
+    // while the list is unchanged (same order, so the same nearest hit) and rechecked on use.
+    static cObj* cand[32];
+    static int ncand = -1;
+    static u32 c_frame, c_gen;
+    static cObj* c_head;
+    if ((flag & 3) == 1) {
+        if (ncand < 0 || c_frame != pG->Frame_cnt || c_gen != re4_unit_link_gen || c_head != ObjMgr.getActiveWork()) {
+            ncand = 0;
+            for (o = ObjMgr.getActiveWork(); o != 0; o = ObjMgr.getNext(o)) {
+                if (o->isAlive() && o->id != 2 && (((cEm*) o)->atari.m_flag & 2)) {
+                    if (ncand == 32) {
+                        ncand = -1;
+                        break;
+                    }
+                    cand[ncand++] = o;
+                }
+            }
+            c_frame = pG->Frame_cnt;
+            c_gen = re4_unit_link_gen;
+            c_head = ObjMgr.getActiveWork();
+        }
+        if (ncand >= 0) {
+            for (int i = 0; i < ncand; i++) {
+                o = cand[i];
+                if (!o->isAlive() || !(((cEm*) o)->atari.m_flag & 2)) {
+                    continue;
+                }
+                if (ComnHitCheck(&h, &n, (cEm*) o, pos0, pos1, flag) == 0) {
+                    continue;
+                }
+                d = (pos0->x - h.x) * (pos0->x - h.x) + (pos0->y - h.y) * (pos0->y - h.y) + (pos0->z - h.z) * (pos0->z - h.z);
+                if (d < dist) {
+                    dist = d;
+                    if (ret_cross != 0) {
+                        *ret_cross = h;
+                    }
+                    if (ret_norm != 0) {
+                        *ret_norm = n;
+                    }
+                    ret = 1;
+                }
+            }
+            return ret;
+        }
+    }
+#endif
     for (o = ObjMgr.getActiveWork(); o != 0; o = ObjMgr.getNext(o)) {
         if (!o->isAlive()) {
             continue;

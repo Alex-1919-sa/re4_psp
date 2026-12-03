@@ -9,6 +9,9 @@
 #include "eprintf.h"
 #include "db_log.h"
 
+extern "C" int glue_at_vfpu; // 0: scalar, 1: candidate, 2: compare and return scalar
+extern "C" void glue_log(const char* fmt, ...);
+
 Vec BoxTmp[16];
 
 #define SQ_DIST(a, b) \
@@ -261,16 +264,101 @@ void AtCubeDisp(Mtx m, Vec* pos, f32 sx, f32 sy, f32 sz, u32 color)
     Draw_line3d(&v[3], &v[7], color, 0);
 }
 
-// Segment vert0 -> vert1 against one collision triangle: plane crossing, the three edge-side
-// tests, then the attribute filter (flag bits 0x400..0x8000 skip polygon classes 0x40 / 0x400 /
-// 0x4000 / 0x8000 / 0x400000 / 0x800000, `mask` bits skip directly). Returns the polygon's
-// attribute word (never 0 on a hit) and the hit point in *out; 0 when missed.
+u32 At_line_reject_mask(u32 flag, u32 mask)
+{
+    if (SEck == 0) {
+        if (flag & SAT_TYPE_PL) mask |= SAT_ATTR_PL_NOHIT;
+        if (flag & SAT_TYPE_EM) mask |= SAT_ATTR_EM_NOHIT;
+        if (flag & SAT_TYPE_ROUTE) mask |= SAT_ATTR_ROUTE_NOHIT;
+        if (flag & SAT_TYPE_SMALL) mask |= SAT_ATTR_SMALL_NOHIT;
+        mask |= (flag & SAT_TYPE_SEE) ? SAT_ATTR_SEE_NOHIT : SAT_ATTR_ONLY_SEE_HIT;
+    } else {
+        if (flag & SAT_TYPE_MIDDLE) mask |= EAT_ATTR_MIDDLE_NOHIT;
+        if (flag & SAT_TYPE_SMALL) mask |= EAT_ATTR_SMALL_NOHIT;
+    }
+    return mask;
+}
+
+// Segment against one collision triangle. Returns the attribute word and crossing on a hit.
 u32 At_poly_line_ck(cSat* atp, Vec* cross, SAT_POLY* poly, Vec* vert0, Vec* vert1, u32 flag, u32 mask)
 {
+    return At_poly_line_ck_dir(atp, cross, poly, vert0, vert1, At_line_reject_mask(flag, mask), 0);
+}
+
+// A Vec contains exactly three floats. Load each component separately; lv.q would read
+// beyond the allocation when a Vec is the final object in a packed collision buffer.
+#if defined(__PSP__) || defined(__psp__)
+static inline f32 At_line_dot3_vfpu(const Vec* a, const Vec* b)
+{
+    f32 out;
+    asm volatile(
+        "lv.s S000, 0(%1)\n\t"
+        "lv.s S001, 4(%1)\n\t"
+        "lv.s S002, 8(%1)\n\t"
+        "lv.s S010, 0(%2)\n\t"
+        "lv.s S011, 4(%2)\n\t"
+        "lv.s S012, 8(%2)\n\t"
+        "vdot.t S020, C000, C010\n\t"
+        "mfv %0, S020"
+        : "=r"(out) : "r"(a), "r"(b) : "memory");
+    return out;
+}
+
+static inline void At_line_plane_vfpu(const Vec* d0, const Vec* d1, const Vec* n, f32* out0, f32* out1)
+{
+    f32 a, b;
+    asm volatile(
+        "lv.s S000, 0(%2)\n\t" "lv.s S001, 4(%2)\n\t" "lv.s S002, 8(%2)\n\t"
+        "lv.s S010, 0(%3)\n\t" "lv.s S011, 4(%3)\n\t" "lv.s S012, 8(%3)\n\t"
+        "lv.s S020, 0(%4)\n\t" "lv.s S021, 4(%4)\n\t" "lv.s S022, 8(%4)\n\t"
+        "vdot.t S030, C000, C020\n\t"
+        "vdot.t S031, C010, C020\n\t"
+        "mfv %0, S030\n\t"
+        "mfv %1, S031"
+        : "=r"(a), "=r"(b) : "r"(d0), "r"(d1), "r"(n) : "memory");
+    *out0 = a;
+    *out1 = b;
+}
+
+// The VFPU dot has a different reduction order from the scalar reference. Near a sign
+// boundary, use the reference dot so edge contacts and parallel rays keep their old result.
+static inline f32 At_line_dot3_safe(const Vec* a, const Vec* b, f32 candidate)
+{
+    f32 scale = fabsf(a->x * b->x) + fabsf(a->y * b->y) + fabsf(a->z * b->z);
+    if (fabsf(candidate) <= scale * 1.0e-6f) return PSVECDotProduct(a, b);
+    return candidate;
+}
+
+static inline int At_line_dot3_ambiguous(const Vec* a, const Vec* b, f32 candidate)
+{
+    f32 scale = fabsf(a->x * b->x) + fabsf(a->y * b->y) + fabsf(a->z * b->z);
+    return fabsf(candidate) <= scale * 1.0e-6f;
+}
+#endif
+
+static f32 At_line_dot3(const Vec* a, const Vec* b, int use_vfpu)
+{
+#if defined(__PSP__) || defined(__psp__)
+    if (use_vfpu) {
+        f32 candidate = At_line_dot3_vfpu(a, b);
+        return At_line_dot3_safe(a, b, candidate);
+    }
+#else
+    (void)use_vfpu;
+#endif
+    return PSVECDotProduct(a, b);
+}
+
+static u32 At_poly_line_ck_impl(cSat* atp, Vec* cross, SAT_POLY* poly, Vec* vert0, Vec* vert1,
+                                u32 reject, const Vec* direction, int use_vfpu)
+{
+    const u32 attr = Get_poly_attr(poly);
+    if (attr & reject) {
+        return 0;
+    }
     Vec d0;
     Vec d1;
     Vec c;
-    Vec a;
     Vec b;
     Vec* vtx = atp->vtx;
     Vec* v0 = &vtx[poly->v[0]];
@@ -282,7 +370,6 @@ u32 At_poly_line_ck(cSat* atp, Vec* cross, SAT_POLY* poly, Vec* vert0, Vec* vert
     f32 t;
     f32 s0;
     f32 s1;
-    u32 attr;
 
     d0.x = vert0->x - v0->x;
     d0.y = vert0->y - v0->y;
@@ -290,35 +377,70 @@ u32 At_poly_line_ck(cSat* atp, Vec* cross, SAT_POLY* poly, Vec* vert0, Vec* vert
     d1.x = vert1->x - v0->x;
     d1.y = vert1->y - v0->y;
     d1.z = vert1->z - v0->z;
-    dp0 = d0.x * nrm->x + d0.y * nrm->y;
-    dp0 += d0.z * nrm->z;
-    dp1 = d1.x * nrm->x + d1.y * nrm->y;
-    dp1 += d1.z * nrm->z;
+    if (use_vfpu) {
+#if defined(__PSP__) || defined(__psp__)
+        At_line_plane_vfpu(&d0, &d1, nrm, &dp0, &dp1);
+        if (At_line_dot3_ambiguous(&d0, nrm, dp0)) {
+            dp0 = d0.x * nrm->x + d0.y * nrm->y;
+            dp0 += d0.z * nrm->z;
+        }
+        if (At_line_dot3_ambiguous(&d1, nrm, dp1)) {
+            dp1 = d1.x * nrm->x + d1.y * nrm->y;
+            dp1 += d1.z * nrm->z;
+        }
+#else
+        dp0 = d0.x * nrm->x + d0.y * nrm->y;
+        dp0 += d0.z * nrm->z;
+        dp1 = d1.x * nrm->x + d1.y * nrm->y;
+        dp1 += d1.z * nrm->z;
+#endif
+    } else {
+        dp0 = d0.x * nrm->x + d0.y * nrm->y;
+        dp0 += d0.z * nrm->z;
+        dp1 = d1.x * nrm->x + d1.y * nrm->y;
+        dp1 += d1.z * nrm->z;
+    }
     if (dp0 * dp1 > 0.0f) {
         return 0;
     }
+    Vec local_direction;
+    if (!direction) {
+        PSVECSubtract(vert1, vert0, &local_direction);
+        direction = &local_direction;
+    }
     v1 = &vtx[poly->v[1]];
-    PSVECSubtract(vert1, vert0, &a);
-    PSVECSubtract(vert0, v0, &b);
-    PSVECCrossProduct(&atp->edge_p[poly->e[0]], &a, &c);
-    if (PSVECDotProduct(&c, &b) < 0.0f) {
+    PSVECCrossProduct(&atp->edge_p[poly->e[0]], direction, &c);
+    if (At_line_dot3(&c, &d0, use_vfpu) < 0.0f) {
         return 0;
     }
     v2 = &vtx[poly->v[2]];
     PSVECSubtract(vert0, v1, &b);
-    PSVECCrossProduct(&atp->edge_p[poly->e[1]], &a, &c);
-    if (PSVECDotProduct(&c, &b) < 0.0f) {
+    PSVECCrossProduct(&atp->edge_p[poly->e[1]], direction, &c);
+    if (At_line_dot3(&c, &b, use_vfpu) < 0.0f) {
         return 0;
     }
     PSVECSubtract(vert0, v2, &b);
-    PSVECCrossProduct(&atp->edge_p[poly->e[2]], &a, &c);
-    if (PSVECDotProduct(&c, &b) < 0.0f) {
+    PSVECCrossProduct(&atp->edge_p[poly->e[2]], direction, &c);
+    if (At_line_dot3(&c, &b, use_vfpu) < 0.0f) {
         return 0;
     }
-    t = -dp0 / PSVECDotProduct(&a, nrm);
+    {
+        f32 denom = At_line_dot3(direction, nrm, use_vfpu);
+        t = -dp0 / denom;
+        if (use_vfpu && (fabsf(t) <= 1.0e-5f || fabsf(t - 1.0f) <= 1.0e-5f)) {
+            // The accept interval is [0, 1). Re-evaluate both operands and the quotient
+            // in scalar order when the candidate lies close to either endpoint.
+            dp0 = d0.x * nrm->x + d0.y * nrm->y;
+            dp0 += d0.z * nrm->z;
+            denom = PSVECDotProduct(direction, nrm);
+            t = -dp0 / denom;
+        }
+    }
     if (t >= 1.0f || t < 0.0f) {
         return 0;
     }
+    // Keep the original scalar plane math for the final interpolation. Its rounding is
+    // observable in the hit point even when the hit classification is identical.
     s0 = PSVECDotProduct(nrm, vert0) - PSVECDotProduct(nrm, v0);
     s1 = PSVECDotProduct(nrm, vert1) - PSVECDotProduct(nrm, v0);
     if (s0 * s1 < 0.0f) {
@@ -328,38 +450,45 @@ u32 At_poly_line_ck(cSat* atp, Vec* cross, SAT_POLY* poly, Vec* vert0, Vec* vert
     } else if (cross) {
         *cross = *vert1;
     }
-    attr = Get_poly_attr(poly);
-    if (SEck == 0) {
-        if ((flag & SAT_TYPE_PL) && (attr & SAT_ATTR_PL_NOHIT)) {
-            return 0;
-        }
-        if ((flag & SAT_TYPE_EM) && (attr & SAT_ATTR_EM_NOHIT)) {
-            return 0;
-        }
-        if ((flag & SAT_TYPE_ROUTE) && (attr & SAT_ATTR_ROUTE_NOHIT)) {
-            return 0;
-        }
-        if ((attr & SAT_ATTR_ONLY_SEE_HIT) && !(flag & SAT_TYPE_SEE)) {
-            return 0;
-        }
-        if ((flag & SAT_TYPE_SMALL) && (attr & SAT_ATTR_SMALL_NOHIT)) {
-            return 0;
-        }
-        if ((flag & SAT_TYPE_SEE) && (attr & SAT_ATTR_SEE_NOHIT)) {
-            return 0;
-        }
-    } else {
-        if ((flag & SAT_TYPE_MIDDLE) && (attr & EAT_ATTR_MIDDLE_NOHIT)) {
-            return 0;
-        }
-        if ((flag & SAT_TYPE_SMALL) && (attr & EAT_ATTR_SMALL_NOHIT)) {
-            return 0;
-        }
-    }
-    if (mask & attr) {
-        return 0;
-    }
     return attr | SAT_ATTR_HIT;
+}
+
+u32 At_poly_line_ck_dir(cSat* atp, Vec* cross, SAT_POLY* poly, Vec* vert0, Vec* vert1,
+                       u32 reject, const Vec* direction)
+{
+#if defined(__PSP__) || defined(__psp__)
+    if (glue_at_vfpu == 1)
+        return At_poly_line_ck_impl(atp, cross, poly, vert0, vert1, reject, direction, 1);
+    if (glue_at_vfpu == 2) {
+        Vec candidate_cross = {0.0f, 0.0f, 0.0f};
+        Vec reference_cross = {0.0f, 0.0f, 0.0f};
+        u32 candidate = At_poly_line_ck_impl(atp, &candidate_cross, poly, vert0, vert1, reject, direction, 1);
+        u32 reference = At_poly_line_ck_impl(atp, &reference_cross, poly, vert0, vert1, reject, direction, 0);
+        static u32 comparisons, class_mismatches, point_comparisons, point_mismatches;
+        int class_diff = candidate != reference;
+        int point_diff = candidate && reference &&
+            (candidate_cross.x != reference_cross.x || candidate_cross.y != reference_cross.y || candidate_cross.z != reference_cross.z);
+        comparisons++;
+        if (candidate && reference) {
+            point_comparisons++;
+            if (point_diff) point_mismatches++;
+        }
+        if (class_diff) class_mismatches++;
+        if ((class_diff && class_mismatches == 1) || (point_diff && point_mismatches == 1)) {
+            glue_log("atvfpu: first %s mismatch candidate %08x ref %08x point %.7g %.7g %.7g / %.7g %.7g %.7g\n",
+                    class_diff ? "classification" : "hit point", candidate, reference,
+                    candidate_cross.x, candidate_cross.y, candidate_cross.z,
+                    reference_cross.x, reference_cross.y, reference_cross.z);
+        }
+        if ((comparisons % 10000) == 0) {
+            glue_log("atvfpu: compare %u classification %u/%u hit-point %u/%u\n",
+                    comparisons, class_mismatches, comparisons, point_mismatches, point_comparisons);
+        }
+        if (reference && cross) *cross = reference_cross;
+        return reference;
+    }
+#endif
+    return At_poly_line_ck_impl(atp, cross, poly, vert0, vert1, reject, direction, 0);
 }
 
 // Dead-stripped by the original linker (only its constant pool survives in .rodata).

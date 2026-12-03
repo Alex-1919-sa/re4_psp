@@ -1530,7 +1530,7 @@ static void edit_light_id_shadow()
 
     pLog->modeSet(0xC8, 0x8C, 0x1E, 10);
     w = (LIT04_MOVE_FREE*) cur->work;
-    if ((*(u32*) &cur->Col & 0xFFFFFF00) == 0) {
+    if ((cur->Col.r | cur->Col.g | cur->Col.b) == 0) {
         cur->Col.r = 0xFF;
         w->Fovy = 90;
     }

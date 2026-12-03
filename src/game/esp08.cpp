@@ -11,6 +11,7 @@
 #include "tpl.h"
 #include "espgen.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Scrolling-texture sprite (Esp08_Trans) and the heat-shimmer variant (Esp08_TransShimmer).
 typedef struct tagESP08_WK {
@@ -42,42 +43,45 @@ void Esp08_TransShimmer(cEsp08* esp, int type);
 
 #define ESP_PARTS_SCREEN(esp) ((s8) (esp)->m_Parts_no >= -8 && (s8) (esp)->m_Parts_no <= -3)
 
-// One tile of the scrolling texture quad (position, normal, texture coordinate).
+void EspGeMode(cEsp* esp, GeMode* m);
+u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m);
+GXTexObj* EspGeMask(cEsp* esp, GXTexObj* tex);
+GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c);   // esp01.cpp
+u32 EspGeChanCol(cEsp* esp, GXColor col);
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
+
+// PSP: one tile of the scrolling texture quad as GE vertices in the sprite matrix mtx; uv: gen 0 the tile's (s, t)
+// through the texture matrix tm (texmtx 0x1E), gen 1 / 2 the position through tm (affine / projective: the shimmer's
+// screen copy).
+static void Esp08Quad(const GeMode* m, GXTexObj* tex, GXTexObj* mask, u32 c, const f32 (*mtx)[4], const f32 (*tm)[4], int gen,
+                      f32 x, f32 y, f32 x1, f32 y1, f32 z, f32 s0, f32 t0, f32 s1, f32 t1)
+{
+    static const u8 k[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    GeVtx* v = ge_imm(m, GE_QUADS, 4, tex, mask);
+
+    for (int n = 0; n < 4; n++, v++) {
+        f32 px = k[n][0] ? x1 : x;
+        f32 py = k[n][1] ? y1 : y;
+        ge_xf(v, mtx, px, py, z);
+        if (gen) {
+            EspGeTexGen(v, tm, gen - 1, px, py, z);
+        } else {
+            EspGeTexGen(v, tm, 0, k[n][0] ? s1 : s0, k[n][1] ? t1 : t0, 1.0f);
+        }
+        v->c = c;
+    }
+}
+
+// One tile of the scrolling texture quad (position, normal, texture coordinate). PSP: GE vertices (gm, gtex, gmask,
+// gc, gtm, ggen of the caller).
 #define ESP08_QUAD(px, py, px1, py1, ps0, pt0, ps1, pt1)                                          \
-    GXBegin(0x80, 0, 4);                                                                          \
-    GXPosition3f32(px, py, z);                                                                    \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps0, pt0);                                                                     \
-    GXPosition3f32(px1, py, z);                                                                   \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps1, pt0);                                                                     \
-    GXPosition3f32(px1, py1, z);                                                                  \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps1, pt1);                                                                     \
-    GXPosition3f32(px, py1, z);                                                                   \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps0, pt1);
+    Esp08Quad(&gm, gtex, gmask, gc, esp->m_Mat, gtm, ggen, px, py, px1, py1, z, ps0, pt0, ps1, pt1);
 
 // Same tile with the mask texture coordinates (maskType 1: the mask is stretched over the
-// whole sprite, so every tile gets its own part of it).
+// whole sprite, so every tile gets its own part of it). PSP: the GE mask shares the tile's uvs (TODO: the stretched
+// mask coordinates pu / pv are lost).
 #define ESP08_QUAD2(px, py, px1, py1, ps0, pt0, ps1, pt1, pu0, pv0, pu1, pv1)                     \
-    GXBegin(0x80, 0, 4);                                                                          \
-    GXPosition3f32(px, py, z);                                                                    \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps0, pt0);                                                                     \
-    GXTexCoord2f32(pu0, pv0);                                                                     \
-    GXPosition3f32(px1, py, z);                                                                   \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps1, pt0);                                                                     \
-    GXTexCoord2f32(pu1, pv0);                                                                     \
-    GXPosition3f32(px1, py1, z);                                                                  \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps1, pt1);                                                                     \
-    GXTexCoord2f32(pu1, pv1);                                                                     \
-    GXPosition3f32(px, py1, z);                                                                   \
-    GXNormal3s8(0, 1, 0);                                                                         \
-    GXTexCoord2f32(ps0, pt1);                                                                     \
-    GXTexCoord2f32(pu0, pv1);
+    ESP08_QUAD(px, py, px1, py1, ps0, pt0, ps1, pt1)
 
 // The sprite is covered with rateX x rateY copies of the texture, scrolled by (ofsX, ofsY):
 // the tile that wraps in both directions first, then the wrapping column, the wrapping row and
@@ -293,62 +297,16 @@ void Esp08_TransShimmer(cEsp08* esp, int type);
         }                                                                                         \
     }
 
-// Mask texture (flags bit14) in TEV stage 1, texture coordinate `coord` from texgen `coord`
-// (maskType 1 stretches it over the sprite through the tile coordinates: ind).
-#define ESP08_MASK_SET(coord, mapId, texDecl, tlutDecl)                                           \
+// Mask texture (flags bit14), maskType 1 stretching it over the sprite through the tile coordinates (ind). PSP: the
+// GE mask texture in *gmask (alpha from the mask); dst alpha writes (Tool_flg 0x8000 / 0x800000) are not kept.
+#define ESP08_MASK_SET()                                                                          \
     if (esp->m_Tool_flg & 0x4000) {                                                                    \
-        ESP_TEX_WK* tw;                                                                             \
         if (w->Mask_type == 1) {                                                                   \
             ind = 1;                                                                              \
         }                                                                                         \
-        tw = EspGetTexWk(esp->m_MaskTex_id, 0);                                                         \
-        if (tw != NULL) {                                                                         \
-            texDecl;                                                                              \
-            tlutDecl;                                                                             \
-            TEXDescriptor* td = TEXGet(tw->Tpl_addr, esp->m_MaskPtn_no);                                   \
-            TEXHeader* th = td->textureHeader;                                                    \
-                                                                                                  \
-            if (th->format == 8 || th->format == 9) {                                             \
-                GXInitTexObjCI(pTex, th->data, th->width, th->height, th->format, 0, 0, 0, 1);    \
-                GXInitTlutObj(pTlut, td->CLUTHeader->data, td->CLUTHeader->format,                \
-                              td->CLUTHeader->numEntries);                                        \
-                GXLoadTlut(pTlut, 1);                                                             \
-            } else {                                                                              \
-                GXInitTexObj(pTex, th->data, th->width, th->height, th->format, 0, 0, 0);         \
-            }                                                                                     \
-            GXLoadTexObj(pTex, mapId);                                                            \
-            GXLoadTexMtxImm(tw->_Mtx, 0x21, 1);                                                    \
-            if (ind) {                                                                            \
-                GXSetTexCoordGen2(coord, 1, 5, 0x21, 0, 0x7D);                                    \
-            } else {                                                                              \
-                GXSetTexCoordGen2(coord, 1, 4, 0x21, 0, 0x7D);                                    \
-            }                                                                                     \
-            GXSetNumTevStages(2);                                                                 \
-            GXSetNumTexGens(coord + 1);                                                           \
-            GXSetTevOrder(1, coord, mapId, 4);                                                    \
-            GXSetTevColorIn(1, 0xF, 0xF, 0xF, 0);                                                 \
-            GXSetTevColorOp(1, 0, 0, 0, 1, 0);                                                    \
-            GXSetTevAlphaIn(1, 7, 4, 5, 7);                                                       \
-            GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);                                                    \
+        if (EspGetTexWk(esp->m_MaskTex_id, 0) != NULL) {                                          \
+            gmask = EspGeMask(esp, &mtex);                                                        \
         }                                                                                         \
-    }                                                                                             \
-    {                                                                                             \
-        u32 sysFlags = pG->Status_flg[1];                                                            \
-        if ((!(sysFlags & 0x80) && (esp->m_Tool_flg & 0x8000)) ||                                      \
-            (StaFlagChk(pG, STA_ALPHA_DRAW2) && (esp->m_Tool_flg & 0x800000))) {                               \
-            GXSetAlphaUpdate(1);                                                                  \
-        }                                                                                         \
-    }                                                                                             \
-    GXClearVtxDesc();                                                                             \
-    GXSetVtxDesc(9, 1);                                                                           \
-    GXSetVtxDesc(0xA, 1);                                                                         \
-    GXSetVtxDesc(0xD, 1);                                                                         \
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);                                                               \
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);                                                             \
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);                                                             \
-    if (ind) {                                                                                    \
-        GXSetVtxDesc(0xE, 1);                                                                     \
-        GXSetVtxAttrFmt(0, 0xE, 1, 4, 0);                                                         \
     }
 
 // EspCreateTbl[0x08] factory.
@@ -491,20 +449,19 @@ void Esp08_Trans(cEsp08* esp)
         PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m);
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    esp->ChannelSet();
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    esp->CommonStateSet();
-    {
-        GXTexObj tex;
-        GXTlutObj tlut;
-        ESP08_MASK_SET(1, 1, GXTexObj* pTex = &tex, GXTlutObj* pTlut = &tlut)
+    GeMode gm;
+    ESP_TEX_WK* tw;
+    u32 gc;
+    GXTexObj* gtex = EspGeStd(esp, &gm, &tw, &gc);
+    GXTexObj mtex;
+    GXTexObj* gmask = NULL;
+    const int ggen = 0;
+    if (gtex == NULL) {
+        return;
     }
+    gm.fl &= ~GE_CAP;   // sheets (water, fog, energy fields), not particles: no fill cap
+    const f32 (*gtm)[4] = tw->_Mtx;
+    ESP08_MASK_SET()
     sx = esp->m_Size_base_x * esp->m_Size_mul;
     sy = esp->m_Size_base_y * esp->m_Size_mul;
     ox = -anm->Cx;
@@ -521,13 +478,6 @@ void Esp08_Trans(cEsp08* esp)
     y0 = oy * sy / anm->Height;
     ESP08_TEXCOORD_SET()
     ESP08_TILES()
-    if (esp->m_Tool_flg & 0x4000) {
-        GXSetNumTevStages(1);
-        GXSetNumTexGens(1);
-    }
-    if (esp->m_Tool_flg & 0x808000) {
-        GXSetAlphaUpdate(0);
-    }
 }
 
 // Heat-shimmer variant: the frame is copied into a texture and warped through an indirect
@@ -548,7 +498,6 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
     Mtx44 proj;
     Mtx inv;
     cAnm* anm;
-    GXColor fog;
     f32 y0;
     f32 sx;
     f32 sy;
@@ -580,8 +529,6 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
     f32 du;
     f32 dv;
     f32 ofs;
-    f32 scale;
-    f32 dot;
     u32 numX;
     u32 numY;
     u32 i;
@@ -589,7 +536,6 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
     int ind = 0;
     void* buf;
 
-    scale = (f32) u_pow * (1.0f / 32.0f) + 1.0f;
     if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
         pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
         return;
@@ -621,15 +567,17 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
         PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m);
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    esp->ChannelSet();
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    esp->CommonStateSet();
+    // PSP: GE state: the screen copy x the ChannelSet colour (TEV scale 1), alpha from the colour (x the mask), alpha
+    // > 1, z LEQUAL without write, no fog (GXSetFog off on the GameCube).
+    GXColor col;
+    GeMode gm;
+    GXTexObj mtex;
+    GXTexObj* gmask = NULL;
+    esp->ChannelCol(&col);
+    EspGeMode(esp, &gm);
+    gm.aref = 1;
+    gm.fl = 0;
+    u32 gc = EspGeChanCol(esp, col);
     sx = esp->m_Size_base_x * esp->m_Size_mul;
     sy = esp->m_Size_base_y * esp->m_Size_mul;
     ox = -anm->Cx;
@@ -656,9 +604,6 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
         ofs = 0.0f;
     }
     GXTexObj tex;
-    f32 indMtx[2][3];
-    fog.r = fog.g = fog.b = fog.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
     buf = GetDrawTmpBufAddr(1);
     if (buf == NULL) {
         pLog->warn(0, 0, "Esp08() : not enough memory");
@@ -670,17 +615,17 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
     GXPixModeSync();
     GXInvalidateTexAll();
     GXInitTexObj(&tex, buf, (u32) Screen.width / 2, (u32) ((f32) ((u32) Screen.height / 2) - ofs), 6, 0, 0, 0);
-    GXLoadTexObj(&tex, 1);
+    GXTexObj* gtex = &tex;
     Mtx tm;
     Mtx pm;
+    int ggen;
     if (ESP_PARTS_SCREEN(esp)) {
         if (StaFlagChk(pG, STA_TEX_RENDER)) {
             PSMTXConcat(Matrix1, esp->m_Mat, tm);
         } else {
             PSMTXConcat(Matrix2, esp->m_Mat, tm);
         }
-        GXLoadTexMtxImm(tm, 0x1E, 1);
-        GXSetTexCoordGen(0, 1, 0, 0x1E);
+        ggen = 1;
     } else {
         f32 fovy = pG->Camera.param.Fovy;
         if (SysFlagChk(pG, SYS_SCISSOR_ON)) {
@@ -689,81 +634,17 @@ void Esp08_TransShimmer(cEsp08* esp, int u_pow)
             C_MTXLightPerspective(pm, fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
         }
         PSMTXConcat(pm, esp->m_Mat, tm);
-        GXLoadTexMtxImm(tm, 0x1E, 0);
-        GXSetTexCoordGen(0, 0, 0, 0x1E);
+        ggen = 2;
     }
-    GXSetNumTevStages(1);
-    GXSetNumIndStages(1);
-    GXSetNumTexGens(2);
-    GXSetTexCoordGen(1, 1, 4, 0x3C);
-    GXSetIndTexOrder(0, 1, 0);
-    GXSetIndTexCoordScale(0, 0, 0);
-    dot = 2500.0f;
-    if (esp->m_Shimmer_type != 3) {
-        indMtx[1][1] = indMtx[0][0] = esp->m_Col_a * (1.0f / 255.0f) * 0.04f * 1000.0f / dot * scale;
-        indMtx[0][1] = 0.0f;
-        indMtx[0][2] = 0.0f;
-        indMtx[1][0] = 0.0f;
-        indMtx[1][2] = 0.0f;
-    } else {
-        static f32 prm1 = 0.5f;
-        static f32 prm2 = 0.0f;
-        static f32 prm3 = 0.0f;
-        static f32 prm4 = Screen.width * 0.5f / Screen.width;   // sic (esp_sub uses height)
-
-        indMtx[0][0] = prm1;
-        indMtx[0][1] = prm2;
-        indMtx[0][2] = 0.0f;
-        indMtx[1][0] = prm3;
-        indMtx[1][1] = prm4;
-        indMtx[1][2] = 0.0f;
+    const f32 (*gtm)[4] = tm;
+    // TODO PSP: the indirect warp (the effect texture offsetting the copy's uvs, strength from Col_a and u_pow) has
+    // no GE equivalent; the draw samples an EFB copy and is skipped in the GE path anyway.
+    if (esp->m_Shimmer_type > 3) {
+        pLog->err(0, 0, "ESP_SHIMMER : BLUR_TYPE[%x] invalid", esp->m_Shimmer_type);
     }
-    GXSetIndTexMtx(1, indMtx, 1);
-    {
-        u8 signedOfs;
-        u8 replace;
-
-        switch (esp->m_Shimmer_type) {
-        case 1:
-            signedOfs = 0;
-            replace = 0;
-            break;
-        case 2:
-            signedOfs = 1;
-            replace = 0;
-            break;
-        case 3:
-            signedOfs = 0;
-            replace = 1;
-            break;
-        default:
-            pLog->err(0, 0, "ESP_SHIMMER : BLUR_TYPE[%x] invalid", esp->m_Shimmer_type);
-            signedOfs = 0;
-            replace = 1;
-            break;
-        }
-        GXSetTevIndWarp(0, 0, signedOfs, replace, 1);
-    }
-    GXSetTevOrder(0, 0, 1, 4);
-    GXSetTevColorIn(0, 0xF, 8, 0xA, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    ESP08_MASK_SET(2, 2, GXTexObj* pTex = &tex, GXTlutObj* pTlut = (GXTlutObj*) indMtx)
+    ESP08_MASK_SET()
+    gm.tfx = gmask != NULL ? GE_T_MODA : GE_T_MOD;
     ESP08_TILES()
-    if (esp->m_Tool_flg & 0x4000) {
-        GXSetNumTevStages(1);
-        GXSetNumTexGens(1);
-    }
-    if (esp->m_Tool_flg & 0x808000) {
-        GXSetAlphaUpdate(0);
-    }
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(0);
-    GXSetNumIndStages(0);
-    GXSetTevDirect(0);
-    GXSetTevDirect(1);
-    LightMgr.setFog();
 }
 
 // Repeat counts from Work8[0..1] (min 1), scroll speeds from prm 0xCC / 0xD0, indoor fade frames

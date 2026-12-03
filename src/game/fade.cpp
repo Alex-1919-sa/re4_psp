@@ -6,6 +6,7 @@
 #include "main_sub.h"
 #include "main_mem.h"
 #include "fade.h"
+#include "ge_imm.h"
 
 FADE_WORK Fade[4];
 
@@ -114,33 +115,15 @@ void fadeDraw(FADE_WORK* pF)
     Mtx44 proj;
     Mtx mv;
 
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetColorUpdate(1);
     C_MTXOrtho(proj, 0.0f, (f32) rmode->xfbHeight, 0.0f, (f32) rmode->fbWidth, 0.0f, -10000.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 7, 0);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOp(0, 4);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 1, 0, 2);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(0.0f, 56.0f, pF->z);
-    GXColor4u8(pF->col.r, pF->col.g, pF->col.b, pF->col.a);
-    GXPosition3f32((f32) rmode->fbWidth, 56.0f, pF->z);
-    GXColor4u8(pF->col.r, pF->col.g, pF->col.b, pF->col.a);
-    GXPosition3f32((f32) rmode->fbWidth, rmode->xfbHeight - 56.0f + 1.0f, pF->z);
-    GXColor4u8(pF->col.r, pF->col.g, pF->col.b, pF->col.a);
-    GXPosition3f32(0.0f, rmode->xfbHeight - 56.0f + 1.0f, pF->z);
-    GXColor4u8(pF->col.r, pF->col.g, pF->col.b, pF->col.a);
+    // PSP: GE quad, alpha blend, z ALWAYS without write, vertex colour
+    static const GeMode m = { GE_ALPHA, GE_Z_ALWAYS, GE_NOAT, GE_T_MODA, GE_NT };
+    GeVtx* v = ge_imm(&m, GE_QUADS, 4, 0, 0);
+    u32 c = ge_rgba(pF->col.r, pF->col.g, pF->col.b, pF->col.a);
+    f32 w = (f32) rmode->fbWidth, y1 = rmode->xfbHeight - 56.0f + 1.0f;
+    ge_v(&v[0], 0.0f, 56.0f, pF->z, 0.0f, 0.0f, c);
+    ge_v(&v[1], w, 56.0f, pF->z, 0.0f, 0.0f, c);
+    ge_v(&v[2], w, y1, pF->z, 0.0f, 0.0f, c);
+    ge_v(&v[3], 0.0f, y1, pF->z, 0.0f, 0.0f, c);
 }

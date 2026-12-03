@@ -15,6 +15,7 @@
 #include "player.h"
 #include "pl_wep.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Zoom-blur filter centred on the weapon marker (filter08_ratio fades it in/out); the last pass
 // blends a tinted (sr/sg/sb[ptn]) I8 copy back over the frame.
@@ -22,8 +23,7 @@
 
 void Filter08GetEFB(int div, int div2, int mip, int mode);
 static void Filter08Render();
-void setCoord(f32 s, f32 t, f32 su, f32 sv);
-void Filter08GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 alpha2, f32 alpha3, f32 s, int div, int mode);
+void Filter08GXDraw(const GeMode* m, f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 alpha2, f32 alpha3, f32 s, int div, int mode);
 void Filter08DrawBuffer();
 
 static void* filter08_buff = 0;
@@ -110,8 +110,6 @@ void Filter08GetEFB(int div, int div2, int mip, int mode)
 // OT callback: runs the zoom blur passes without scissor and restores the fog.
 static void Filter08Render()
 {
-    GXColor col = { 0, 0, 0, 0 };
-
     SetNoScissor();
     filter08_buff = GetDrawTmpBufAddr(11);
     if (filter08_buff == 0) {
@@ -119,16 +117,16 @@ static void Filter08Render()
         return;
     }
     DCInvalidateRange(filter08_buff, 0x38000);
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
     Filter08DrawBuffer();
     LightMgr.setFog();
     SetScissorState();
 }
 
-// Emits one texture coordinate scaled away from the blur centre by (su, sv).
-void setCoord(f32 s, f32 t, f32 su, f32 sv)
+// One vertex (PSP: GE) at (x, y, z), colour c, its texture coordinate (s, t) scaled away from the blur centre by
+// (su, sv) (was setCoord).
+static void Filter08Vtx(GeVtx* q, f32 x, f32 y, f32 z, u32 c, f32 s, f32 t, f32 su, f32 sv)
 {
-    GXTexCoord2f32((g_cx - s) * su + s, (g_cy - t) * sv + t);
+    ge_v(q, x, y, z, (g_cx - s) * su + s, (g_cy - t) * sv + t, c);
 }
 
 u8 ptn = 1;
@@ -137,97 +135,50 @@ static u8 sg[5] = { 0xEB, 0xE1, 0, 0, 0 };
 static u8 sb[5] = { 0xD7, 0xFF, 0, 0, 0 };
 
 // Draws the buffer as a fan of 5 quads around the blur centre with three alpha rings (alpha,
-// alpha2, alpha3); mode 1 tints with the sr/sg/sb palette entry.
-void Filter08GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 alpha2, f32 alpha3, f32 s, int div, int mode)
+// alpha2, alpha3); mode 1 tints with the sr/sg/sb palette entry. PSP: GE fan + strip in mode m; the GX lit channel
+// (ambient = the tint, material = vertex, no lights) gives tint x tint.
+void Filter08GXDraw(const GeMode* m, f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 alpha2, f32 alpha3, f32 s, int div, int mode)
 {
     GXTexObj tex;
-    GXColor mat;
-    u8 r;
-    u8 g;
-    u8 b;
+    u32 r;
+    u32 g;
+    u32 b;
     f32 sw;
     f32 sh;
 
     if (mode == 1) {
-        u8 c;
-
-        c = sr[ptn];
-        mat.r = c;
-        r = c;
-        c = sg[ptn];
-        mat.g = c;
-        g = c;
-        c = sb[ptn];
-        mat.b = c;
-        b = c;
-        mat.a = 0xFF;
+        r = sr[ptn] * sr[ptn] / 255;
+        g = sg[ptn] * sg[ptn] / 255;
+        b = sb[ptn] * sb[ptn] / 255;
         GXInitTexObj(&tex, filter08_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 1, 0, 0, 0);
     } else {
-        mat.r = 0xFF;
-        r = 0xFF;
-        mat.g = 0xFF;
-        g = 0xFF;
-        mat.b = 0xFF;
-        b = 0xFF;
-        mat.a = 0xFF;
+        r = g = b = 0xFF;
         GXInitTexObj(&tex, filter08_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 6, 0, 0, 0);
     }
-    GXSetChanMatColor(4, mat);
-    GXSetChanAmbColor(4, mat);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
+    u32 c1 = ge_rgba(r, g, b, (u8) alpha);
+    u32 c2 = ge_rgba(r, g, b, (u8) alpha2);
+    u32 c3 = ge_rgba(r, g, b, (u8) alpha3);
     sw = (f32) SCR_W / s;
     sh = (f32) SCR_H / s;
-    GXBegin(0xA0, 0, 6);
-    GXPosition3f32(x + sw * 0.5f, y + sh * 0.5f, z);
-    GXColor4u8(r, g, b, (u8) alpha3);
-    setCoord(0.5f, 0.5f, u, v);
-    GXPosition3f32(x + sw * 0.25f, y + sh * 0.25f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.25f, 0.25f, u, v);
-    GXPosition3f32(x + sw * 0.75f, y + sh * 0.25f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.75f, 0.25f, u, v);
-    GXPosition3f32(x + sw * 0.75f, y + sh * 0.75f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.75f, 0.75f, u, v);
-    GXPosition3f32(x + sw * 0.25f, y + sh * 0.75f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.25f, 0.75f, u, v);
-    GXPosition3f32(x + sw * 0.25f, y + sh * 0.25f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.25f, 0.25f, u, v);
-    GXBegin(0x98, 0, 10);
-    GXPosition3f32(x + sw * 0.25f, y + sh * 0.25f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.25f, 0.25f, u, v);
-    GXPosition3f32(x + 0.0f, y + 0.0f, z);
-    GXColor4u8(r, g, b, (u8) alpha);
-    setCoord(0.0f, 0.0f, u, v);
-    GXPosition3f32(x + sw * 0.75f, y + sh * 0.25f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.75f, 0.25f, u, v);
-    GXPosition3f32(x + sw, y + 0.0f, z);
-    GXColor4u8(r, g, b, (u8) alpha);
-    setCoord(1.0f, 0.0f, u, v);
-    GXPosition3f32(x + sw * 0.75f, y + sh * 0.75f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.75f, 0.75f, u, v);
-    GXPosition3f32(x + sw, y + sh, z);
-    GXColor4u8(r, g, b, (u8) alpha);
-    setCoord(1.0f, 1.0f, u, v);
-    GXPosition3f32(x + sw * 0.25f, y + sh * 0.75f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.25f, 0.75f, u, v);
-    GXPosition3f32(x + 0.0f, y + sh, z);
-    GXColor4u8(r, g, b, (u8) alpha);
-    setCoord(0.0f, 1.0f, u, v);
-    GXPosition3f32(x + sw * 0.25f, y + sh * 0.25f, z);
-    GXColor4u8(r, g, b, (u8) alpha2);
-    setCoord(0.25f, 0.25f, u, v);
-    GXPosition3f32(x + 0.0f, y + 0.0f, z);
-    GXColor4u8(r, g, b, (u8) alpha);
-    setCoord(0.0f, 0.0f, u, v);
+    GeVtx* q = ge_imm(m, GE_FAN, 6, &tex, 0);
+    Filter08Vtx(&q[0], x + sw * 0.5f, y + sh * 0.5f, z, c3, 0.5f, 0.5f, u, v);
+    Filter08Vtx(&q[1], x + sw * 0.25f, y + sh * 0.25f, z, c2, 0.25f, 0.25f, u, v);
+    Filter08Vtx(&q[2], x + sw * 0.75f, y + sh * 0.25f, z, c2, 0.75f, 0.25f, u, v);
+    Filter08Vtx(&q[3], x + sw * 0.75f, y + sh * 0.75f, z, c2, 0.75f, 0.75f, u, v);
+    Filter08Vtx(&q[4], x + sw * 0.25f, y + sh * 0.75f, z, c2, 0.25f, 0.75f, u, v);
+    Filter08Vtx(&q[5], x + sw * 0.25f, y + sh * 0.25f, z, c2, 0.25f, 0.25f, u, v);
+    q = ge_imm(m, GE_STRIP, 10, &tex, 0);
+    Filter08Vtx(&q[0], x + sw * 0.25f, y + sh * 0.25f, z, c2, 0.25f, 0.25f, u, v);
+    Filter08Vtx(&q[1], x + 0.0f, y + 0.0f, z, c1, 0.0f, 0.0f, u, v);
+    Filter08Vtx(&q[2], x + sw * 0.75f, y + sh * 0.25f, z, c2, 0.75f, 0.25f, u, v);
+    Filter08Vtx(&q[3], x + sw, y + 0.0f, z, c1, 1.0f, 0.0f, u, v);
+    Filter08Vtx(&q[4], x + sw * 0.75f, y + sh * 0.75f, z, c2, 0.75f, 0.75f, u, v);
+    Filter08Vtx(&q[5], x + sw, y + sh, z, c1, 1.0f, 1.0f, u, v);
+    Filter08Vtx(&q[6], x + sw * 0.25f, y + sh * 0.75f, z, c2, 0.25f, 0.75f, u, v);
+    Filter08Vtx(&q[7], x + 0.0f, y + sh, z, c1, 0.0f, 1.0f, u, v);
+    Filter08Vtx(&q[8], x + sw * 0.25f, y + sh * 0.25f, z, c2, 0.25f, 0.25f, u, v);
+    Filter08Vtx(&q[9], x + 0.0f, y + 0.0f, z, c1, 0.0f, 0.0f, u, v);
 }
 
 // The zoom passes: full copy, nFeedLp08 feedback passes with offsets px/py * ratio, then the mono
@@ -235,7 +186,6 @@ void Filter08GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 alpha2, f3
 void Filter08DrawBuffer()
 {
     Mtx44 proj;
-    Mtx mv;
     f32 y = 0.0f;
     f32 z;
     u32 i;
@@ -248,72 +198,39 @@ void Filter08DrawBuffer()
     static u8 flt08_blend_type = 0;
     static u8 flt08_blend_add = 1;
     static u32 nFeedLp08 = 1;
-    static u32 flt08_dither_on_lp = 0;
     static u8 mono_alpha = 0x90;
     static u8 mono_alpha2 = 0x30;
     static u8 mono_alpha3 = 0x18;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
+    // PSP: GE modes (GX: no z, no alpha test, colour = texture, alpha = vertex; the mono pass: texture x tint x 2)
+    static const GeMode m_alpha = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_MOD, 0 };
+    static const GeMode m_add = { GE_ADDA, GE_NOZ, GE_NOAT, GE_T_MOD, 0 };
+    static const GeMode m_mono = { GE_ADDA, GE_NOZ, GE_NOAT, GE_T_MOD | GE_DBL, 0 };
+    const GeMode* m;
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(1);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 1, 0, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 1, 0, 1, 0, 2, 1);
-    GXColor amb = { 0, 0, 0, 0xFF };
-    GXSetChanAmbColor(4, amb);
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 15, 15, 15, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
-    GXSetZMode(0, 7, 1);
     y = 0.0f;
     z = 65530.0f;
     Filter08GetEFB(1, 1, 1, 0);
-    GXSetBlendMode(1, 4, 5, 0);
-    Filter08GXDraw(y, y, z, y, y, 255.0f, 255.0f, 255.0f, 2.0f, 1, 0);
-    GXSetDither(0);
+    Filter08GXDraw(&m_alpha, y, y, z, y, y, 255.0f, 255.0f, 255.0f, 2.0f, 1, 0);
+    // PSP: GXSetDither(0) / (1) around the feedback passes dropped (no ge_imm equivalent; dither ends on as before)
     if (flt08_blend_type == 0) {
-        GXSetBlendMode(1, 4, 5, 0);
+        m = &m_alpha;
     } else {
-        GXSetBlendMode(1, 4, 1, 0);
+        m = &m_add;
     }
     for (i = 0; i < nFeedLp08; i++) {
-        if (i >= flt08_dither_on_lp) {
-            GXSetDither(1);
-        }
         if (flt08_blend_add != 0 && i >= nFeedLp08 - flt08_blend_add) {
-            GXSetBlendMode(1, 4, 1, 0);
+            m = &m_add;
         }
         Filter08GetEFB(2, 1, 0, 0);
-        Filter08GXDraw(y, y, z, px * flip, py * flip, (f32) (int) alpha * filter08_ratio,
+        Filter08GXDraw(m, y, y, z, px * flip, py * flip, (f32) (int) alpha * filter08_ratio,
                        (f32) (int) alpha2 * filter08_ratio, (f32) (int) alpha3 * filter08_ratio, 2.0f, 1, 0);
     }
-    GXSetBlendMode(1, 4, 5, 0);
     Filter08GetEFB(2, 1, 0, 0);
-    Filter08GXDraw(y, y, z, px * filter08_ratio, py * filter08_ratio, 255.0f, 255.0f, 255.0f, 1.0f, 1, 0);
-    GXSetTevColorIn(0, 15, 10, 8, 15);
-    GXSetTevColorOp(0, 0, 0, 1, 1, 0);
+    Filter08GXDraw(&m_alpha, y, y, z, px * filter08_ratio, py * filter08_ratio, 255.0f, 255.0f, 255.0f, 1.0f, 1, 0);
     Filter08GetEFB(1, 1, 1, 1);
-    GXSetBlendMode(1, 4, 1, 0);
-    Filter08GXDraw(y, y, z, px * flip, py * flip, (f32) (int) mono_alpha * filter08_ratio,
+    Filter08GXDraw(&m_mono, y, y, z, px * flip, py * flip, (f32) (int) mono_alpha * filter08_ratio,
                    (f32) (int) mono_alpha2 * filter08_ratio, (f32) (int) mono_alpha3 * filter08_ratio, 1.0f, 1, 1);
     GXSetZMode(1, 3, 1);
     GXSetAlphaUpdate(1);

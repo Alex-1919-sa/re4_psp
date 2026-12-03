@@ -9,6 +9,7 @@
 #include "math_sub.h"
 #include "rnd.h"
 #include "dbmodule.h"
+extern "C" u32 re4_r2off;
 
 static void PenClothReset(cModel* m, CLOTH_INFO* c);
 
@@ -1446,11 +1447,19 @@ void penClothAtCkParallel(Vec* pos, Vec* up, PenAtWork* wk)
     if (d.x == 0.0f && d.y == 0.0f && d.z == 0.0f) {
         d.y = 1.0f;
     }
-    PSVECNormalize(&d, &nd);
+    if (re4_r2off & 0x80) {
+        PSVECNormalize(&d, &nd);
+    }
     lenSq = d.x * d.x + d.y * d.y + d.z * d.z;
     len = SQRTF(lenSq);
     if (len == 0.0f) {
         return;
+    }
+    if (!(re4_r2off & 0x80)) {   // PSP port (2026-11-27): one square root (VECNormalize is 1 / sqrtf of the same sum: the same bits)
+        f32 inv = 1.0f / len;
+        nd.x = d.x * inv;
+        nd.y = d.y * inv;
+        nd.z = d.z * inv;
     }
     invLenSq = 1.0f / lenSq;
     n = wk->num;

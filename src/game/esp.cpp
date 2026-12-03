@@ -89,6 +89,114 @@ int cEsp::IsActive()
 // Allocates an effect of id `id`: runs its registered create (operator new picks a free slot),
 // marks it live (m_Be_flg bit0), stores the id and bumps ActiveEspNum. Returns 1 on success;
 // on a bad id or a full pool *out is the dummy esp (pDmyEsp) and 0 is returned.
+// PSP port (2026-11-19): sorted index list of the live slots, so EspDelete (est.cpp, called per enemy per frame) does
+// not touch every 0x150-byte slot of the pool. Kept by PullEsp / PushEsp; rebuilt when the pool pointer or size
+// changes. Entries are re-checked for the live bit, so a stale entry is harmless.
+#define ESP_LIVE_MAX 2048
+static u16 s_esp_live[ESP_LIVE_MAX];
+static int s_esp_nlive = -1;
+static u8* s_esp_live_arr;
+static u32 s_esp_live_n;
+static int esp_live_ok(cEspSystem* sys)
+{
+    if (sys->nEsp > ESP_LIVE_MAX || sys->EspArray == NULL) {
+        return 0;
+    }
+    if (s_esp_nlive < 0 || s_esp_live_arr != sys->EspArray || s_esp_live_n != sys->nEsp) {
+        s_esp_nlive = 0;
+        s_esp_live_arr = sys->EspArray;
+        s_esp_live_n = sys->nEsp;
+        for (u32 i = 0; i < sys->nEsp; i++) {
+            if (((cEsp*) (sys->EspArray + i * 0x150))->m_Be_flg & 1) {
+                s_esp_live[s_esp_nlive++] = (u16) i;
+            }
+        }
+    }
+    return 1;
+}
+static int esp_live_find(u32 idx)   // first position whose index >= idx
+{
+    int lo = 0, hi = s_esp_nlive;
+    while (lo < hi) {
+        int mid = (lo + hi) >> 1;
+        if (s_esp_live[mid] < idx) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+static void esp_live_set(cEsp* esp, int live)
+{
+    cEspSystem* sys = g_pEspSys;
+    if (s_esp_nlive < 0 || s_esp_live_arr != sys->EspArray || (u8*) esp < sys->EspArray) {
+        return;
+    }
+    u32 idx = (u32) ((u8*) esp - sys->EspArray) / 0x150;
+    if (idx >= s_esp_live_n) {
+        return;
+    }
+    int k = esp_live_find(idx);
+    int there = k < s_esp_nlive && s_esp_live[k] == idx;
+    if (live && !there) {
+        for (int j = s_esp_nlive++; j > k; j--) {
+            s_esp_live[j] = s_esp_live[j - 1];
+        }
+        s_esp_live[k] = (u16) idx;
+    } else if (!live && there) {
+        s_esp_nlive--;
+        for (int j = k; j < s_esp_nlive; j++) {
+            s_esp_live[j] = s_esp_live[j + 1];
+        }
+    }
+}
+// Calls fn on every live slot in ascending slot order, like a full scan. fn may push the slot and create new ones
+// (Destruct): the walk continues after the current slot. Returns 0 when the list is not usable (caller scans).
+int EspLiveEach(int (*fn)(cEsp*, void*), void* arg)
+{
+    cEspSystem* sys = g_pEspSys;
+    if (!esp_live_ok(sys)) {
+        return 0;
+    }
+    int k = 0;
+    while (k < s_esp_nlive) {
+        u32 idx = s_esp_live[k];
+        fn((cEsp*) (sys->EspArray + idx * 0x150), arg);
+        while (k < s_esp_nlive && s_esp_live[k] <= idx) {
+            k++;
+        }
+    }
+    return 1;
+}
+
+// The next live slot index >= *i (1), or 0 at the end; without the list (live 0) every slot up to nEsp.
+// EspMove / EspTrans walk the pool with it: same ascending order as the full scan, and slots created during the
+// walk at a higher index are still visited (the scan touched every 0x150-byte slot twice a frame: ~0.7 ms).
+extern "C" u32 re4_r2off;
+static inline int esp_next_slot(cEspSystem* sys, int live, u32* i)
+{
+    if (!live) {
+        return *i < sys->nEsp;
+    }
+    // PSP port (2026-11-21, docs/profile.md P4): the walk is ascending, so the last position is the usual answer;
+    // the binary search only when the list changed under it
+    static int s_k;
+    int k = s_k;
+    if (!(k < s_esp_nlive && s_esp_live[k] >= *i && (k == 0 || s_esp_live[k - 1] < *i))) {
+        k = esp_live_find(*i);
+    }
+    s_k = k;
+    if (k >= s_esp_nlive) {
+        return 0;
+    }
+    *i = s_esp_live[k];
+    if (!(re4_r2off & 0x400)) {
+        s_k = k + 1;   // 2026-11-27: the caller asks for *i + 1 next, which is at k + 1 (was k: a search per slot)
+    }
+    return 1;
+}
+
 int PullEsp(cEsp** ppEsp, int id)
 {
     cEspSystem* sys = g_pEspSys;
@@ -105,6 +213,7 @@ int PullEsp(cEsp** ppEsp, int id)
     *ppEsp = esp;
     if (esp != sys->pDmyEsp) {
         esp->m_Be_flg |= 1;
+        esp_live_set(esp, 1);
         ret = 1;
         sys->ActiveEspNum++;
         (*ppEsp)->m_Id = id;
@@ -199,6 +308,7 @@ void PushEsp(cEsp* pEsp)
 {
     if (pEsp->m_Be_flg & 1) {
         pEsp->m_Be_flg &= ~3;
+        esp_live_set(pEsp, 0);
         g_pEspSys->ActiveEspNum--;
         pEsp->Destruct();
     } else {
@@ -227,7 +337,8 @@ int EspMove()
         pause = 1;
     }
     cnt = 0;
-    for (i = 0; i < sys->nEsp; i++) {
+    int live = esp_live_ok(sys);   // PSP port: the live-slot list (esp_next_slot)
+    for (i = 0; esp_next_slot(sys, live, &i); i++) {
         esp = (cEsp*) (sys->EspArray + i * 0x150);
         if (!ESP_IsActive(esp)) {
             continue;
@@ -334,12 +445,14 @@ int EspTrans()
     } else {
         sys->CameraPan2 = -atan2f(dir.y, SQRTF(dir.x * dir.x + dir.z * dir.z)) * 57.295776f;
     }
-    for (i = 0; i < sys->nEsp; i++) {
+    int live = esp_live_ok(sys);   // PSP port: the live-slot list (esp_next_slot)
+    for (i = 0; esp_next_slot(sys, live, &i); i++) {
         esp = (cEsp*) (sys->EspArray + i * 0x150);
         if (!ESP_IsActive(esp)) {
             continue;
         }
-        if (esp->m_pMod != NULL && !(esp->m_pMod->be_flag & 2) && esp->m_Release_time == 0xFF) {
+        // PSP port (2026-11-28): m_Release_time (same line as m_pMod) before the model's be_flag (a model-line miss)
+        if (esp->m_pMod != NULL && esp->m_Release_time == 0xFF && !(esp->m_pMod->be_flag & 2)) {
             continue;
         }
         trans = EspTransTbl[esp->m_Id];

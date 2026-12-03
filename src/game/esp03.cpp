@@ -5,6 +5,7 @@
 #include "global.h"
 #include "math_sub.h"
 #include "esp.h"
+#include "ge_imm.h"
 
 typedef struct tagESP03_WK {
     s8 maxPoints;         // 0x00 number of trail points (2..6), 10: single camera-facing quad
@@ -26,6 +27,8 @@ public:
 };
 
 void Esp03_HitWall(cEsp03* esp);
+void EspGeMode(cEsp* esp, GeMode* m);
+u32 EspGeChanCol(cEsp* esp, GXColor col);   // esp01.cpp
 
 // EspCreateTbl[0x03] factory.
 cEsp* Esp03_Create()
@@ -73,7 +76,7 @@ void cEsp03::move()
     }
 }
 
-// EspTransTbl[0x03]: GX line state in the parent * local matrix; draws the diamond quad
+// EspTransTbl[0x03]: line state in the parent * local matrix; draws the diamond quad
 // (maxPoints 10) or the line strip through the last maxPoints history points, newest first.
 void Esp03_Trans(cEsp03* esp)
 {
@@ -83,11 +86,6 @@ void Esp03_Trans(cEsp03* esp)
     int idx;
     int i;
 
-    GXSetZMode(1, 3, 0);
-    GXSetCullMode(0);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
     CameraCurrentProjection();
     if ((s8)esp->m_Parts_no >= -8 && (s8)esp->m_Parts_no <= -3) {
         pLog->err(0, 0, "ESP_03 : SCREEN MODE is invalid.");
@@ -103,17 +101,16 @@ void Esp03_Trans(cEsp03* esp)
         PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m);
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    esp->ChannelSet();
-    GXSetTevOp(0, 4);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
+    // PSP: GE state of the GX setup: untextured (PASSCLR), alpha > 1, z LEQUAL without write, the room fog. The
+    // channel took the material colour from ChannelSet's register (matsrc REG): the vertex colours were unused.
+    GXColor col;
+    GeMode m;
+    esp->ChannelCol(&col);
+    EspGeMode(esp, &m);
+    m.aref = 1;
+    m.tfx = 0;
+    m.fl = GE_NT | GE_FOG;
+    u32 c = EspGeChanCol(esp, col);
     if (w->maxPoints == 10) {
         Vec d;
         Vec up;
@@ -133,30 +130,22 @@ void Esp03_Trans(cEsp03* esp)
         PSVECAdd(p, &up, &q[1]);
         PSVECSubtract(p, &d, &q[2]);
         PSVECSubtract(p, &up, &q[3]);
-        GXBegin(0x80, 0, 4);
-        GXPosition3f32(v->x, v->y, v->z);
-        GXColor4u8((u8)esp->m_Col_r, (u8)esp->m_Col_g, (u8)esp->m_Col_b, (u8)esp->m_Col_a);
-        v++;
-        GXPosition3f32(v->x, v->y, v->z);
-        GXColor4u8((u8)esp->m_Col_r, (u8)esp->m_Col_g, (u8)esp->m_Col_b, (u8)esp->m_Col_a);
-        v++;
-        GXPosition3f32(v->x, v->y, v->z);
-        GXColor4u8((u8)esp->m_Col_r, (u8)esp->m_Col_g, (u8)esp->m_Col_b, (u8)esp->m_Col_a);
-        v++;
-        GXPosition3f32(v->x, v->y, v->z);
-        GXColor4u8((u8)esp->m_Col_r, (u8)esp->m_Col_g, (u8)esp->m_Col_b, (u8)esp->m_Col_a);
+        GeVtx* g = ge_imm(&m, GE_QUADS, 4, 0, 0);
+        for (i = 0; i < 4; i++, v++, g++) {
+            ge_xf(g, esp->m_Mat, v->x, v->y, v->z);
+            g->c = c;
+        }
     } else {
         idx = w->nPos;
-        GXSetLineWidth((u8)w->Width, 0);
-        GXBegin(0xB0, 0, (u16)w->maxPoints);
-        for (i = 0; i < w->maxPoints; i++) {
+        // PSP: the line width (w->Width) has no GE equivalent: 1 px lines
+        GeVtx* g = ge_imm(&m, GE_LINE_STRIP, w->maxPoints, 0, 0);
+        for (i = 0; i < w->maxPoints; i++, g++) {
             idx--;
             idx &= 3;
             p = &w->Pos[idx];
-            GXPosition3f32(p->x, p->y, p->z);
-            GXColor4u8((u8)esp->m_Col_r, (u8)esp->m_Col_g, (u8)esp->m_Col_b, (u8)esp->m_Col_a);
+            ge_xf(g, esp->m_Mat, p->x, p->y, p->z);
+            g->c = c;
         }
-        GXSetLineWidth(6, 0);
     }
 }
 

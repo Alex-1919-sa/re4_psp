@@ -9,6 +9,7 @@
 #include "esp.h"
 #include "main_sub.h"
 #include "view.h"
+#include "ge_imm.h"
 
 
 struct Esp0fWork {
@@ -24,6 +25,10 @@ public:
     virtual void move();
     virtual int SetFreeWork(cEspSeqTbl* gen, u32* seed);
 };
+
+void EspGeMode(cEsp* esp, GeMode* m);
+u32 EspGeChanCol(cEsp* esp, GXColor col);   // esp01.cpp
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
 
 // EspCreateTbl[0x0F] factory.
 cEsp* Esp0f_Create()
@@ -51,11 +56,8 @@ void Esp0f_Trans(cEsp0f* esp)
         { 0.0f, 0.0029762f, -0.167f, 0.0f },
         { 0.0f, 0.0f, 1.0f, 0.0f },
     };
-    Esp0fWork* w = &esp->m_Free;
     Mtx44 proj;
-    Mtx inv;
     cAnm* anm;
-    GXColor fog;
     void* buf;
     f32 sx;
     f32 sy;
@@ -64,11 +66,6 @@ void Esp0f_Trans(cEsp0f* esp)
     f32 x0;
     f32 y0;
     f32 z;
-    f32 zero;
-    f32 s0;
-    f32 s1;
-    f32 t0;
-    f32 t1;
 
     if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
         pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
@@ -102,28 +99,20 @@ void Esp0f_Trans(cEsp0f* esp)
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
     GXTexObj tex;
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    esp->ChannelSet();
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    esp->CommonStateSet();
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
+    // PSP: GE state: alpha > 1, z LEQUAL without write, no fog (GXSetFog off on the GameCube)
+    GXColor col;
+    GeMode m;
+    esp->ChannelCol(&col);
+    EspGeMode(esp, &m);
+    m.aref = 1;
+    m.tfx = GE_T_MOD;
+    m.fl = 0;
+    u32 c = EspGeChanCol(esp, col);
     sx = esp->m_Size_base_x * esp->m_Size_mul;
     sy = esp->m_Size_base_y * esp->m_Size_mul;
     ox = -anm->Cx;
     oy = (f32)anm->Cy;
     z = 1.0f;
-    zero = 0.0f;
     if (ox == 0.0f) {
         ox = -anm->Width * 0.5f;
     }
@@ -132,9 +121,6 @@ void Esp0f_Trans(cEsp0f* esp)
     }
     x0 = ox * sx / anm->Width;
     y0 = oy * sy / anm->Height;
-    ESP_SPRITE_CORNERS(esp, zero, z, s0, s1, t0, t1)
-    fog.r = fog.g = fog.b = fog.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
     buf = GetDrawTmpBufAddr(3);
     if (buf == NULL) {
         pLog->warn(0, 0, "Esp0d() : not enough memory");
@@ -147,71 +133,27 @@ void Esp0f_Trans(cEsp0f* esp)
     GXInvalidateTexAll();
     GXInitTexObj(&tex, buf, (u32)Screen.width / 2, (u32)Screen.height / 2, 6, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 1);
-    if ((s8)esp->m_Parts_no >= -8 && (s8)esp->m_Parts_no <= -3) {
-        Mtx tm;
-
+    Mtx tm;
+    int proj3d = !((s8)esp->m_Parts_no >= -8 && (s8)esp->m_Parts_no <= -3);
+    if (!proj3d) {
         PSMTXConcat(Matrix, esp->m_Mat, tm);
-        GXLoadTexMtxImm(tm, 0x1E, 1);
-        GXSetTexCoordGen(0, 1, 0, 0x1E);
     } else {
-        Mtx tm;
         Mtx pm;
 
         C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
         PSMTXConcat(pm, esp->m_Mat, tm);
-        GXLoadTexMtxImm(tm, 0x1E, 0);
-        GXSetTexCoordGen(0, 0, 0, 0x1E);
     }
-    GXSetTevOrder(0, 0, 1, 4);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 8);
-    switch (w->Pow) {
-    case 0:
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        break;
-    case 1:
-        GXSetTevColorOp(0, 0, 0, 1, 1, 0);
-        break;
-    case 2:
-        GXSetTevColorOp(0, 0, 0, 2, 1, 0);
-        break;
+    // TODO PSP: approximated as copy x colour. The GameCube drew colour x (1 - copy x Pow (x1/x2/x4)) with the alpha of
+    // the sprite's own texture (TEV stage 2): no GE equivalent. The draw samples an EFB copy and is skipped anyway.
+    static const f32 q[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+    GeVtx* v = ge_imm(&m, GE_QUADS, 4, &tex, 0);
+    for (int i = 0; i < 4; i++, v++) {
+        f32 px = x0 + sx * q[i][0];
+        f32 py = y0 - sy * q[i][1];
+        ge_xf(v, esp->m_Mat, px, py, z);
+        EspGeTexGen(v, tm, proj3d, px, py, z);
+        v->c = c;
     }
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXSetTevOrder(1, 0xFF, 0xFF, 4);
-    GXSetTevColorIn(1, 0xA, 0xF, 0, 0xF);
-    GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(1, 7, 7, 7, 5);
-    GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-    GXSetNumTexGens(2);
-    GXSetTexCoordGen(1, 1, 4, 0x3C);
-    GXSetNumTevStages(2);
-    GXSetTevOrder(2, 1, 0, 4);
-    GXSetTevColorIn(2, 0xF, 0xF, 0xF, 0);
-    GXSetTevColorOp(2, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(2, 7, 0, 4, 7);
-    GXSetTevAlphaOp(2, 0, 0, 0, 1, 0);
-    GXSetNumTevStages(3);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x0, y0, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s0, t0);
-    GXPosition3f32(x0 + sx, y0, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s1, t0);
-    GXPosition3f32(x0 + sx, y0 - sy, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s1, t1);
-    GXPosition3f32(x0, y0 - sy, z);
-    GXNormal3s8(0, 1, 0);
-    GXTexCoord2f32(s0, t1);
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(0);
-    GXSetNumIndStages(0);
-    GXSetTevDirect(0);
-    GXSetTevDirect(1);
-    GXSetAlphaUpdate(0);
-    LightMgr.setFog();
 }
 
 // Brightness scale Pow from Work8[0] (0..2, else fails).

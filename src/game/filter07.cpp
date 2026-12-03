@@ -14,6 +14,7 @@
 #include "joy.h"
 #include "est.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Thermal vision filter: the frame buffer's green channel is copied to a half-size I8 texture,
 // blurred with pixel offsets, and drawn back through the ThermoTlut palette.
@@ -91,8 +92,6 @@ void Filter07GetEFB(int div, int div2)
 // OT callback: runs the thermal passes without scissor and restores the fog.
 void Filter07Render()
 {
-    GXColor col = { 0, 0, 0, 0 };
-
     filter07_buff = GetDrawTmpBufAddr(10);
     if (filter07_buff == 0) {
         pLog->warn(0, 0, "Filter07Trans() : not enough memory");
@@ -100,40 +99,31 @@ void Filter07Render()
     }
     SetNoScissor();
     DCInvalidateRange(filter07_buff, 0x38000);
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
     Filter07DrawBuffer();
     SetScissorState();
     LightMgr.setFog();
 }
 
-// Draws the I8 buffer as a screen quad, through the thermal palette when tlut != 0.
+// Draws the I8 buffer as a screen quad, through the thermal palette when tlut != 0. PSP: GE vertices (GX: blend
+// SRCALPHA/INVSRCALPHA, no z, colour = texture, alpha = vertex).
 static void Filter07GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, int div, int tlut)
 {
-    {
-        GXTexObj tex;
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_DECAL, 0 };
+    GXTexObj tex;
+    u32 c = ge_rgba(0xFF, 0xFF, 0xFF, (u8) alpha);
 
-        if (tlut) {
-            GXInitTexObjCI(&tex, filter07_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 9, 0, 0, 0, 0);
-            GXLoadTlut(&ThermoTlut, 0);
-        } else {
-            GXInitTexObj(&tex, filter07_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 1, 0, 0, 0);
-        }
-        GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-        GXLoadTexObj(&tex, 0);
+    if (tlut) {
+        GXInitTexObjCI(&tex, filter07_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 9, 0, 0, 0, 0);
+        ge_imm_tlut(&ThermoTlut, 0);
+    } else {
+        GXInitTexObj(&tex, filter07_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 1, 0, 0, 0);
     }
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x + 0.0f, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s, y + (f32) SCR_H / s, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 1.0f);
-    GXPosition3f32(x + 0.0f, y + (f32) SCR_H / s, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 1.0f);
+    GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &tex, 0);
+    ge_v(&q[0], x, y, z, u, v, c);
+    ge_v(&q[1], x + (f32) SCR_W / s, y, z, u + 1.0f, v, c);
+    ge_v(&q[2], x + (f32) SCR_W / s, y + (f32) SCR_H / s, z, u + 1.0f, v + 1.0f, c);
+    ge_v(&q[3], x, y + (f32) SCR_H / s, z, u, v + 1.0f, c);
 }
 
 // The thermal passes: half copy, nFeedLp07 feedback passes with level_tbl3 offsets, then the final
@@ -141,7 +131,6 @@ static void Filter07GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, 
 void Filter07DrawBuffer()
 {
     Mtx44 proj;
-    Mtx mv;
     f32 y = 0.0f;
     f32 x;
     f32 px;
@@ -159,40 +148,10 @@ void Filter07DrawBuffer()
     static f32 ppy = 0.0f;
     static u32 nFeedLp07 = 1;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(1);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 1, 0, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 1, 0, 1, 0, 2, 1);
-    GXColor amb = { 0, 0, 0, 0xFF };
-    GXSetChanAmbColor(4, amb);
     a = 0xFF;
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 15, 15, 15, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
     y = 0.0f;
-    GXSetZMode(0, 7, 1);
     px = 0.0f;
     z = 65530.0f;
     Filter07GetEFB(1, 1);

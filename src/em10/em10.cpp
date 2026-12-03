@@ -3268,6 +3268,7 @@ static void em10_R0_Init(cEm10* em)
         em->r_no_0 = 0xFF;
         return;
     }
+    em->Motion.Mot_flag |= 0x02200000;   // PSP port: PS2 off-screen pose skip (motion.cpp)
     switch (em->emset_no & 0xF) {
     default: {
         sc = fRand1_1() * 0.01f + 1.03f;
@@ -21502,12 +21503,38 @@ static int em10FindFloorCk(cEm10* em)
 
 // 1 when another active Ganado nearby (within 3000 units, or 10000 in front) is in its damage or
 // die-lost routine: the others notice the fight (em10FindCk).
+// PSP port (2026-11-27): every Ganado scanned the whole EmMgr array (n^2, a cache miss per cEm). The work slots holding
+// a Ganado id (0x10..0x20) are listed once per frame; every other check stays live, as before. Over 256 such slots:
+// the full scan.
 int em10SomebodyDamageNowCk(cEm10* em)
 {
+    static cEm* list[256];
+    static u32 list_n;
+    static u32 list_frame = 0xFFFFFFFFu;
+    static u32 list_total;
     u32 i;
+    u32 n;
+    int full = 0;
 
-    for (i = 0; i < EmMgr.getArrayNum(); i++) {
-        cEm* e = EmMgr.fastAt(i);
+    if (list_frame != pG->Frame_cnt || list_total != EmMgr.getArrayNum()) {
+        list_frame = pG->Frame_cnt;
+        list_total = EmMgr.getArrayNum();
+        list_n = 0;
+        for (i = 0; i < list_total; i++) {
+            cEm* e = EmMgr.fastAt(i);
+            if (e->id > 0xF && e->id <= 0x20) {
+                if (list_n == 256) {
+                    list_n = 0xFFFFFFFFu;
+                    break;
+                }
+                list[list_n++] = e;
+            }
+        }
+    }
+    full = list_n == 0xFFFFFFFFu;
+    n = full ? EmMgr.getArrayNum() : list_n;
+    for (i = 0; i < n; i++) {
+        cEm* e = full ? EmMgr.fastAt(i) : list[i];
         int dm;
         if (!e->isAlive()) {
             continue;

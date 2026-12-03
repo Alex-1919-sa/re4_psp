@@ -18,6 +18,7 @@
 
 // game/math_sub.cpp
 void RotMatrix(Mtx m, Vec* vec);
+void TransformMatrix(Mtx m, Vec* ang, Vec* pos, Vec* scale);
 void TransMatrix(Mtx m, Vec* pos);
 void ScaleMatrix(Mtx m, Vec* scale);
 

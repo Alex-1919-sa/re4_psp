@@ -22,6 +22,7 @@
 #include "examine.h"
 #include "view.h"
 #include "ss_main.h"
+#include "ge_imm.h"
 
 // Item examine view: renders the item model through the item camera into a temporary buffer
 // and pastes it back as a screen-sized quad (mode 0 in game, 1 sub screen, 2 puzzle).
@@ -29,7 +30,7 @@
 int GetDrawTmpBufType();
 
 void getEFB();
-static void gxDraw(f32 x, f32 y, f32 z, f32 alpha, void* buf);
+static void gxDraw(const GeMode* m, f32 x, f32 y, f32 z, f32 alpha, void* buf);
 void drawBuffer();
 void store();
 void render();
@@ -293,74 +294,35 @@ void getEFB()
 }
 
 // Draws the stored screen texture as a full-screen quad at depth z with the given alpha.
-static void gxDraw(f32 x, f32 y, f32 z, f32 alpha, void* buf)
+// PSP: GE quad (m: texture colour, vertex alpha; or texture replace); samples an EFB copy (skipped until copies exist)
+static void gxDraw(const GeMode* m, f32 x, f32 y, f32 z, f32 alpha, void* buf)
 {
     GXTexObj tex;
 
     GXInitTexObj(&tex, buf, SCR_W >> 1, SCR_H >> 1, 6, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x + 0.0f, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(0.0f, 0.0f);
-    GXPosition3f32(x + (f32) SCR_W, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(1.0f, 0.0f);
-    GXPosition3f32(x + (f32) SCR_W, y + (f32) SCR_H, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(1.0f, 1.0f);
-    GXPosition3f32(x + 0.0f, y + (f32) SCR_H, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(0.0f, 1.0f);
+    GeVtx* v = ge_imm(m, GE_QUADS, 4, &tex, 0);
+    u32 c = ge_rgba(0xFF, 0xFF, 0xFF, (u8) alpha);
+    ge_v(&v[0], x, y, z, 0.0f, 0.0f, c);
+    ge_v(&v[1], x + (f32) SCR_W, y, z, 1.0f, 0.0f, c);
+    ge_v(&v[2], x + (f32) SCR_W, y + (f32) SCR_H, z, 1.0f, 1.0f, c);
+    ge_v(&v[3], x, y + (f32) SCR_H, z, 0.0f, 1.0f, c);
 }
 
 // Draws the stored frame back as the examine background (ortho, far Z, alpha blend, colour only).
 void drawBuffer()
 {
     Mtx44 proj;
-    Mtx mv;
     static int operation_flag = 1;
     static int z = 65530;
     static u8 alpha = 0xFF;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(0);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 1, 1, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 1, 1, 1, 0, 2, 1);
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    if (operation_flag) {
-        GXSetTevColorIn(0, 15, 15, 15, 8);
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        GXSetTevAlphaIn(0, 7, 7, 7, 5);
-        GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    } else {
-        GXSetTevOp(0, 3);
-    }
-    GXSetZMode(1, 7, 1);
-    gxDraw(0.0f, 0.0f, (f32) z, (f32) alpha, local_buff);
-    GXSetZMode(1, 3, 1);
-    GXSetAlphaUpdate(1);
+    // PSP: alpha blend, z ALWAYS + write; texture colour with vertex alpha (the GX lit channel had no lights), or replace
+    static const GeMode m0 = { GE_ALPHA, GE_Z_ALWAYS, GE_NOAT, GE_T_REPLACE, GE_ZW };
+    static const GeMode m1 = { GE_ALPHA, GE_Z_ALWAYS, GE_NOAT, GE_T_REPLACE | GE_TCC, GE_ZW };
+    gxDraw(operation_flag ? &m0 : &m1, 0.0f, 0.0f, (f32) z, (f32) alpha, local_buff);
 }
 
 // OT callback (type 0x12) queued by setup: grabs the frame into draw temp buffer 0x10.

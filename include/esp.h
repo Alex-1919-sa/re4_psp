@@ -11,15 +11,16 @@ struct EspGenPrmW {
     u32 xCC;           // 0xCC
     u32 xD0;           // 0xD0
 };
+// PSP port: conv.py swaps prm as two words, so the halfword and byte views are mirrored within each word
 struct EspGenPrmH {
-    u16 xCC;           // 0xCC
     u16 xCE;           // 0xCE
-    u16 xD0;           // 0xD0
+    u16 xCC;           // 0xCC
     u16 xD2;           // 0xD2
+    u16 xD0;           // 0xD0
 };
 struct EspGenPrmB {
-    u8 xCC, xCD, xCE, xCF;  // 0xCC
-    u8 xD0, xD1, xD2, xD3;  // 0xD0
+    u8 xCF, xCE, xCD, xCC;  // 0xCC
+    u8 xD3, xD2, xD1, xD0;  // 0xD0
 };
 union EspGenPrm {
     EspGenPrmW w;
@@ -584,6 +585,7 @@ public:
     void ApplyMatrix(Mtx pMat);
     void CommonStateSet();
     int ChannelSet();   // col.a != 0 (esp18 tests it)
+    int ChannelCol(GXColor* out);   // PSP: ChannelSet colour without GX state
     int IsActive();
 };
 
@@ -619,7 +621,6 @@ void EfmArrayClear();
 // game/esp_app.cpp
 int EffAreaCheckInRoom(Vec* pos);
 // game/esp01.cpp
-void EspStrip_draw_poly(cEsp* esp, int no, Vec* v, u8 texRepeat, int flag);
 // game/trans_ot.cpp: AddOtWorldPos & co. are declared in trans_ot.h (void* data / u16 kind).
 // game/esp_sub.cpp
 void EspCommonTrans(cEsp* esp);

@@ -248,6 +248,7 @@ static void em21_R0_Init(cEm21* em)
     em->setTarget(0, 0.0f, 0.0f, 0.0f);
     at->init(0.0f, -500.0f, 0.0f, 450.0f, 400.0f, 400.0f, 1000.0f, 3, 0x2000, 10);
     em21YarareInit(em);
+    em->Motion.Mot_flag |= 0x02200000;   // PSP port: PS2 off-screen pose skip (motion.cpp)
     w->tilt = 0.0f;
     w->plDist = 100000000.0f;
     w->stuckTimer = 0;

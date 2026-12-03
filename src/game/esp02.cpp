@@ -7,6 +7,12 @@
 #include "global.h"
 #include "math_sub.h"
 #include "esp.h"
+#include "espgen.h"
+#include "ge_imm.h"
+
+GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c);
+u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m);
+void EspStripGePoly(cEsp* esp, int no, Vec* v, u8 texRepeat, int flag, const GeMode* m, GXTexObj* tex, u32 c, const f32 (*tm)[4]);
 
 #define ESP02_STRIP_NUM 1
 #define ESP_STRIP_PTS_MAX 16
@@ -71,19 +77,18 @@ void cEsp02::move()
     }
 }
 
-// EspTransTbl[0x02]: GX setup then the strip geometry.
+// EspTransTbl[0x02]: matrix setup then the strip geometry.
 void Esp02_Trans(cEsp02* esp)
 {
     EspStrip02_setup(esp);
     esp02Trans_sub(esp);
 }
 
-// Builds the view-space matrix (view * parent * ParMat * local) into m_Mat, binds the texture
-// pattern, blend mode and vertex formats for the strip. Screen-mode Parts_no is an error.
+// Builds the view-space matrix (view * parent * ParMat * local) into m_Mat
+// for the strip. Screen-mode Parts_no is an error.
 void EspStrip02_setup(cEsp02* pEsp)
 {
     ESP02_WK* w = &pEsp->m_Free;
-    Mtx id;
     Mtx m;
 
     CameraCurrentProjection();
@@ -98,24 +103,11 @@ void EspStrip02_setup(cEsp02* pEsp)
     PSMTXConcat(w->ParMat, pEsp->m_Mat, pEsp->m_Mat);
     PSMTXConcat(pG->Camera.v_mat, pEsp->parent->mat, m);
     PSMTXConcat(m, pEsp->m_Mat, pEsp->m_Mat);
-    PSMTXIdentity(id);
-    GXLoadPosMtxImm(id, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(pEsp->m_Tex_id, pEsp->m_Ptn_no);
-    pEsp->ChannelSet();
-    GXSetBlendMode(pEsp->m_Blend_mode, pEsp->m_Src_factor, pEsp->m_Dst_factor, pEsp->m_Logic_op);
-    pEsp->CommonStateSet();
-    GXClearVtxDesc();
-    GXSetVtxDesc(0, 1);
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
 }
 
 // Builds the segment from the origin to -Size_base_x in m_Mat space, widens it by Size_base_y / 2
 // perpendicular to the view, sets the material colour with alpha x (1 - |dir.z|^8) and draws it
-// through EspStrip_draw_poly.
+// through EspStripGePoly.
 void esp02Trans_sub(cEsp02* pEsp)
 {
     Vec dir;
@@ -130,7 +122,14 @@ void esp02Trans_sub(cEsp02* pEsp)
     f32 half;
     f32 nz;
     u32 i;
+    GeMode gm;
+    ESP_TEX_WK* tw;
+    u32 gc;
+    GXTexObj* tex = EspGeStd(pEsp, &gm, &tw, &gc);
 
+    if (tex == NULL) {
+        return;
+    }
     dir.x = -pEsp->m_Size_base_x;
     dir.y = 0.0f;
     dir.z = 0.0f;
@@ -182,9 +181,9 @@ void esp02Trans_sub(cEsp02* pEsp)
             c.g = (u8)pEsp->m_Col_g;
             c.b = (u8)pEsp->m_Col_b;
             c.a = (u8)(pEsp->m_Col_a * nz);
-            GXSetChanMatColor(4, c);
+            gc = EspGeColor(pEsp, c, &gm);
         }
-        EspStrip_draw_poly(pEsp, i, v, 1, 1);
+        EspStripGePoly(pEsp, i, v, 1, 1, &gm, tex, gc, tw->_Mtx);
     }
 }
 

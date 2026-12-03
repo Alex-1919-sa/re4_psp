@@ -73,6 +73,34 @@ void EfmDelete(int a, int b, void* c)
     g_Core_flg = a;
     g_Core_kind = b;
     g_Core_pEm = (cModel*) c;
+#ifdef __psp__
+    // PSP port (2026-11-19): ~2 calls a frame, each read the id of all ~309 ObjMgr slots (cache misses). The slots
+    // whose id is 4 / 5 / 9 (live or not, as the full scan) are listed again only when a list link changed
+    // (re4_unit_link_gen, cManager.h): ids are set right after create(), whose addListFront bumps it.
+    static u16 slots[512];
+    static int nslot = -1;
+    static u32 gen;
+    static void* arr;
+    static u32 narr;
+    if (ObjMgr.nArray <= 512) {
+        if (nslot < 0 || gen != re4_unit_link_gen || arr != (void*) ObjMgr.pArray || narr != ObjMgr.nArray) {
+            nslot = 0;
+            for (u32 i = 0; i < ObjMgr.nArray; i++) {
+                u32 id = ObjMgr.fastAt(i)->id;
+                if (id == 4 || id == 5 || id == 9) {
+                    slots[nslot++] = (u16) i;
+                }
+            }
+            gen = re4_unit_link_gen;
+            arr = (void*) ObjMgr.pArray;
+            narr = ObjMgr.nArray;
+        }
+        for (int k = 0; k < nslot; k++) {
+            EfmDeleteSub(ObjMgr.fastAt(slots[k]));
+        }
+        return;
+    }
+#endif
     ObjMgr.applyFunc(EfmDeleteSub);
 }
 

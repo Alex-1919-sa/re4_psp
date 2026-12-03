@@ -9,6 +9,7 @@
 #include "db_log.h"
 #include "trans_ot.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Screen fade-out filter: keeps a half-size copy of the last frame and blends it back,
 // spreading it outwards (g_bSpred) while the game is stopped.
@@ -69,8 +70,6 @@ void Filter09GetEFB(int div, int div2)
 // capture was requested) and draws the stored frame.
 void Filter09Render()
 {
-    GXColor col = { 0, 0, 0, 0 };
-
     if (g_bUse == 0) {
         return;
     }
@@ -84,34 +83,27 @@ void Filter09Render()
         return;
     }
     DCInvalidateRange(filter09_buff, 0x38000);
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
     GXSetScissor(0, 56, SCR_W, SCR_H - 111);
     Filter09DrawBuffer();
     SetScissorState();
     LightMgr.setFog();
 }
 
-// Draws the buffer as a screen quad scaled by ofs around the centre.
+// Draws the buffer as a screen quad scaled by ofs around the centre. PSP: GE vertices
+// (GX: blend SRCALPHA/INVSRCALPHA, no z, colour = texture, alpha = vertex).
 static void Filter09GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, f32 ofs, int div)
 {
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_DECAL, 0 };
     GXTexObj tex;
+    u32 c = ge_rgba(0xFF, 0xFF, 0xFF, (u8) alpha);
 
     GXInitTexObj(&tex, filter09_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 6, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x - ofs, y - ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s + ofs, y - ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s + ofs, y + (f32) SCR_H / s + ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 1.0f);
-    GXPosition3f32(x - ofs, y + (f32) SCR_H / s + ofs, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 1.0f);
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &tex, 0);
+    ge_v(&q[0], x - ofs, y - ofs, z, u, v, c);
+    ge_v(&q[1], x + (f32) SCR_W / s + ofs, y - ofs, z, u + 1.0f, v, c);
+    ge_v(&q[2], x + (f32) SCR_W / s + ofs, y + (f32) SCR_H / s + ofs, z, u + 1.0f, v + 1.0f, c);
+    ge_v(&q[3], x - ofs, y + (f32) SCR_H / s + ofs, z, u, v + 1.0f, c);
 }
 
 // Captures the frame when requested, draws it back, and with g_bSpred adds the expanding
@@ -119,46 +111,15 @@ static void Filter09GXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, 
 void Filter09DrawBuffer()
 {
     Mtx44 proj;
-    Mtx mv;
-    GXColor amb = { 0, 0, 0, 0 };
     f32 y = 0.0f;
     f32 z;
     int a;
     static f32 fade_alpha = 64.0f;
     static f32 fade_scale = 20.0f;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(0);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 0, 1, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 0, 1, 1, 0, 2, 1);
-    GXSetChanAmbColor(4, amb);
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 15, 15, 15, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
     y = 0.0f;
-    GXSetZMode(0, 6, 0);
     z = 65530.0f;
     if (g_bGet == 1) {
         g_bGet = 0;

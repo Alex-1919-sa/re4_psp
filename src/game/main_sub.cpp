@@ -26,6 +26,7 @@
 #include "trans_ot.h"
 #include <dolphin/os.h>
 #include "sce_sys.h"
+#include "ge_imm.h"
 
 void SetDrawTmpBufType(int type);
 
@@ -495,50 +496,18 @@ void DrawTpl(TEXPalette* tpl, int x, int y, int w, int h)
 // Draws a texture object as a white screen-space quad (ortho 448 x fbWidth).
 void DrawTexture(GXTexObj* texobj, s16 x, s16 y, s16 z, s16 w, s16 h)
 {
-    GXColor color;
-    s16 x2;
-    s16 y2;
-
-    GXSetNumChans(1);
-    GXSetChanCtrl(0, 0, 0, 0, 0, 0, 2);
-    color.r = color.g = color.b = color.a = 255;
-    GXSetChanAmbColor(0, color);
-    GXSetChanMatColor(0, color);
-    Mtx mtx;
     Mtx44 proj;
-    PSMTXIdentity(mtx);
-    GXLoadTexObj(texobj, 0);
-    GXLoadTexMtxImm(mtx, 30, 1);
-    GXSetTexCoordGen(0, 1, 4, 30);
-    GXSetNumTexGens(1);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevOp(0, 3);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
+
     C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, (f32) Rmode.fbWidth, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mtx);
-    GXLoadPosMtxImm(mtx, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(0, 1, 0, 0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 7, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    x2 = x + w;
-    y2 = y + h;
-    GXPosition3s16(x, y, z);
-    GXTexCoord2f32(0.0f, 0.0f);
-    GXPosition3s16(x2, y, z);
-    GXTexCoord2f32(1.0f, 0.0f);
-    GXPosition3s16(x2, y2, z);
-    GXTexCoord2f32(1.0f, 1.0f);
-    GXPosition3s16(x, y2, z);
-    GXTexCoord2f32(0.0f, 1.0f);
+    // PSP: GE quad, texture replace, alpha > 1, no blend, z ALWAYS without write
+    static const GeMode m = { GE_NOBLEND, GE_Z_ALWAYS, GE_AT_GT(1), GE_T_REPLACE | GE_TCC, 0 };
+    GeVtx* v = ge_imm(&m, GE_QUADS, 4, texobj, 0);
+    f32 x2 = (s16) (x + w), y2 = (s16) (y + h);
+    ge_v(&v[0], x, y, z, 0.0f, 0.0f, 0xFFFFFFFF);
+    ge_v(&v[1], x2, y, z, 1.0f, 0.0f, 0xFFFFFFFF);
+    ge_v(&v[2], x2, y2, z, 1.0f, 1.0f, 0xFFFFFFFF);
+    ge_v(&v[3], x, y2, z, 0.0f, 1.0f, 0xFFFFFFFF);
 }
 
 // Runs a REL's epilog and unlinks it; a failure logs and halts after 60 frames.

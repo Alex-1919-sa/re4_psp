@@ -3,6 +3,7 @@
 // I8 texture (make_shadow_texture) which is projected back onto the scene (shadowModelTrans).
 
 #include "light.h"
+#include "motion.h"
 #include "atari.h"
 #include "global.h"
 #include "model.h"
@@ -23,6 +24,24 @@
 #include "trans.h"
 #include "player.h"
 #include "pl_npc.h"
+#include "ge_imm.h"
+
+// Draws a texture as a screen-space quad at (x, y, z) of w x h (debug shadow texture view). PSP: GE quad, texture
+// replace, z ALWAYS + write (lost: the GX swap table that showed the texture's alpha as grey)
+static void drawTexture2(GXTexObj* tex, s16 x, s16 y, s16 z, s16 w, s16 h)
+{
+    Mtx44 proj;
+
+    C_MTXOrtho(proj, 0.0f, (f32) (u32) Screen.height, 0.0f, (f32) (u32) Screen.width, 0.0f, -100.0f);
+    GXSetProjection(proj, 1);
+    static const GeMode m = { GE_NOBLEND, GE_Z_ALWAYS, GE_NOAT, GE_T_REPLACE | GE_TCC, GE_ZW };
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, tex, 0);
+    f32 x1 = (s16) (x + w), y1 = (s16) (y + h);
+    ge_v(&q[0], x, y, z, 0.0f, 0.0f, 0xFFFFFFFF);
+    ge_v(&q[1], x1, y, z, 1.0f, 0.0f, 0xFFFFFFFF);
+    ge_v(&q[2], x1, y1, z, 1.0f, 1.0f, 0xFFFFFFFF);
+    ge_v(&q[3], x, y1, z, 0.0f, 1.0f, 0xFFFFFFFF);
+}
 
 // game/trans.cpp; uninitialised there, so not in trans.h (a header extern reorders trans.cpp's .bss)
 extern GXTexObj IndTex[2];
@@ -45,7 +64,6 @@ ShadowMng** pSelfShadowMng;
 ShadowMng* ShadowMngWork;
 static GXLightObj* light_obj;
 
-static void drawTexture2(GXTexObj* tex, s16 x, s16 y, s16 z, s16 w, s16 h);
 
 // Light origin of `m`: lightInfo.ofs in the space of the coord lightInfo.PartsNo selects.
 // cLightInfo accessors: the address argument is a fresh `&m->lightInfo` computation at each
@@ -860,61 +878,26 @@ void SoftShadowGXDraw(ShadowMng* mng, f32 x, f32 y, f32 z, u32 div, f32 u, f32 v
 {
     GXTexObj tex;
     Mtx44 proj;
-    Mtx pos;
-    GXColor amb;
     u16 size = g_Shd_tex_size;
     u16 w;
     f32 tw;
-    u8 a;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetBlendMode(0, 1, 0, 0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 7, 1);
     w = size / div;
     GXInitTexObj(&tex, mng->pTex, w, w, 1, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
     C_MTXOrtho(proj, 0.0f, (f32) (u32) Screen.height, 0.0f, (f32) (u32) Screen.width, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(pos);
-    GXLoadPosMtxImm(pos, 0);
-    GXSetCurrentMtx(0);
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen2(0, 1, 4, 0x3C, 0, 0x7D);
-    GXSetChanCtrl(0, 1, 1, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 1, 1, 1, 0, 2, 1);
-    GXSetChanAmbColor(4, amb);
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 4);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    a = (u8) alpha;
+    // PSP: GE quad, texture colour + alpha, no blend, z ALWAYS + write (the GX vertex alpha did not reach the TEV);
+    // samples the shadow EFB copy (skipped until copies exist)
+    static const GeMode m = { GE_NOBLEND, GE_Z_ALWAYS, GE_NOAT, GE_T_REPLACE | GE_TCC, GE_ZW };
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &tex, 0);
     tw = (f32) size / scale;
-    GXPosition3f32(x + 0.0f, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, a);
-    GXTexCoord2f32(u + 0.0f, v + 0.0f);
-    GXPosition3f32(x + tw, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, a);
-    GXTexCoord2f32(u + 1.0f, v + 0.0f);
-    GXPosition3f32(x + tw, y + tw, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, a);
-    GXTexCoord2f32(u + 1.0f, v + 1.0f);
-    GXPosition3f32(x + 0.0f, y + tw, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, a);
-    GXTexCoord2f32(u + 0.0f, v + 1.0f);
+    ge_v(&q[0], x, y, z, u, v, 0xFFFFFFFF);
+    ge_v(&q[1], x + tw, y, z, u + 1.0f, v, 0xFFFFFFFF);
+    ge_v(&q[2], x + tw, y + tw, z, u + 1.0f, v + 1.0f, 0xFFFFFFFF);
+    ge_v(&q[3], x, y + tw, z, u, v + 1.0f, 0xFFFFFFFF);
 }
+
 
 
 // Blurs the shadow texture: several down / up-scaled draw-and-copy passes (more with the light's
@@ -1498,6 +1481,9 @@ void shadowShaderSetup2(cModel* m, cPolyHeader* part, ShadowMng** tbl, u32 num)
 
 // Draws model `m` as a shadow receiver: model-view (pushed toward the camera by
 // shadow_cammove_size) and the texture matrices of the `num` managers, then the parts.
+#ifdef __psp__
+extern "C" u32 glue_pose_stale_drawn;
+#endif
 void shadowModelTrans(cModel* m, cModelInfo* info, Mtx viewMat, ShadowMng** tbl, u32 num)
 {
     static int use_shd_cammove = 1;
@@ -1505,6 +1491,11 @@ void shadowModelTrans(cModel* m, cModelInfo* info, Mtx viewMat, ShadowMng** tbl,
     Mtx inv;
     Mtx nrm;
     u32 i;
+#ifdef __psp__
+    if (m->Motion.Mot_flag & 0x00100000) {
+        MotionPoseNow(m);   // shadow cast by a model whose off-screen pose was skipped (motion.cpp)
+    }
+#endif
 
     if (use_shd_cammove) {
         Vec look;
@@ -1648,121 +1639,25 @@ void shadowModelTrans2(cModel* m, cModelInfo* info, Mtx viewMat)
 // (flag1 = through the tlut, flag2 = the light's flags bit2 blend variant).
 void TransLightTexture(GXTexObj* tex, GXTlutObj* tlut, s16 x, s16 y, s16 z, s16 w, s16 h, ShadowMng* mng, int flag2, int flag1)
 {
-    GXColor c;
-    int scale;
-
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 0, 0, 0, 2);
-    c.r = c.g = c.b = c.a = 0xFF;
-    GXSetChanAmbColor(0, c);
-    GXSetChanMatColor(0, c);
-    GXColor k = {0xFF, 0, 0, 0};
-    k.a = k.b = k.g = 0xFF;
-    Mtx m;
     Mtx44 proj;
-    PSMTXIdentity(m);
-    GXLoadTexObj(tex, 0);
+
     if (tlut) {
-        GXLoadTlut(tlut, 0);
-    }
-    GXLoadTexMtxImm(m, 0x1E, 1);
-    GXSetTexCoordGen2(0, 1, 4, 0x1E, 0, 0x7D);
-    GXSetNumTexGens(1);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevKColor(0, k);
-    GXSetTevKColorSel(0, 0xC);
-    GXSetTevKAlphaSel(0, 0x1C);
-    GXSetTevOp(0, 4);
-    scale = 0;
-    if (flag1) {
-        scale = 2;
-    }
-    if (flag2) {
-        GXSetTevColorIn(0, 0xF, 0xC, 8, 0xF);
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        GXSetTevAlphaIn(0, 6, 7, 4, 7);
-        GXSetTevAlphaOp(0, 0, 0, scale, 1, 0);
-    } else {
-        GXSetTevColorIn(0, 0xF, 0xC, 8, 0xF);
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        GXSetTevAlphaIn(0, 7, 6, 4, 7);
-        GXSetTevAlphaOp(0, 0, 0, scale, 1, 0);
+        ge_imm_tlut(tlut, 0);
     }
     C_MTXOrtho(proj, 0.0f, (f32) (u32) Screen.height, 0.0f, (f32) (u32) Screen.width, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(m);
-    GXLoadPosMtxImm(m, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 6, 0, 0);
-    GXSetCullMode(0);
-    GXSetZMode(0, 7, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3s16(x, y, z);
-    GXTexCoord2f32(0.0f, 0.0f);
-    GXPosition3s16(x + w, y, z);
-    GXTexCoord2f32(1.0f, 0.0f);
-    GXPosition3s16(x + w, y + h, z);
-    GXTexCoord2f32(1.0f, 1.0f);
-    GXPosition3s16(x, y + h, z);
-    GXTexCoord2f32(0.0f, 1.0f);
+    // PSP: GE quad into the shadow texture area: texture colour, src x dst alpha, no z. Lost: the alpha inversion
+    // (flag2: 1 - texture alpha) and the alpha x 4 (flag1) of the konst TEV; nothing copies this area yet
+    static const GeMode m = { 1, GE_F_DA, GE_ZERO, GE_NOZ, GE_NOAT, GE_T_REPLACE | GE_TCC, 0 };
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, tex, 0);
+    f32 x1 = (s16) (x + w), y1 = (s16) (y + h);
+    ge_v(&q[0], x, y, z, 0.0f, 0.0f, 0xFFFFFFFF);
+    ge_v(&q[1], x1, y, z, 1.0f, 0.0f, 0xFFFFFFFF);
+    ge_v(&q[2], x1, y1, z, 1.0f, 1.0f, 0xFFFFFFFF);
+    ge_v(&q[3], x, y1, z, 0.0f, 1.0f, 0xFFFFFFFF);
 }
 
-// Draws a texture as a screen-space quad at (x, y, z) of w x h.
-static void drawTexture2(GXTexObj* tex, s16 x, s16 y, s16 z, s16 w, s16 h)
-{
-    GXColor c;
 
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 0, 0, 0, 2);
-    c.r = c.g = c.b = c.a = 0xFF;
-    GXSetChanAmbColor(0, c);
-    GXSetChanMatColor(0, c);
-    Mtx m;
-    Mtx44 proj;
-    PSMTXIdentity(m);
-    GXLoadTexObj(tex, 0);
-    GXLoadTexMtxImm(m, 0x1E, 1);
-    GXSetTexCoordGen2(0, 1, 4, 0x1E, 0, 0x7D);
-    GXSetNumTexGens(1);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevOp(0, 3);
-    GXSetTevSwapMode(0, 0, 1);
-    GXSetTevSwapModeTable(0, 0, 1, 2, 3);
-    GXSetTevSwapModeTable(1, 3, 3, 3, 3);
-    C_MTXOrtho(proj, 0.0f, (f32) (u32) Screen.height, 0.0f, (f32) (u32) Screen.width, 0.0f, -100.0f);
-    GXSetProjection(proj, 1);
-    PSMTXIdentity(m);
-    GXLoadPosMtxImm(m, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(0, 1, 0, 0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 7, 1);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3s16(x, y, z);
-    GXTexCoord2f32(0.0f, 0.0f);
-    GXPosition3s16(x + w, y, z);
-    GXTexCoord2f32(1.0f, 0.0f);
-    GXPosition3s16(x + w, y + h, z);
-    GXTexCoord2f32(1.0f, 1.0f);
-    GXPosition3s16(x, y + h, z);
-    GXTexCoord2f32(0.0f, 1.0f);
-    GXSetTevSwapMode(0, 0, 0);
-    GXSetTevSwapModeTable(0, 0, 1, 2, 3);
-    GXSetTevSwapModeTable(1, 0, 1, 2, 3);
-}
 
 // The manager of the first type 4 light that would cast `m` (light mask, frustum), building its
 // matrices; 0 when none — trans.cpp projects that light's texture onto models flagged be_flag

@@ -57,11 +57,10 @@ static int rckLineHitCheck(Vec* from, Vec* to, int attr, int flag);
 // the near point is looked up again.
 void RouteCk()
 {
-    u32 i;
-    u32 n = EmMgr.getArrayNum();
-
-    for (i = 0; i < n; i++) {
-        cEm* em = EmMgr.fastAt(i);
+    // cManager::create links only after construction (cEm::initWork sets alive); destroy unlinks
+    // before its type-2 deferred-delete flag makes isAlive false. Keep the old liveness predicate
+    // as a guard, then clear the same cache bit over the compact chain instead of scanning holes.
+    for (cEm* em = EmMgr.getActiveWork(); em; em = EmMgr.getNext(em)) {
         if (em->isAlive()) {
             em->RckStat = 0;
         }

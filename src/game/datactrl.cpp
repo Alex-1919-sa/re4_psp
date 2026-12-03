@@ -14,6 +14,19 @@
 #include <dolphin/os/OSCache.h>
 #include <dolphin/os.h>
 
+#ifdef __psp__   // PSP port (2026-11-20): busy waits yield, so the lower-priority thread they wait for can run (glue thread.c)
+extern "C" void glue_spin_yield(void);
+#define RE4_SPIN() glue_spin_yield()
+#else
+#define RE4_SPIN()
+#endif
+#ifdef __psp__   // PSP port: the stand-in for a refused .evd (prep.py setData); callers set commands on it, it never loads
+extern cDataUnit re4_dc_spare_unit;
+#define RE4_SPARE_NO_DATA() if (this == &re4_dc_spare_unit) { setErr(5); return 0; }
+#else
+#define RE4_SPARE_NO_DATA()
+#endif
+
 // Not the do { } while (0) form of the other units: the OSReport stays in the caller's block and
 // the preceding pLog->err argument loads are scheduled against it (setData).
 
@@ -129,11 +142,13 @@ int cDataUnit::isUseOk()
 // Blocks (TaskSleep) until the data is in MRAM; 0 when the unit is idle or the wait failed.
 int cDataUnit::waitUseOk()
 {
+    RE4_SPARE_NO_DATA();
     if (m_condition == COND_NO_DATA && m_command == CMND_NONE) {
         setErr(5);
         return 0;
     }
     while (isUseOk() == 0) {
+        RE4_SPIN();
         m_wait = 1;
         checkCondition();
         if (getCondition() == COND_ARAM_OK) {
@@ -162,11 +177,13 @@ int cDataUnit::isLoadOk()
 // Blocks until the data is resident somewhere.
 int cDataUnit::waitLoadOk()
 {
+    RE4_SPARE_NO_DATA();
     if (m_condition == COND_NO_DATA && m_command == CMND_NONE) {
         setErr(5);
         return 0;
     }
     while (isLoadOk() == 0) {
+        RE4_SPIN();
         m_wait = 1;
         checkCondition();
         if (getErr() != 0) {
@@ -487,6 +504,7 @@ void cDataUnit::checkAramToMram()
 
     if (m_wait == 1) {
         while (Aram.TransCheck(m_id) != 1) {
+            RE4_SPIN();
         }
         m_wait = 0;
         done = 1;
@@ -506,6 +524,7 @@ void cDataUnit::checkMramToAram()
 
     if (m_wait == 1) {
         while (Aram.TransCheck(m_id) != 1) {
+            RE4_SPIN();
         }
         m_wait = 0;
         done = 1;
@@ -526,6 +545,7 @@ void cDataUnit::checkAramToAram()
 
     if (m_wait == 1) {
         while (Aram.TransCheck(m_id) != 1) {
+            RE4_SPIN();
         }
         m_wait = 0;
         done = 1;
@@ -992,6 +1012,7 @@ void cDataCtrl::check()
 
     if (checkDataCtrl() != 0 && checkNBlkStop() != 1) {
         while (checkAramSort() == 1) {
+            RE4_SPIN();
         }
         for (i = 0; i < 32; i++) {
             u = &m_DataUnit[i];

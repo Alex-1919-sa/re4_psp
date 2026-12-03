@@ -30,6 +30,8 @@ static inline f32 shadowRate(Vec* pos, Vec* lpos, f32 range)
 // a shadow sprite (texture 0x13) per joint plus interpolated blobs between flagged joints; alpha
 // scales with the light's red component, Shd_color and the distance rate. Disp_flg 0x02000000 or
 // Shd_color 0xFF disables it.
+int re4_lite_no_foot_shadow = 0;   // PSP: foot shadows are back (2026-11-15: native quads, nr.h nr_shadow_quad)
+
 void DrawFootShadow(cModel* pMod)
 {
     Vec dir;
@@ -38,6 +40,11 @@ void DrawFootShadow(cModel* pMod)
     cLight* l;
     int cnt;
 
+    // RE4 Lite (PSP, 2026-11-13): no foot / body shadow blobs. Each blob is an immediate GX draw, ~80 us of CPU
+    // on the PSP (dev_25: 24 a frame, plus the projection work here); CUTS.md 17.
+    if (re4_lite_no_foot_shadow) {
+        return;
+    }
     if (DpfFlagChk(pG, DPF_SHADOW)) {
         return;
     }
@@ -222,55 +229,9 @@ void DrawFootShadow(cModel* pMod)
 }
 
 // Draws one flat shadow quad of half-size `size` at pos (floor height) with the given alpha.
+// PSP: one native textured quad, black with the sprite's alpha x `alpha` (the GX TEV setup it replaces), nr.h nr_shadow_quad.
+extern "C" void nr_shadow_quad(const void* tex, const f32 v[3][4], f32 x, f32 y, f32 z, f32 size, f32 alpha);
 void drawShadowParts(GXTexObj* tex, Vec* pos, f32 size, f32 alpha)
 {
-    GXColor col;
-    u8 a;
-
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    a = (u8) alpha;
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 1, 0, 0, 0, 0, 2);
-    {
-        s8 c = a;
-        col.a = a;
-        col.r = col.g = col.b = c;
-    }
-    GXSetChanAmbColor(4, col);
-    GXSetChanMatColor(4, col);
-    Mtx m;
-    PSMTXIdentity(m);
-    GXLoadTexObj(tex, 0);
-    GXLoadTexMtxImm(m, 0x1E, 1);
-    GXSetTexCoordGen(0, 1, 4, 0x1E);
-    GXSetNumTexGens(1);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 4, 5, 7);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    PSMTXInverse(pG->Camera.v_mat, m);
-    PSMTXTranspose(m, m);
-    GXLoadNrmMtxImm(m, 0);
-    GXLoadPosMtxImm(pG->Camera.v_mat, 0);
-    GXSetCurrentMtx(0);
-    CameraCurrentProjection();
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 3, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(pos->x - size, pos->y, pos->z - size);
-    GXTexCoord2f32(0.0f, 0.0f);
-    GXPosition3f32(pos->x + size, pos->y, pos->z - size);
-    GXTexCoord2f32(1.0f, 0.0f);
-    GXPosition3f32(pos->x + size, pos->y, pos->z + size);
-    GXTexCoord2f32(1.0f, 1.0f);
-    GXPosition3f32(pos->x - size, pos->y, pos->z + size);
-    GXTexCoord2f32(0.0f, 1.0f);
+    nr_shadow_quad(tex, pG->Camera.v_mat, pos->x, pos->y, pos->z, size, alpha);
 }

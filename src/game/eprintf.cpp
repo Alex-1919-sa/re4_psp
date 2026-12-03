@@ -14,6 +14,7 @@
 #include <dolphin/os.h>
 #include "main.h"
 #include "db_log.h"
+#include "ge_imm.h"
 
 
 // Current text environment
@@ -116,6 +117,11 @@ void eprintf_main(int w, int h, const char* fmt, va_list ap)
     char buf[512];
     int size;
 
+#ifdef __psp__
+    if (pG->debug_mode == 0) {
+        return;   // PSP port: EprintfDrawing draws nothing with debug_mode 0; the page-0 lines (effect count) were formatted every frame
+    }
+#endif
     if (Moji.page == pG->debug_mode || Moji.page == 0) {
         if (*fmt != 0) {
             size = vsprintf(buf, fmt, ap) + 1;
@@ -218,23 +224,16 @@ void font_draw(char* str, int color, int y, int x, int z, int w, int h)
     if (r == 0 && g == 0 && b == 0) {
         r = g = b = 0xFF;
     }
-    GXBegin(0x80, 0, 4);
-    // s16 copies declared after GXBegin: `x + w` adds to the extended value (add r0,r5,r22)
-    s16 sx = x;
-    s16 sy = y;
-    s16 sz = z;
-    GXPosition3s16(sx, sy, sz);
-    GXColor4u8(r, g, b, a);
-    GXTexCoord2s16(u, v);
-    GXPosition3s16(sx + w, sy, sz);
-    GXColor4u8(r, g, b, a);
-    GXTexCoord2s16(u + 8, v);
-    GXPosition3s16(sx + w, sy + h, sz);
-    GXColor4u8(r, g, b, a);
-    GXTexCoord2s16(u + 8, v + 16);
-    GXPosition3s16(sx, sy + h, sz);
-    GXColor4u8(r, g, b, a);
-    GXTexCoord2s16(u, v + 16);
+    // PSP: one GE quad per glyph (batched: EprintfDrawing sets no GX state between glyphs); uv = texels / 256 through fontTMtx
+    static const GeMode m = { GE_ALPHA, GE_Z_GE, GE_NOAT, GE_T_MODA, GE_ZW };
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &fontTexObj, 0);
+    u32 cc = ge_rgba(r, g, b, a);
+    f32 sx = (s16) x, sy = (s16) y, sz = (s16) z, x1 = (s16) (sx + w), y1 = (s16) (sy + h);
+    f32 u0 = u * (1.0f / 256.0f), u1 = (u + 8) * (1.0f / 256.0f), v0 = v * (fontTMtx[1][1] / 256.0f), v1 = (v + 16) * (fontTMtx[1][1] / 256.0f);
+    ge_v(&q[0], sx, sy, sz, u0, v0, cc);
+    ge_v(&q[1], x1, sy, sz, u1, v0, cc);
+    ge_v(&q[2], x1, y1, sz, u1, v1, cc);
+    ge_v(&q[3], sx, y1, sz, u0, v1, cc);
 }
 
 // Renders every buffered message: ortho projection, font texture and blend state, one quad per
@@ -252,34 +251,9 @@ void EprintfDrawing()
     }
     C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(m);
-    GXLoadPosMtxImm(m, 0);
-    GXSetCurrentMtx(0);
-    PSMTXInverse(m, inv);
-    PSMTXTranspose(inv, t);
-    GXLoadNrmMtxImm(t, 0);
-    GXSetCullMode(2);
-    GXSetZMode(1, 3, 1);
-    GXSetNumTevStages(1);
-    GXSetNumChans(1);
     if (pG->debug_mode == 0) {
         return;
     }
-    GXSetTevOp(0, 0);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetChanCtrl(4, 0, 1, 1, 0, 0, 2);
-    GXSetNumTexGens(1);
-    GXLoadTexObj(&fontTexObj, 0);
-    GXLoadTexMtxImm(fontTMtx, 30, 1);
-    GXSetTexCoordGen(0, 1, 4, 30);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 3, 8);
     // The loop test reads the table through a cast (not MEM_IN_STRUCT_P), the body through MESS_PTR:
     // gcse then keeps both `lwz mess_ptr_buff` loads per iteration like the original.
     for (i = 0; i < MESS_PTR_NUM && *(u32*) (mess_ptr_buff + i * 4) != 0; i++) {

@@ -16,6 +16,7 @@
 #include "camera.h"
 #include "motion.h"
 #include "em_sub.h"
+#include "ge_imm.h"
 
 // Player weapon object: the model the player holds, its mode dispatch (stay / ready / fire /
 // down / reload / drop), the laser sight and the debug collision display.
@@ -478,31 +479,19 @@ void Draw_line3d_local_222(Vec* p0, Vec* p1, Mtx mat, u32 col, int blend)
     f32 d;
     u8 r, g, b, a;
 
-    if (blend == 0) {
-        GXSetBlendMode(1, 1, 0, 0);
-    } else {
-        GXSetBlendMode(1, 1, 1, 0);
-    }
+    // PSP: GE line (laser sight): ONE/ZERO (= none) or ONE/ONE, z LEQUAL + write (no test for alpha byte 0xFE),
+    // vertex colour, positions through mat on the CPU
     CameraCurrentProjection();
-    GXSetCullMode(0);
-    if ((col >> 24) == 0xFE) {
-        GXSetZMode(0, 3, 1);
-    } else {
-        GXSetZMode(1, 3, 1);
+    GeMode m = { GE_NOBLEND, GE_Z_GE, GE_NOAT, GE_T_MODA, GE_ZW | GE_NT };
+    if (blend != 0) {
+        m.op = 1;
+        m.src = GE_ONE;
+        m.dst = GE_ONE;
     }
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetTevOp(0, 4);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXLoadPosMtxImm(mat, 0);
-    GXSetCurrentMtx(0);
+    if ((col >> 24) == 0xFE) {
+        m.zf = GE_NOZ;
+        m.fl = GE_NT;   // GX z disabled: no write either
+    }
     r = (col >> 16) & 0xFF;
     g = (col >> 8) & 0xFF;
     b = col & 0xFF;
@@ -520,11 +509,11 @@ void Draw_line3d_local_222(Vec* p0, Vec* p1, Mtx mat, u32 col, int blend)
     }
     rate = 1.0f - d / max_laser_dist;
 
-    GXBegin(0xB0, 0, 2);
-    GXPosition3f32(p0->x, p0->y, p0->z);
-    GXColor4u8(r, g, b, a);
-    GXPosition3f32(end.x, end.y, end.z);
-    GXColor4u8((u8)(r * rate), (u8)(g * rate), (u8)(b * rate), (u8)(a * rate));
+    GeVtx* v = ge_imm(&m, GE_LINES, 2, 0, 0);
+    ge_xf(&v[0], mat, p0->x, p0->y, p0->z);
+    v[0].c = ge_rgba(r, g, b, a);
+    ge_xf(&v[1], mat, end.x, end.y, end.z);
+    v[1].c = ge_rgba((u8) (r * rate), (u8) (g * rate), (u8) (b * rate), (u8) (a * rate));
 }
 
 // Draw_line3d_local_222 in the current camera view matrix.

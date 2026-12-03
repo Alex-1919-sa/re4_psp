@@ -7,6 +7,8 @@
 #include "global.h"
 #include "math_sub.h"
 #include "esp.h"
+#include "espgen.h"
+#include "ge_imm.h"
 
 #define ESP_STRIP_PTS_MAX 16
 
@@ -29,6 +31,12 @@ public:
 
 void EspStrip01_setup(cEsp01* esp);
 void esp01Trans_sub(cEsp01* esp);
+void EspGeMode(cEsp* esp, GeMode* m);
+u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m);
+GXTexObj* EspGeTex(int id, int ptn, ESP_TEX_WK** out);
+GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c);
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
+void EspStripGePoly(cEsp* esp, int no, Vec* v, u8 texRepeat, int flag, const GeMode* m, GXTexObj* tex, u32 c, const f32 (*tm)[4]);
 
 // EspCreateTbl[0x01] factory.
 cEsp* Esp01_Create()
@@ -78,12 +86,11 @@ void Esp01_Trans(cEsp01* esp)
     esp01Trans_sub(esp);
 }
 
-// Builds m_Mat = view * parent * Rot(m_Ang) * Trans(pos0), binds texture pattern, blend mode and
-// the position + texcoord vertex format. Screen-mode Parts_no releases the effect.
+// Builds m_Mat = view * parent * Rot(m_Ang) * Trans(pos0) (PSP: the draw state is set by esp01Trans_sub in GE
+// terms). Screen-mode Parts_no releases the effect.
 void EspStrip01_setup(cEsp01* pEsp)
 {
     ESP01_WK* w = &pEsp->m_Free;
-    Mtx id;
     Mtx m;
 
     CameraCurrentProjection();
@@ -97,19 +104,6 @@ void EspStrip01_setup(cEsp01* pEsp)
     TransMatrix(pEsp->m_Mat, &w->BasePos);
     PSMTXConcat(pG->Camera.v_mat, pEsp->parent->mat, m);
     PSMTXConcat(m, pEsp->m_Mat, pEsp->m_Mat);
-    PSMTXIdentity(id);
-    GXLoadPosMtxImm(id, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(pEsp->m_Tex_id, pEsp->m_Ptn_no);
-    pEsp->ChannelSet();
-    GXSetBlendMode(pEsp->m_Blend_mode, pEsp->m_Src_factor, pEsp->m_Dst_factor, pEsp->m_Logic_op);
-    pEsp->CommonStateSet();
-    GXClearVtxDesc();
-    GXSetVtxDesc(0, 1);
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
 }
 
 // Computes the trail points by replaying the motion in m_Mat space (a shared 48-entry table
@@ -129,7 +123,14 @@ void esp01Trans_sub(cEsp01* pEsp)
     int min;
     int i;
     int j;
+    GeMode gm;
+    ESP_TEX_WK* tw;
+    u32 gc;
+    GXTexObj* tex = EspGeStd(pEsp, &gm, &tw, &gc);
 
+    if (tex == NULL) {
+        return;
+    }
     PSMTXMultVecSR(pEsp->m_Mat, &pEsp->m_Speed, &spd);
     PSMTXMultVecSR(pEsp->m_Mat, &pEsp->m_Speed_plus, &acc);
     org.x = 0.0f;
@@ -226,14 +227,19 @@ void esp01Trans_sub(cEsp01* pEsp)
         }
         PSVECAdd(&pts[i + 1], &q[0], &v[2]);
         PSVECAdd(&pts[i + 1], &q[1], &v[3]);
-        EspStrip_draw_poly(pEsp, i, v, w->Wari_num, 0);
+        EspStripGePoly(pEsp, i, v, w->Wari_num, 0, &gm, tex, gc, tw->_Mtx);
     }
 }
 
-// Emits segment `no` of a strip as a 4-vertex quad (v[0], v[1], v[3], v[2]) with texture slice
-// no / texRepeat along t (flag 0) or s (flag 1); Tool_flg bit1 mirrors s, bit2 mirrors t.
-void EspStrip_draw_poly(cEsp* esp, int no, Vec* v, u8 texRepeat, int flag)
+// PSP: EspStrip_draw_poly as GE vertices (view-space positions, uvs through the texture matrix tm); also used by esp02.
+void EspStripGePoly(cEsp* esp, int no, Vec* v, u8 texRepeat, int flag, const GeMode* m, GXTexObj* tex, u32 c, const f32 (*tm)[4])
 {
+    // corner per vertex v[0], v[1], v[3], v[2]: bit 0 s + sw, bit 1 t + tw; [flag][Tool_flg bit1][Tool_flg bit2]
+    static const u8 k[2][2][2][4] = {
+        { { { 0, 1, 3, 2 }, { 2, 3, 1, 0 } }, { { 1, 0, 2, 3 }, { 3, 2, 0, 1 } } },
+        { { { 0, 2, 3, 1 }, { 2, 0, 1, 3 } }, { { 3, 1, 0, 2 }, { 1, 3, 2, 0 } } },
+    };
+    static const u8 vi[4] = { 0, 1, 3, 2 };
     cAnm* anm;
     f32 s;
     f32 t;
@@ -245,148 +251,87 @@ void EspStrip_draw_poly(cEsp* esp, int no, Vec* v, u8 texRepeat, int flag)
         return;
     }
     if (flag) {
-        if (esp->m_Tool_flg & 4) {
-            sw = 1.0f / (f32)texRepeat;
-            tw = 1.0f;
-            s = 1.0f - 1.0f / texRepeat * no;
-            t = 0.0f;
-        } else {
-            sw = 1.0f / (f32)texRepeat;
-            tw = 1.0f;
-            s = 1.0f / texRepeat * no;
-            t = 0.0f;
-        }
+        sw = 1.0f / (f32)texRepeat;
+        tw = 1.0f;
+        s = esp->m_Tool_flg & 4 ? 1.0f - 1.0f / texRepeat * no : 1.0f / texRepeat * no;
+        t = 0.0f;
     } else {
-        if (esp->m_Tool_flg & 4) {
-            sw = 1.0f;
-            tw = 1.0f / (f32)texRepeat;
-            s = 0.0f;
-            t = 1.0f - 1.0f / texRepeat * no;
-        } else {
-            sw = 1.0f;
-            tw = 1.0f / (f32)texRepeat;
-            s = 0.0f;
-            t = 1.0f / texRepeat * no;
+        sw = 1.0f;
+        tw = 1.0f / (f32)texRepeat;
+        s = 0.0f;
+        t = esp->m_Tool_flg & 4 ? 1.0f - 1.0f / texRepeat * no : 1.0f / texRepeat * no;
+    }
+    const u8* q = k[flag != 0][(esp->m_Tool_flg & 2) != 0][(esp->m_Tool_flg & 4) != 0];
+    GeVtx* g = ge_imm(m, GE_QUADS, 4, tex, 0);
+    for (int n = 0; n < 4; n++, g++) {
+        f32 u = q[n] & 1 ? s + sw : s;
+        if (q == k[1][0][1] && n == 2) {
+            u = (f32)(s16)u;   // sic: the original truncates this one
+        }
+        Vec* p = &v[vi[n]];
+        g->x = p->x;
+        g->y = p->y;
+        g->z = p->z;
+        EspGeTexGen(g, tm, 0, u, q[n] & 2 ? t + tw : t, 1.0f);
+        g->c = c;
+    }
+}
+
+// PSP: GE helpers shared by the effect draws (esp03..esp19, espgen45, esp_sub's shimmer / nega).
+
+// The standard sprite state (EspTexSet + ChannelSet + the effect's blend + CommonStateSet) in GE terms: the effect
+// texture's pattern (*tw: its texture matrix for the uvs), alpha > 1, z LEQUAL without write, the ChannelSet colour
+// (*c). NULL when the texture is not registered.
+GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c)
+{
+    GXColor col;
+    GXTexObj* tex = EspGeTex(esp->m_Tex_id, esp->m_Ptn_no, tw);
+
+    if (tex == NULL) {
+        return NULL;
+    }
+    esp->ChannelCol(&col);
+    EspGeMode(esp, m);
+    m->aref = 1;   // EspGeMode's 0x100000 / 0x200000 states belong to EspCommonTrans only
+    m->fl &= ~GE_ZW;
+    *c = EspGeColor(esp, col, m);
+    return tex;
+}
+
+// The ChannelSet colour alone (lit by the effect lights with Tool_flg 0x40), for draws that set their own TEV
+// afterwards (PASSCLR or a scale-1 stage): EspGeColor without the TEV scales.
+u32 EspGeChanCol(cEsp* esp, GXColor col)
+{
+    GeMode t;
+    u32 f = esp->m_Tool_flg;
+
+    if (f & 0x40) {   // EspGeColor doubles lit colours (ChannelSet's TEV x4): halve first
+        col.r >>= 1;
+        col.g >>= 1;
+        col.b >>= 1;
+    }
+    esp->m_Tool_flg = f & 0x40;
+    u32 c = EspGeColor(esp, col, &t);
+    esp->m_Tool_flg = f;
+    return c;
+}
+
+// GX texgen on the CPU: uv = tm x (x, y, z, 1), divided by row 2 when proj (GX_MTX3x4 from the position). The
+// texcoord source (s, t) is (s, t, 1).
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z)
+{
+    f32 s = tm[0][0] * x + tm[0][1] * y + tm[0][2] * z + tm[0][3];
+    f32 t = tm[1][0] * x + tm[1][1] * y + tm[1][2] * z + tm[1][3];
+
+    if (proj) {
+        f32 q = tm[2][0] * x + tm[2][1] * y + tm[2][2] * z + tm[2][3];
+        if (q != 0.0f) {
+            s /= q;
+            t /= q;
         }
     }
-    GXBegin(0x80, 0, 4);
-    if (flag) {
-        if (esp->m_Tool_flg & 2) {
-            if (esp->m_Tool_flg & 4) {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s + sw, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s + sw, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s, t);
-            } else {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s + sw, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s + sw, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s, t + tw);
-            }
-        } else {
-            if (esp->m_Tool_flg & 4) {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32((f32)(s16)(s + sw), t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s + sw, t + tw);
-            } else {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s + sw, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s + sw, t);
-            }
-        }
-    } else {
-        if (esp->m_Tool_flg & 2) {
-            if (esp->m_Tool_flg & 4) {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s + sw, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s + sw, t);
-            } else {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s + sw, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s + sw, t + tw);
-            }
-        } else {
-            if (esp->m_Tool_flg & 4) {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s + sw, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s + sw, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s, t);
-            } else {
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[0].x, v[0].y, v[0].z);
-                GXTexCoord2f32(s, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[1].x, v[1].y, v[1].z);
-                GXTexCoord2f32(s + sw, t);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[3].x, v[3].y, v[3].z);
-                GXTexCoord2f32(s + sw, t + tw);
-                GXMatrixIndex1u8(0);
-                GXPosition3f32(v[2].x, v[2].y, v[2].z);
-                GXTexCoord2f32(s, t + tw);
-            }
-        }
-    }
+    v->u = s;
+    v->v = t;
 }
 
 // Segment count 15 - Work8[0] (2 when Work8[0] > 12, max 15), point interval Work8[1], and the

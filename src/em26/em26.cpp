@@ -290,6 +290,7 @@ static void em26_R0_Init(cEm26* em)
         }
     }
     AtariInit(&em->atari, 0.0f, 750.0f, 650.0f, 350.0f, 1250.0f, 1250.0f, 750.0f, 0, 2, 0);   // COMPILER-DIFF: #1
+    em->Motion.Mot_flag |= 0x02200000;   // PSP port: PS2 off-screen pose skip (motion.cpp)
     em->setStatus(EM_STATUS_IK_OFF);
     em->setStatus(EM_STATUS_LOCKOFF);
     em->atari.m_flag &= ~0x100;

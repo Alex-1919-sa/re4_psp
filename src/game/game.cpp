@@ -289,8 +289,11 @@ void gameInit()
 // choice at r120 on a new game (unlocked extras), swaps to the disc of the stage (disc 2 from stage
 // 3 on, except r22c), saves the game (GameSave.save) when allowed and starts the room load
 // (StageSet); Rno0 = 2.
+extern "C" void glue_gx_room_change(void);
+
 void gameStageInit()
 {
+    glue_gx_room_change();   // PSP: a stage / room started without a door demo (title, debug menu, load): cached textures and lists are stale
     pLog->warn(1, 0, "-- R%03x ----------", pG->room_id);
     if (Flag54(0x80000) || Flag54(0x100)) {
         SysFlagOn(pG, SYS_CONTINUE_AFTER);

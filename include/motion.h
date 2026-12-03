@@ -28,6 +28,8 @@ void MotionBlendOff(cModel* pEm);
 void MotionPause(cModel* pEm);
 void MotionClear(cModel* pEm, int flag);
 u32 MotionMove(cModel* pEm, CAMERA* pCamera);
+void MotionPoseNow(cModel* pEm);    // PSP port: pose a model whose off-screen pose skip left it stale
+int MotionOffScreen(cModel* pEm);   // PSP port: the PS2 pose-skip visibility test (1 = off screen)
 u16 MotionMoveSub(cModel* pEm, MOTION_INFO* w);
 void MotionMoveCore(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera);
 void MotionHokan(cModel* m, MOTION_INFO* w);

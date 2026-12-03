@@ -3,6 +3,7 @@
 #include "vec.h"
 #include "gx.h"
 #include "libgpu.h"
+#include "ge_imm.h"
 
 // The primitive is handed over as the OT tag word and cast at every access: a pointer kept in an
 // integer variable has no REG_POINTER flag, so its loads may alias the stack stores of the make_f*
@@ -93,37 +94,25 @@ void DrawOTag(u32* pOt)
     } while (*pOt != 0xFFFFFFFF);
 }
 
-// GX state for one primitive: colour-only vertices, position + colour descriptors, GXBegin.
-static inline void gpuSetup(int prim, int nverts)
+// PSP: one primitive as GE vertices: vertex colour, blend ONE/ZERO (= none), no z, no cull
+static inline GeVtx* gpuSetup(int prim, int nverts)
 {
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-    GXSetBlendMode(1, 1, 0, 0);
-    GXSetCullMode(0);
-    GXSetZMode(0, 3, 0);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetTevOp(0, 4);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXBegin(prim, 0, nverts);
+    static const GeMode m = { GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT };
+    return ge_imm(&m, prim, nverts, 0, 0);
+}
+static inline void gpuVtx(GeVtx* v, s16 x, s16 y, s16 z, u8 r, u8 g, u8 b)
+{
+    ge_v(v, x, y, z, 0.0f, 0.0f, ge_rgba(r, g, b, 0xFF));
 }
 
 // Gouraud triangle (POLY_G3) as a GX triangle with per-vertex colour.
 void make_g3(u32 tag)
 {
 #define p ((POLY_G3*) tag)
-    gpuSetup(0x90, 3);
-    GXPosition3s16(p->x0, p->y0, p->z0);
-    GXColor4u8(p->c0.r, p->c0.g, p->c0.b, 0xFF);
-    GXPosition3s16(p->x1, p->y1, p->z1);
-    GXColor4u8(p->c1.r, p->c1.g, p->c1.b, 0xFF);
-    GXPosition3s16(p->x2, p->y2, p->z2);
-    GXColor4u8(p->c2.r, p->c2.g, p->c2.b, 0xFF);
+    GeVtx* v = gpuSetup(GE_TRIS, 3);
+    gpuVtx(&v[0], p->x0, p->y0, p->z0, p->c0.r, p->c0.g, p->c0.b);
+    gpuVtx(&v[1], p->x1, p->y1, p->z1, p->c1.r, p->c1.g, p->c1.b);
+    gpuVtx(&v[3], p->x2, p->y2, p->z2, p->c2.r, p->c2.g, p->c2.b);
 }
 #undef p
 
@@ -131,15 +120,11 @@ void make_g3(u32 tag)
 void make_g4(u32 tag)
 {
 #define p ((POLY_G4*) tag)
-    gpuSetup(0x98, 4);
-    GXPosition3s16(p->x0, p->y0, p->z0);
-    GXColor4u8(p->c0.r, p->c0.g, p->c0.b, 0xFF);
-    GXPosition3s16(p->x1, p->y1, p->z1);
-    GXColor4u8(p->c1.r, p->c1.g, p->c1.b, 0xFF);
-    GXPosition3s16(p->x2, p->y2, p->z2);
-    GXColor4u8(p->c2.r, p->c2.g, p->c2.b, 0xFF);
-    GXPosition3s16(p->x3, p->y3, p->z3);
-    GXColor4u8(p->c3.r, p->c3.g, p->c3.b, 0xFF);
+    GeVtx* v = gpuSetup(GE_QUADS, 4);   // the GX strip 0 1 2 3 = quad 0 1 3 2
+    gpuVtx(&v[0], p->x0, p->y0, p->z0, p->c0.r, p->c0.g, p->c0.b);
+    gpuVtx(&v[1], p->x1, p->y1, p->z1, p->c1.r, p->c1.g, p->c1.b);
+    gpuVtx(&v[3], p->x2, p->y2, p->z2, p->c2.r, p->c2.g, p->c2.b);
+    gpuVtx(&v[2], p->x3, p->y3, p->z3, p->c3.r, p->c3.g, p->c3.b);
 }
 #undef p
 
@@ -215,11 +200,9 @@ void make_tile(u32 tag)
 void make_lg2(u32 tag)
 {
 #define p ((LINE_G2*) tag)
-    gpuSetup(0xB0, 2);
-    GXPosition3s16(p->x0, p->y0, p->z0);
-    GXColor4u8(p->c0.r, p->c0.g, p->c0.b, 0xFF);
-    GXPosition3s16(p->x1, p->y1, p->z1);
-    GXColor4u8(p->c1.r, p->c1.g, p->c1.b, 0xFF);
+    GeVtx* v = gpuSetup(GE_LINES, 2);
+    gpuVtx(&v[0], p->x0, p->y0, p->z0, p->c0.r, p->c0.g, p->c0.b);
+    gpuVtx(&v[1], p->x1, p->y1, p->z1, p->c1.r, p->c1.g, p->c1.b);
 }
 #undef p
 
@@ -227,13 +210,10 @@ void make_lg2(u32 tag)
 void make_lg3(u32 tag)
 {
 #define p ((LINE_G3*) tag)
-    gpuSetup(0xB0, 3);
-    GXPosition3s16(p->x0, p->y0, p->z0);
-    GXColor4u8(p->c0.r, p->c0.g, p->c0.b, 0xFF);
-    GXPosition3s16(p->x1, p->y1, p->z1);
-    GXColor4u8(p->c1.r, p->c1.g, p->c1.b, 0xFF);
-    GXPosition3s16(p->x2, p->y2, p->z2);
-    GXColor4u8(p->c2.r, p->c2.g, p->c2.b, 0xFF);
+    GeVtx* v = gpuSetup(GE_LINE_STRIP, 3);
+    gpuVtx(&v[0], p->x0, p->y0, p->z0, p->c0.r, p->c0.g, p->c0.b);
+    gpuVtx(&v[1], p->x1, p->y1, p->z1, p->c1.r, p->c1.g, p->c1.b);
+    gpuVtx(&v[2], p->x2, p->y2, p->z2, p->c2.r, p->c2.g, p->c2.b);
 }
 #undef p
 
@@ -241,15 +221,11 @@ void make_lg3(u32 tag)
 void make_lg4(u32 tag)
 {
 #define p ((LINE_G4*) tag)
-    gpuSetup(0xB0, 4);
-    GXPosition3s16(p->x0, p->y0, p->z0);
-    GXColor4u8(p->c0.r, p->c0.g, p->c0.b, 0xFF);
-    GXPosition3s16(p->x1, p->y1, p->z1);
-    GXColor4u8(p->c1.r, p->c1.g, p->c1.b, 0xFF);
-    GXPosition3s16(p->x2, p->y2, p->z2);
-    GXColor4u8(p->c2.r, p->c2.g, p->c2.b, 0xFF);
-    GXPosition3s16(p->x3, p->y3, p->z3);
-    GXColor4u8(p->c3.r, p->c3.g, p->c3.b, 0xFF);
+    GeVtx* v = gpuSetup(GE_LINE_STRIP, 4);
+    gpuVtx(&v[0], p->x0, p->y0, p->z0, p->c0.r, p->c0.g, p->c0.b);
+    gpuVtx(&v[1], p->x1, p->y1, p->z1, p->c1.r, p->c1.g, p->c1.b);
+    gpuVtx(&v[2], p->x2, p->y2, p->z2, p->c2.r, p->c2.g, p->c2.b);
+    gpuVtx(&v[3], p->x3, p->y3, p->z3, p->c3.r, p->c3.g, p->c3.b);
 }
 #undef p
 

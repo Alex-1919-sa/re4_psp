@@ -15,6 +15,8 @@
 #include <dolphin/os.h>
 #include "path.h"
 #include "trans.h"
+#include "ge_imm.h"
+GXTexObj* IdGeTex(u8 id, u8 no);   // id_tex.cpp
 
 
 Mtx IDSystem::m_scrn_mat;
@@ -988,6 +990,51 @@ void idSysMove04(ID_UNIT* u)
     }
 }
 
+#ifdef __psp__
+// PSP port (2026-11-19): unitTrans rescanned every unit (0x138 bytes each) for the children of each queued unit,
+// O(n^2) per frame (~0.4 ms on the device). trans() builds, once per pass, the children of each unit in index order
+// and the units with be_flag bits 0 and 3; unitTrans walks those in the same order as the scans and rechecks
+// be_flag at each visit (during the pass be_flag only gains 0x10, which can turn a unit into 0xFF).
+#define IDF_MAX 1024
+static IDSystem* s_idf_sys;
+static u16 s_idf_live[IDF_MAX];
+static int s_idf_nlive;
+static u16 s_idf_first[IDF_MAX + 1];
+static u16 s_idf_child[IDF_MAX];
+static int idf_build(ID_UNIT* base, int n)
+{
+    static u16 cnt[IDF_MAX];
+    if (n <= 0 || n > IDF_MAX) {
+        return 0;
+    }
+    memset(cnt, 0, n * sizeof(u16));
+    s_idf_nlive = 0;
+    for (int i = 0; i < n; i++) {
+        ID_UNIT* g = base + i;
+        if ((g->be_flag & 9) == 9) {
+            s_idf_live[s_idf_nlive++] = (u16) i;
+        }
+        u32 pi = (u32) (g->pParent - base);
+        if (g->pParent != 0 && pi < (u32) n) {
+            cnt[pi]++;
+        }
+    }
+    s_idf_first[0] = 0;
+    for (int i = 0; i < n; i++) {
+        s_idf_first[i + 1] = s_idf_first[i] + cnt[i];
+        cnt[i] = s_idf_first[i];
+    }
+    for (int i = 0; i < n; i++) {
+        ID_UNIT* g = base + i;
+        u32 pi = (u32) (g->pParent - base);
+        if (g->pParent != 0 && pi < (u32) n) {
+            s_idf_child[cnt[pi]++] = (u16) i;
+        }
+    }
+    return 1;
+}
+#endif
+
 // Per-frame draw (unless Disp_flg 0x2000 hides the HUD): queues every visible root unit whose class
 // is not switched off (Disp_flg 0x10000 also skips OT type 0x13).
 void IDSystem::trans()
@@ -1001,6 +1048,9 @@ void IDSystem::trans()
     if (DbgFlagChk(pG, DBG_COCKPIT_TOOL)) {
         return;
     }
+#ifdef __psp__
+    s_idf_sys = idf_build(m_IdUnit, m_maxId) ? this : 0;
+#endif
     u = m_IdUnit;
     for (i = 0; i < m_maxId; i++, u++) {
         if (DpfFlagChk(pG, DPF_COCKPIT) && u->otType == 0x13) {
@@ -1016,6 +1066,9 @@ void IDSystem::trans()
             unitTrans(u);
         }
     }
+#ifdef __psp__
+    s_idf_sys = 0;
+#endif
 }
 
 // Queues a unit (and, for groups, its children first) into the OT with IdGeneralTrans.
@@ -1024,6 +1077,36 @@ void IDSystem::unitTrans(ID_UNIT* pIdUnit)
     ID_UNIT* c = m_IdUnit; // declared before i: decides the r25/r26 split of the i+1 / c+1 loop temps
     int i;
     int j;
+#ifdef __psp__
+    u32 pidx = (u32) (pIdUnit - m_IdUnit);
+    if (s_idf_sys == this && pIdUnit != 0 && pidx < (u32) m_maxId) {
+        if (pIdUnit->type == 1) {
+            for (int k = s_idf_first[pidx]; k < s_idf_first[pidx + 1]; k++) {
+                ID_UNIT* q = m_IdUnit + s_idf_child[k];
+                if (q->be_flag != 0xFF && (q->be_flag & 9) == 9) {
+                    unitTrans(q);
+                }
+            }
+        } else if (pIdUnit->type == 2) {
+            for (int k = 0; k < s_idf_nlive; k++) {
+                u32 ci = s_idf_live[k];
+                ID_UNIT* q = m_IdUnit + ci;
+                if (q->be_flag == 0xFF || (q->be_flag & 9) != 9) {
+                    continue;
+                }
+                for (int m = s_idf_first[ci]; m < s_idf_first[ci + 1]; m++) {
+                    ID_UNIT* g = m_IdUnit + s_idf_child[m];
+                    if (g->be_flag != 0xFF) {
+                        unitTrans(g);
+                    }
+                }
+            }
+        }
+        pIdUnit->be_flag |= 0x10;
+        AddOtDirect(pIdUnit->otType, pIdUnit, (void (*)()) IdGeneralTrans, pIdUnit->otNo, 0x1000, 0, 0.0f);
+        return;
+    }
+#endif
 
     for (i = 0; i < m_maxId; i++, c++) {
         if (c->be_flag == 0xFF || !(c->be_flag & 0x1)) {
@@ -1062,9 +1145,12 @@ void IdGeneralTrans(ID_UNIT* u)
     if (u->texId == 0xFF) {
         return;
     }
-    GXColor col;
-    col.r = col.g = col.b = col.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
+#ifdef __psp__
+    // PSP: a common unit with material alpha <= 1 draws nothing (alpha test GREATER 1 on texture x material alpha).
+    if ((u->trans_type == 0 || u->trans_type > 3) && (u8) u->col[3] <= 1) {
+        return;
+    }
+#endif
     switch (u->trans_type) {
     case 0:
         IdCommonTrans(u);
@@ -1084,196 +1170,119 @@ void IdGeneralTrans(ID_UNIT* u)
         IdCommonTrans(u);
         break;
     }
-    LightMgr.setFog();
 }
 
-// Vertex format of the id quads (position, colour, one texcoord).
-static inline void IdVtxFmt()
+// PSP: GE state of the id quads by blend_type: GX (1,4,5) alpha, (1,4,1) additive alpha, (1,1,1) add, (1,2,1)
+// dst x src + dst, (1,2,0) dst x src; alpha > 1, no z (IdTexSet), texture x material colour
+static const GeMode s_id_mode[5] = {
+    { GE_ALPHA, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 }, { GE_ADDA, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },
+    { GE_ADD, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },   { GE_MULD, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },
+    { GE_MUL, GE_NOZ, GE_AT_GT(1), GE_T_MODA, 0 },
+};
+
+// PSP: the unit's material colour (col[] 0..255) as a GE vertex colour
+static inline u32 IdGeCol(ID_UNIT* u)
 {
-    GXClearVtxDesc();
-    GXSetVtxDesc(0, 1);
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(10, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 10, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
+    return ge_rgba((u8) u->col[0], (u8) u->col[1], (u8) u->col[2], (u8) u->col[3]);
+}
+
+// PSP: the unit's mask texture (tex_flag 0x1; TEV stage 1 on the GameCube: alpha = mask alpha x material alpha) in
+// *obj, its TLUT in slot 1; NULL without one
+static GXTexObj* IdGeMask(ID_UNIT* u, GXTexObj* obj)
+{
+    if (!(u->tex_flag & 0x1)) {
+        return NULL;
+    }
+    TEX_WK* wk = IdGetTexWk(u->maskId, 1);
+    if (wk == 0) {
+        return NULL;
+    }
+    TEXDescriptor* td = TEXGet(wk->Tpl_addr, u->maskNo);
+    TEXHeader* th = td->textureHeader;
+    if (th->format == 8 || th->format == 9) {
+        GXTlutObj tlut;
+        GXInitTexObjCI(obj, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
+        GXInitTlutObj(&tlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
+        ge_imm_tlut(&tlut, 1);
+    } else {
+        GXInitTexObj(obj, th->data, th->width, th->height, th->format, 0, 0, 0);
+    }
+    return obj;
+}
+
+// PSP: the screen-copy quads (negative / shimmer): positions through screen x unit matrix, uv projected from the
+// position through tm (the GX texgen 0x1E on the position); samples an EFB copy (skipped until copies exist)
+static void IdGeCopyQuad(ID_UNIT* u, const GeMode* m, u32 c, Mtx tm, GXTexObj* tex, GXTexObj* mask)
+{
+    Mtx mv;
+    PSMTXConcat(IDSystem::m_scrn_mat, u->mat, mv);
+    GeVtx* v = ge_imm(m, GE_QUADS, 4, tex, mask);
+    for (int i = 0; i < 4; i++) {
+        Vec* p = &u->ver[i];
+        f32 q = tm[2][0] * p->x + tm[2][1] * p->y + tm[2][2] * p->z + tm[2][3];
+        q = q != 0.0f ? 1.0f / q : 0.0f;
+        ge_xf(&v[i], mv, p->x, p->y, p->z);
+        v[i].u = (tm[0][0] * p->x + tm[0][1] * p->y + tm[0][2] * p->z + tm[0][3]) * q;
+        v[i].v = (tm[1][0] * p->x + tm[1][1] * p->y + tm[1][2] * p->z + tm[1][3]) * q;
+        v[i].c = c;
+    }
 }
 
 // Standard textured quad draw: blend table by blend_type, texture + colour channel, optional mask
 // texture stage (tex_flag 0x1, CI formats with TLUT), the unit's l_mat under the screen matrix.
 void IdCommonTrans(ID_UNIT* u)
 {
-    int blend[5][4] = {
-        { 1, 4, 5, 0 }, { 1, 4, 1, 0 }, { 1, 1, 1, 0 }, { 1, 2, 1, 0 }, { 1, 2, 0, 0 },
-    };
-
-    GXSetCullMode(0);
+    // PSP: one GE quad: positions through screen x unit matrix on the CPU, the unit's texture (+ mask), material colour
     CameraCurrentProjection();
-    {
-        Mtx m;
-        PSMTXConcat(IDSystem::m_scrn_mat, u->mat, m);
-        GXLoadPosMtxImm(m, 0);
-        GXLoadNrmMtxImm(m, 0);
+    GXTexObj* tex = IdGeTex(u->texId, u->texNo);
+    if (tex == NULL) {
+        return;
     }
-    GXSetCurrentMtx(0);
-    IdTexSet(u->texId, u->texNo);
-    IdChannelSet(u);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(blend[u->blend_type][0], blend[u->blend_type][1], blend[u->blend_type][2], blend[u->blend_type][3]);
-    if (u->tex_flag & 0x1) {
-        TEX_WK* wk = IdGetTexWk(u->maskId, 1);
-        if (wk != 0) {
-            GXTexObj obj;
-            GXTlutObj tlut;
-            GXTlutObj* pTlut = &tlut; // see IdShimmerTrans
-            Mtx tm;
-            TEXDescriptor* td = TEXGet(wk->Tpl_addr, u->maskNo);
-            TEXHeader* th = td->textureHeader;
-            if (th->format == 8 || th->format == 9) {
-                GXInitTexObjCI(&obj, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
-                GXInitTlutObj(pTlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
-                GXLoadTlut(pTlut, 1);
-            } else {
-                GXInitTexObj(&obj, th->data, th->width, th->height, th->format, 0, 0, 0);
-            }
-            GXLoadTexObj(&obj, 1);
-            PSMTXIdentity(tm);
-            GXLoadTexMtxImm(tm, 0x21, 1);
-            GXSetTexCoordGen(1, 1, 4, 0x21);
-            GXSetNumTevStages(2);
-            GXSetNumTexGens(2);
-            GXSetTevOrder(1, 1, 1, 4);
-            GXSetTevColorIn(1, 0xF, 0xF, 0xF, 0);
-            GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-            GXSetTevAlphaIn(1, 7, 4, 5, 7);
-            GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-        }
+    GXTexObj mobj;
+    GXTexObj* mask = IdGeMask(u, &mobj);
+    Mtx m;
+    PSMTXConcat(IDSystem::m_scrn_mat, u->mat, m);
+    GeVtx* v = ge_imm(&s_id_mode[u->blend_type], GE_QUADS, 4, tex, mask);
+    u32 c = IdGeCol(u);
+    const f32 uv[4][2] = { { u->u0, u->v0 }, { u->u1, u->v0 }, { u->u1, u->v1 }, { u->u0, u->v1 } };
+    for (int i = 0; i < 4; i++) {
+        ge_xf(&v[i], m, u->ver[i].x, u->ver[i].y, u->ver[i].z);
+        v[i].u = uv[i][0];
+        v[i].v = uv[i][1];
+        v[i].c = c;
     }
-    IdVtxFmt();
-    GXBegin(0x80, 0, 4);
-    {
-        Vec* v = u->ver;
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[0].x, v[0].y, v[0].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(u->u0, u->v0);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[1].x, v[1].y, v[1].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(u->u1, u->v0);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[2].x, v[2].y, v[2].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(u->u1, u->v1);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[3].x, v[3].y, v[3].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(u->u0, u->v1);
-    }
-    GXSetAlphaUpdate(0);
 }
+
 
 // Frame-buffer quad: copies the screen behind the unit into the id buffer and draws it back through
 // the unit's texture (mode selects the TEV combine: invert / multiply).
 void IdNegativeTrans(ID_UNIT* u, u32 pow)
 {
-    IdBlend blend[5] = {
-        { 1, 4, 5, 0 }, { 1, 4, 1, 0 }, { 1, 1, 1, 0 }, { 1, 2, 1, 0 }, { 1, 2, 0, 0 },
-    };
-    GXColor col;
     void* buf;
 
-    GXSetCullMode(0);
+    // PSP: the GameCube combine (colour = material x (1 - copy x 2^pow), alpha = material x texture alpha) needs two
+    // textures in one pass; approximated as copy x material colour with the GE doubling for pow > 0 (lost: the
+    // inversion and the unit texture's alpha)
     CameraCurrentProjection();
-    {
-        Mtx m;
-        PSMTXConcat(IDSystem::m_scrn_mat, u->mat, m);
-        GXLoadPosMtxImm(m, 0);
-        GXLoadNrmMtxImm(m, 0);
-    }
-    GXSetCurrentMtx(0);
-    IdTexSet(u->texId, u->texNo);
-    IdChannelSet(u);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(blend[u->blend_type].mode, blend[u->blend_type].src, blend[u->blend_type].dst, blend[u->blend_type].op);
-    IdVtxFmt();
-    col.r = col.g = col.b = col.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
-
     buf = IdGetBufferAddr(1);
     GXSetTexCopySrc(0, 0, (u32) Screen.width, (u32) Screen.height);
     GXSetTexCopyDst((u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 1);
     GXCopyTex(buf, 0);
-    GXPixModeSync();
-    GXInvalidateTexAll();
     GXTexObj obj;
     GXInitTexObj(&obj, buf, (u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 0, 0, 0);
-    GXLoadTexObj(&obj, 1);
     Mtx tm2;
     Mtx pm;
     Mtx tm;
     C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
     PSMTXConcat(IDSystem::m_scrn_mat, u->mat, tm);
     PSMTXConcat(pm, tm, tm2);
-    GXLoadTexMtxImm(tm2, 0x1E, 0);
-    GXSetTexCoordGen(0, 0, 0, 0x1E);
-    GXSetTevOrder(0, 0, 1, 4);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 8);
-    switch (pow) {
-    case 0:
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        break;
-    case 1:
-        GXSetTevColorOp(0, 0, 0, 1, 1, 0);
-        break;
-    case 2:
-        GXSetTevColorOp(0, 0, 0, 2, 1, 0);
-        break;
+    GeMode m = s_id_mode[u->blend_type];
+    if (pow != 0) {
+        m.tfx |= GE_DBL;
     }
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXSetTevOrder(1, 0xFF, 0xFF, 4);
-    GXSetTevColorIn(1, 0xA, 0xF, 0, 0xF);
-    GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(1, 7, 7, 7, 5);
-    GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-    GXSetNumTexGens(2);
-    GXSetTexCoordGen(1, 1, 4, 0x3C);
-    GXSetTevOrder(2, 1, 0, 4);
-    GXSetTevColorIn(2, 0xF, 0xF, 0xF, 0);
-    GXSetTevColorOp(2, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(2, 7, 0, 4, 7);
-    GXSetTevAlphaOp(2, 0, 0, 0, 1, 0);
-    GXSetNumTevStages(3);
-    GXBegin(0x80, 0, 4);
-    {
-        Vec* v = u->ver;
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[0].x, v[0].y, v[0].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(0.0f, 0.0f);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[1].x, v[1].y, v[1].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(1.0f, 0.0f);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[2].x, v[2].y, v[2].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(1.0f, 1.0f);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[3].x, v[3].y, v[3].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(0.0f, 1.0f);
-    }
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(0);
-    GXSetNumIndStages(0);
-    GXSetTevDirect(0);
-    GXSetTevDirect(1);
-    LightMgr.setFog();
-    GXSetAlphaUpdate(0);
+    IdGeCopyQuad(u, &m, IdGeCol(u), tm2, &obj, NULL);
 }
+
 
 // Heat-shimmer quad: the screen copy is drawn through an indirect stage warped by the unit's
 // texture with strength alpha * (1 + sub/32) scaled by depth; type selects signed/replace warp.
@@ -1290,35 +1299,18 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
     f32 dot;
 
     scale = (f32) u_pow * (1.0f / 32.0f) + 1.0f;
-    GXSetCullMode(0);
+    // PSP: the indirect warp has no GE equivalent: drawn as the unwarped copy x material colour (+ mask alpha)
     CameraCurrentProjection();
-    {
-        Mtx m;
-        PSMTXConcat(IDSystem::m_scrn_mat, u->mat, m);
-        GXLoadPosMtxImm(m, 0);
-        GXLoadNrmMtxImm(m, 0);
-    }
-    GXSetCurrentMtx(0);
-    IdTexSet(u->texId, u->texNo);
-    IdChannelSet(u);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(blend[u->blend_type].type, blend[u->blend_type].src, blend[u->blend_type].dst, blend[u->blend_type].op);
-    IdVtxFmt();
     GXTexObj obj;
     Vec zv;
     Vec* pz = &zv;
-    col.r = col.g = col.b = col.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
 
     buf = IdGetBufferAddr(2);
     GXSetTexCopySrc(0, 0, (u32) Screen.width, (u32) Screen.height);
     GXSetTexCopyDst((u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 1);
     GXCopyTex(buf, 0);
-    GXPixModeSync();
-    GXInvalidateTexAll();
     GXInitTexObj(&obj, buf, (u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 0, 0, 0);
     GXInitTexObjLOD(&obj, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&obj, 1);
     g_Get_tex_obj = obj;
     Mtx tm2;
     Mtx pm;
@@ -1326,12 +1318,6 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
     C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
     PSMTXConcat(IDSystem::m_scrn_mat, u->mat, tm);
     PSMTXConcat(pm, tm, tm2);
-    GXLoadTexMtxImm(tm2, 0x1E, 0);
-    GXSetTexCoordGen(nGen++, 0, 0, 0x1E);
-    GXSetNumIndStages(1);
-    GXSetTexCoordGen(nGen++, 1, 4, 0x3C);
-    GXSetIndTexOrder(0, 1, 0);
-    GXSetIndTexCoordScale(0, 0, 0);
     {
         f32 indMtx[2][3];
         Vec d3;
@@ -1343,107 +1329,15 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
         zv.y = 0.0f;
         zv.z = -1.0f;
         d3 = d2;
-        dot = PSVECDotProduct(pz, &d3);
-        if (dot < 1500.0f) {
-            dot = 1500.0f;
-        }
-        indMtx[1][1] = indMtx[0][0] = u->col[3] * (1.0f / 255.0f) * 0.04f * 1000.0f / dot * scale;
-        indMtx[0][1] = 0.0f;
-        indMtx[0][2] = 0.0f;
-        indMtx[1][0] = 0.0f;
-        indMtx[1][2] = 0.0f;
-        GXSetIndTexMtx(1, indMtx, 1);
+        dot = PSVECDotProduct(pz, &d3);   // the warp strength (unused on the PSP)
     }
-    {
-        u8 signedOfs;
-        u8 replace;
-        switch (Refract_type) {
-        case 2:
-            signedOfs = 0;
-            replace = 0;
-            break;
-        case 3:
-            signedOfs = 1;
-            replace = 0;
-            break;
-        default:
-            pLog->err(0, 0, "IdShimmerTrans:[%02x,%02x] BLUR_TYPE[%x] invalid", u->classNo, u->unitNo, Refract_type);
-            signedOfs = 0;
-            replace = 1;
-            break;
-        }
-        nStage = 1;
-        GXSetTevIndWarp(0, 0, signedOfs, replace, 1);
+    if (Refract_type != 2 && Refract_type != 3) {
+        pLog->err(0, 0, "IdShimmerTrans:[%02x,%02x] BLUR_TYPE[%x] invalid", u->classNo, u->unitNo, Refract_type);
     }
-    GXSetTevOrder(0, 0, 1, 4);
-    GXSetTevColorIn(0, 0xF, 8, 0xA, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    if (u->tex_flag & 0x1) {
-        TEX_WK* wk = IdGetTexWk(u->maskId, 1);
-        if (wk != 0) {
-            TEXDescriptor* td = TEXGet(wk->Tpl_addr, u->maskNo);
-            {
-                GXTexObj mobj;
-                GXTlutObj tlut;
-                GXTlutObj* pTlut = &tlut; // address taken before the format test: `addi r31,r1,..` hoisted above TEXGet
-                TEXHeader* th = td->textureHeader;
-                if (th->format == 8 || th->format == 9) {
-                    GXInitTexObjCI(&mobj, th->data, th->width, th->height, th->format, 0, 0, 0, 1);
-                    GXInitTlutObj(pTlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
-                    GXLoadTlut(pTlut, 1);
-                } else {
-                    GXInitTexObj(&mobj, th->data, th->width, th->height, th->format, 0, 0, 0);
-                }
-                GXInitTexObjLOD(&mobj, 1, 1, (f32) td->textureHeader->minLOD, (f32) td->textureHeader->maxLOD,
-                                td->textureHeader->LODBias, 0, td->textureHeader->edgeLODEnable, 0);
-                nStage = 2;
-                GXLoadTexObj(&mobj, 2);
-            }
-            {
-                Mtx im;
-                PSMTXIdentity(im);
-                GXLoadTexMtxImm(im, 0x21, 1);
-            }
-            GXSetTexCoordGen(nGen, 1, 4, 0x21);
-            GXSetTevOrder(1, nGen, 2, 4);
-            nGen++;
-            GXSetTevColorIn(1, 0xF, 0xF, 0xF, 0);
-            GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-            GXSetTevAlphaIn(1, 7, 4, 5, 7);
-            GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
-        }
-    }
-    GXSetNumTevStages(nStage);
-    GXSetNumTexGens(nGen);
-    GXBegin(0x80, 0, 4);
-    {
-        Vec* v = u->ver;
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[0].x, v[0].y, v[0].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(0.0f, 0.0f);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[1].x, v[1].y, v[1].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(1.0f, 0.0f);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[2].x, v[2].y, v[2].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(1.0f, 1.0f);
-        GXMatrixIndex1u8(0);
-        GXPosition3f32(v[3].x, v[3].y, v[3].z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(0.0f, 1.0f);
-    }
-    GXSetNumTevStages(1);
-    GXSetNumTexGens(0);
-    GXSetNumIndStages(0);
-    GXSetTevDirect(0);
-    GXSetTevDirect(1);
-    LightMgr.setFog();
+    GXTexObj mobj;
+    IdGeCopyQuad(u, &s_id_mode[u->blend_type], IdGeCol(u), tm2, &obj, IdGeMask(u, &mobj));
 }
+
 
 // Allocates the 0x46000-byte screen-copy buffer (memory group 13) for negative/shimmer draws.
 void IdAllocBuffer()

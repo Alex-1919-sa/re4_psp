@@ -320,6 +320,7 @@ static void em27_R0_Init(cEm27* em)
     em->atari.m_flag &= 0xFDFF;
     em->setStatus(EM_STATUS_ASHLEY_NO_HELP);
     YarareInit(em, 0.0f, 0.0f, -100.0f, 100.0f, 250.0f, 5, YAT_FLAG_ON | YAT_FLAG_Z_AXIS);
+    em->Motion.Mot_flag |= 0x02200000;   // PSP port: PS2 off-screen pose skip (motion.cpp)
     EspDataLoad((u32) ARC(EM27_EFF_006), EFF_EM27, 0);
     w->Be_flg = 0;
     w->Dash_wait = Rnd() % 150 + 210;

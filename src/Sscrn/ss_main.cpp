@@ -39,6 +39,7 @@ inline void LightSetModel2(cModel* m)
 #include "ss_main.h"
 #include <stdio.h>
 #include <dolphin/os.h>
+#include "ge_imm.h"
 
 
 #define DVD_READ_N(name, dst, a, b, c, mode) DvdReadN(name, dst, a, b, c, mode, __FILE__, __LINE__)
@@ -739,42 +740,12 @@ void clearZbuffer(int*)
 {
     static f32 clear_z = -0.99999f;
     Mtx44 proj;
-    Mtx mtx;
 
-    GXSetColorUpdate(0);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 7, 1);
     C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, 1.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mtx);
-    GXLoadPosMtxImm(mtx, 0);
-    GXSetCurrentMtx(0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(1);
-    GXSetNumTexGens(0);
-    GXSetChanCtrl(0, 0, 0, 0, 0, 2, 2);
-    GXSetChanCtrl(2, 0, 0, 0, 0, 2, 2);
-    GXSetTevOrder(0, 0xFF, 0xFF, 0xFF);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 7);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    {
-        GXColor col = {0x08, 0x08, 0x80, 0x1C};
-        GXSetChanMatColor(4, col);
-    }
-    GXSetBlendMode(1, 4, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(0.0f, 0.0f, clear_z);
-    GXPosition3f32(512.0f, 0.0f, clear_z);
-    GXPosition3f32(512.0f, 448.0f, clear_z);
-    GXPosition3f32(0.0f, 448.0f, clear_z);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
+    // PSP: depth-only full-screen quad, z ALWAYS + write, colour masked (folded into the frame clear when first)
+    static const GeMode m = { GE_NOBLEND, GE_Z_ALWAYS, GE_NOAT, GE_T_MODA, GE_ZW | GE_NT | GE_NOCOL };
+    ge_imm_fill(&m, 0, clear_z);
 }
 
 // Hides every MapMgr model work above the three reserved ones (player, weapon, examine) by clearing

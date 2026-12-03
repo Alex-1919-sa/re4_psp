@@ -197,6 +197,18 @@ u8* cRoomData::getRoomSavePtr(u16 room_no)
     int k;
     StageTbl* p;
 
+#ifdef __psp__
+    // PSP port (2026-11-19): the record index is a function of room_no alone (Room_data_tbl is constant); the
+    // search over every room ran several times a frame. Memo: 0 = not known yet, -1 = no record, else index + 1.
+    static s16 memo[0xA00];
+    s16* mp = room_no < 0xA00 ? &memo[room_no] : 0;
+    if (mp != 0 && *mp != 0) {
+        return *mp < 0 ? 0 : m_pRoomSaveData + (*mp - 1) * sizeof(ROOM_SAVE_DATA);
+    }
+    if (mp != 0) {
+        *mp = -1;   // the searches below either fill the index or leave "no record"
+    }
+#endif
     if (!checkRoomRange(stage, no)) {
         return 0;
     }
@@ -209,6 +221,11 @@ u8* cRoomData::getRoomSavePtr(u16 room_no)
         for (i = 0; checkRoomRange(s, i) == 1; i++) {
             if (p->tbl[i].save_flg == 1) {
                 if (stage == s && no == i) {
+#ifdef __psp__
+                    if (mp != 0) {
+                        *mp = (s16) (k + 1);
+                    }
+#endif
                     return m_pRoomSaveData + k * sizeof(ROOM_SAVE_DATA);
                 }
                 k++;

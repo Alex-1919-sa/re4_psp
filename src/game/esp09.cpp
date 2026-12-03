@@ -9,6 +9,7 @@
 #include "esp.h"
 #include "main_sub.h"
 #include "view.h"
+#include "ge_imm.h"
 
 
 typedef struct tagESP09_WK {
@@ -31,7 +32,6 @@ public:
 };
 
 void Esp09_ClearPrevPos(cEsp09* esp);
-void EspChannelSet09(cEsp09* esp);
 void Esp09_Trans_Setup(cEsp09* esp);
 void Esp09_2DTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a);
 void Esp09_3DTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a);
@@ -39,6 +39,20 @@ void Esp09_PolyTrans(cEsp09* esp, u8 r, u8 g, u8 b, u8 a);
 void Esp09_StripDrawPoly(cEsp09* esp, int no, Vec* v, u8 r, u8 g, u8 b, u8* a);
 f32 GetVecLen(Vec* a, Vec* b);
 void Esp09_HideCheck(cEsp* esp);
+void EspGeMode(cEsp* esp, GeMode* m);
+
+// PSP: the trail's GE state (Esp09_Trans_Setup) and its vertex position (2D: screen; 3D: world through the view)
+static GeMode s_m09;
+static inline void Esp09Pos(cEsp09* esp, GeVtx* v, Vec* p)
+{
+    if (esp->m_Free.flg & 1) {
+        v->x = p->x;
+        v->y = p->y;
+        v->z = p->z;
+    } else {
+        ge_xf(v, pG->Camera.v_mat, p->x, p->y, p->z);
+    }
+}
 
 // EspCreateTbl[0x09] factory.
 cEsp* Esp09_Create()
@@ -151,8 +165,7 @@ void Esp09_Trans(cEsp09* esp)
     u8 b = (u8)esp->m_Col_b;
     u8 a = (u8)esp->m_Col_a;
 
-    Esp09_Trans_Setup(esp);
-    GXSetLineWidth(w->Width, 0);
+    Esp09_Trans_Setup(esp);   // PSP: the line width (w->Width) has no GE equivalent: 1 px lines
     if (esp->m_Tex_id != 0xFF) {
         Esp09_PolyTrans(esp, r, g, b, a);
     } else if (w->flg & 1) {
@@ -160,61 +173,28 @@ void Esp09_Trans(cEsp09* esp)
     } else {
         Esp09_3DTrans(esp, r, g, b, a);
     }
-    GXSetLineWidth(6, 0);
 }
 
-// Colour channel / TEV setup for the trail: vertex colour only; Tool_flg 0x80 adds the raster
-// colour with a x4 scale (bright additive trail).
-void EspChannelSet09(cEsp09* esp)
-{
-    GXSetTevOp(0, 0);
-    if (esp->m_Tool_flg & 0x80) {
-        GXSetTevColorIn(0, 0xF, 8, 0xA, 0xF);
-        GXSetTevColorOp(0, 0, 0, 2, 1, 0);
-    }
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-}
-
-// Z / cull / TEV state, ortho projection with identity matrix (2D) or the camera view matrix
-// (3D), blend mode and the position + colour (+ texcoord when textured) vertex format.
+// Z / cull / TEV state, ortho projection (2D) or the camera projection (3D), blend mode; the vertex colour only (the
+// GameCube's EspChannelSet09 + PASSCLR). PSP: GE state in s_m09:
+// untextured (PASSCLR: GX drew even the textured trail with the vertex colour only), alpha > 1, z LEQUAL without
+// write, the room fog in 3D.
 void Esp09_Trans_Setup(cEsp09* esp)
 {
     ESP09_WK* w = &esp->m_Free;
 
-    GXSetZMode(1, 3, 0);
-    GXSetCullMode(0);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
     if (w->flg & 1) {
         Mtx44 proj;
-        Mtx m;
 
         C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
         GXSetProjection(proj, 1);
-        PSMTXIdentity(m);
-        GXLoadPosMtxImm(m, 0);
-        GXSetCurrentMtx(0);
     } else {
         CameraCurrentProjection();
-        GXLoadPosMtxImm(pG->Camera.v_mat, 0);
-        GXSetCurrentMtx(0);
     }
-    EspChannelSet09(esp);
-    GXSetTevOp(0, 4);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    if (esp->m_Tex_id != 0xFF) {
-        EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-        GXSetVtxDesc(0xD, 1);
-        GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
-    }
+    EspGeMode(esp, &s_m09);
+    s_m09.aref = 1;
+    s_m09.tfx = 0;
+    s_m09.fl = w->flg & 1 ? GE_NT : GE_NT | GE_FOG;
 }
 
 // Screen-space line strip through the ring buffer, newest first, alpha stepping down to 0 at
@@ -231,12 +211,11 @@ void Esp09_2DTrans(cEsp09* pEsp, u8 r, u8 g, u8 b, u8 a)
     if (w->Hide_flg != 0) {
         return;
     }
-    GXBegin(0xB0, 0, (u16)w->maxPoints);
-    for (i = 0; i < w->maxPoints; i++) {
+    GeVtx* v = ge_imm(&s_m09, GE_LINE_STRIP, w->maxPoints, 0, 0);
+    for (i = 0; i < w->maxPoints; i++, v++) {
         p = w->Pos[idx];
         p.z = 0.0f;
-        GXPosition3f32(p.x, p.y, p.z);
-        GXColor4u8(r, g, b, a);
+        ge_v(v, p.x, p.y, p.z, 0.0f, 0.0f, ge_rgba(r, g, b, a));
         a -= step;
         idx--;
         if (idx < 0) {
@@ -255,11 +234,11 @@ void Esp09_3DTrans(cEsp09* pEsp, u8 r, u8 g, u8 b, u8 a)
     int idx = w->nPos;
     int i;
 
-    GXBegin(0xB0, 0, (u16)w->maxPoints);
-    for (i = 0; i < w->maxPoints; i++) {
+    GeVtx* v = ge_imm(&s_m09, GE_LINE_STRIP, w->maxPoints, 0, 0);
+    for (i = 0; i < w->maxPoints; i++, v++) {
         p = &w->Pos[idx];
-        GXPosition3f32(p->x, p->y, p->z);
-        GXColor4u8(r, g, b, a);
+        ge_xf(v, pG->Camera.v_mat, p->x, p->y, p->z);
+        v->c = ge_rgba(r, g, b, a);
         a -= step;
         idx--;
         if (idx < 0) {
@@ -358,38 +337,24 @@ void Esp09_StripDrawPoly(cEsp09* esp, int no, Vec* v, u8 r, u8 g, u8 b, u8* a)
     ESP09_WK* w = &esp->m_Free;
     cAnm* anm;
     int step = (u8)(esp->m_Col_a / (w->maxPoints - 1));
-    f32 s;
-    f32 s2;
-    f32 sw;
-    f32 t0;
-    f32 t1;
 
     if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
         pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
         return;
     }
-    sw = 1.0f / (f32)w->maxPoints;
-    t1 = 1.0f;
-    t0 = 0.0f;
-    s = sw * no + t0;
-    GXBegin(0x80, 0, 4);
-    s2 = s + sw;
-    GXPosition3f32(v->x, v->y, v->z);
-    GXColor4u8(r, g, b, *a);
-    GXTexCoord2f32(t0, s);
-    v++;
-    GXPosition3f32(v->x, v->y, v->z);
-    GXColor4u8(r, g, b, *a);
-    GXTexCoord2f32(t1, s);
+    // PSP: untextured like the GameCube's PASSCLR (its texture slice no / maxPoints along t was unused)
+    GeVtx* gv = ge_imm(&s_m09, GE_QUADS, 4, 0, 0);
+    u32 c = ge_rgba(r, g, b, *a);
+    Esp09Pos(esp, &gv[0], &v[0]);
+    gv[0].c = c;
+    Esp09Pos(esp, &gv[1], &v[1]);
+    gv[1].c = c;
     *a -= step;
-    v++;
-    GXPosition3f32(v->x, v->y, v->z);
-    GXColor4u8(r, g, b, *a);
-    GXTexCoord2f32(t1, s2);
-    v++;
-    GXPosition3f32(v->x, v->y, v->z);
-    GXColor4u8(r, g, b, *a);
-    GXTexCoord2f32(t0, s2);
+    c = ge_rgba(r, g, b, *a);
+    Esp09Pos(esp, &gv[2], &v[2]);
+    gv[2].c = c;
+    Esp09Pos(esp, &gv[3], &v[3]);
+    gv[3].c = c;
 }
 
 // Distance between two points.

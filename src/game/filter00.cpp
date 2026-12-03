@@ -86,6 +86,9 @@ void Filter00Trans()
 // OT callback: blends the previous frame's buffer back over the screen for the blur, draws the
 // spread flashes and the contrast pass, then copies the new frame into the buffer for the next
 // frame. Disp_flg 0x100000 disables it.
+#ifdef __psp__
+extern "C" void glue_filter(int glow, int rate, int power, int level, int pow, int bias);   // PSP port: port/glue/gx.c
+#endif
 void Filter00Render()
 {
     GXTexObj tex;
@@ -102,6 +105,16 @@ void Filter00Render()
         StaFlagOff(pG, STA_BLUR);
         return;
     }
+#ifdef __psp__
+    {   // PSP port: no frame copies; the GE applies the glow (blur type 2 / 3) and the contrast to the frame (glue_filter, 2026-11-20)
+        int glow = StaFlagChk(pG, STA_BLUR) && blur_rate ? (blur_type == 2 ? 1 : blur_type == 3 ? -1 : 0) : 0;
+        glue_filter(glow, blur_rate, blur_power, g_cont_level, g_cont_pow, g_cont_bias);
+        is_eff_spread_on = 0;
+        eff_spread_pri = 0;
+        StaFlagOn(pG, STA_BLUR);
+        return;
+    }
+#endif
     if (filter00_buff) {
         if (StaFlagChk(pG, STA_BLUR)) {
         col.r = col.g = col.b = 0;

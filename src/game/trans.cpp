@@ -3,6 +3,7 @@
 // set up the TEV stages of every material and submit the display lists.
 
 #include "atari.h"
+#include "motion.h"
 #include "light.h"
 #include "ctrl.h"
 #include "global.h"
@@ -12,6 +13,7 @@
 #include "camera.h"
 #include "view.h"
 #include "main_sub.h"
+#include "ge_imm.h"
 #include "math_sub.h"
 #include "db_log.h"
 #include "trans_ot.h"
@@ -27,6 +29,7 @@
 #include "foot_shadow.h"
 #include "db_cam.h"
 #include "ref_access.h"
+#include "geometry.h"
 #include <dolphin/os/OSCache.h>
 #include <dolphin/gx/GXFifo.h>
 #include <dolphin/gx/GXManage.h>
@@ -48,6 +51,11 @@ void EspgenTrans();
 // the real symbol.
 void Filter09RenderI(int) asm("Filter09Render__Fv");
 void SetDrawTmpBufType(int type);   // game/TmpBuf.cpp (C++)
+extern "C" int glue_dbg_flags(void);  // gxdbg.txt, read once by the glue
+#ifdef __psp__
+extern "C" f32 glue_scenery_far;
+extern "C" int glue_scenelight_ambient;
+#endif
 
 // The renderer's view of pG+0x184..0x4F14: the stage counters, the skinning matrix palette, the
 // texture objects of the current model and the primitive buffer write pointer.
@@ -122,6 +130,18 @@ void* g_prev_add_tpl_addr;
 
 GXTexObj g_Get_tex_obj;
 Mtx specular_mat;
+// PSP port: the specular matrix (2 inverses) is only needed by specular / spec2 / global-illumination parts: the model's matrix is kept and
+// updateMatrices runs when the first of those parts asks (re4SpecMat). GXSetIndTexMtx in it is a no-op on the PSP.
+static Mtx re4_spec_src;
+static int re4_spec_need;
+void updateMatrices(Mtx m, Mtx dst, cModel* model);
+static inline void re4SpecMat(void)
+{
+    if (re4_spec_need) {
+        re4_spec_need = 0;
+        updateMatrices(re4_spec_src, specular_mat, 0);
+    }
+}
 GXTexObj Specular[9];
 GXTexObj GlobalIlmTex[5];
 GXTexObj IndTex[2];
@@ -308,6 +328,28 @@ void CalcSk1_x(void* dst, void* src, u32 n);
 void CalcSk1_x2(void* dst, void* src, u32 n);
 int MakeWeightPaletteExt(cWeightExt* w, int n);
 int MakeWeightPalette(cWeight* w, int n);
+int commonScreenMatSub(cModel* m, cModelInfo* info);
+extern "C" u32 glue_bone_us;
+extern "C" u32 sceKernelGetSystemTimeLow(void);
+extern "C" int glue_tm_on;   // proftm.txt next to the EBOOT: the TEMP timers below (each a syscall)
+#define RE4_TM() (glue_tm_on ? sceKernelGetSystemTimeLow() : 0u)
+static int re4TimedMatSub(cModel* m, cModelInfo* info)   // TEMP 2026-11-12 (ME study): bone matrices per frame (gx.c prof line "anim")
+{
+    u32 t0 = RE4_TM();
+    int r = commonScreenMatSub(m, info);
+    glue_bone_us += RE4_TM() - t0;
+    return r;
+}
+// PSP port (2026-11-12): set by commonScreenMatSub for a GE-skinned model; the palette makers then write GE BONE
+// words (gx.c sk_draw copies 12 per matrix) instead of the ROMtx in the locked cache
+u32* re4_bone_out;
+f32 re4_bone_kt;
+int re4_bone_both;
+#include "psp_bone_words.h"
+static inline void re4BoneWords(Mtx m, u32* out, int index)
+{
+    re4_pack_bone_words(m, out, index, re4_bone_kt);
+}
 void updateMatrices(Mtx m, Mtx dst, cModel* model);
 void RefractShaderSetup(cModel* m, cModelInfo* info, cPolyHeader* part, Mtx mv);
 
@@ -332,11 +374,12 @@ void Trans()
     u8* primStart = (u8*) pG->prim_base;
     void (*func)(cModel*);
     cUnit* u;
+    const int skip_effect_draw_registration = (glue_dbg_flags() & 0x20000000) != 0;
 
-    if (!DpfFlagChk(pG, DPF_ESP)) {
+    if (!skip_effect_draw_registration && !DpfFlagChk(pG, DPF_ESP)) {
         EspTrans();
     }
-    if (!DpfFlagChk(pG, DPF_WATER)) {
+    if (!skip_effect_draw_registration && !DpfFlagChk(pG, DPF_WATER)) {
         EspgenTrans();
     }
     if (!DpfFlagChk(pG, DPF_CTRL)) {
@@ -436,12 +479,19 @@ void emTrans(cModel* m)
 }
 
 // Transform pass of one object (skipped when hidden by Disp_flg).
+extern "C" int re4_static_occl_dry;
+extern "C" void re4_occl_note(int, const f32 (*)[4], f32, u32);
+extern "C" int re4_static_occl_test(int, const f32 (*)[4], const f32*, const f32*);
+
+static void probeStaticVisibility(cModel* model);
+
 void objTrans(cModel* m)
 {
     if (m->kindid == 2) {
         if (DpfFlagChk(pG, DPF_SCR)) {
             return;
         }
+        if (re4_static_occl_dry) probeStaticVisibility(m);
     } else {
         if (DpfFlagChk(pG, DPF_OBJ)) {
             return;
@@ -463,6 +513,29 @@ void objTrans(cModel* m)
 // Registers a visible model in the ordering tables by ot_type, culled by the light-info sphere.
 // During events only be_flag 0x800 models count. Then skins its vertices (commonScreenMat), and a
 // skinning failure removes the entry again.
+#ifdef __psp__
+extern "C" void re4_occl_note(int room, const f32 (*v)[4], f32 proj11, u32 frame);
+extern "C" u32 re4_r2off;
+extern "C" int re4_occl_hidden(int room, const f32 (*v)[4], const f32* c, const f32* h);
+extern "C" int re4_occl_dry;
+static u32 re4_pvs_frame;
+static int re4_pvs_nhid;
+static cModel* re4_pvs_hid[128]; // Dry-run candidates for the triangle/ID dump.
+static void markOcclusionCandidate(cModel* model)
+{
+    if (re4_pvs_frame != pG->Frame_cnt) {
+        re4_pvs_frame = pG->Frame_cnt;
+        re4_pvs_nhid = 0;
+    }
+    if (re4_pvs_nhid < (int) (sizeof(re4_pvs_hid) / sizeof(re4_pvs_hid[0]))) {
+        re4_pvs_hid[re4_pvs_nhid++] = model;
+    }
+}
+extern "C" int nr_pvs_cur;
+#endif
+#ifdef __psp__
+extern "C" u32 glue_pose_stale_drawn;
+#endif
 void ModelTrans(cModel* m)
 {
     Vec pos;
@@ -474,6 +547,7 @@ void ModelTrans(cModel* m)
     f32 radius;
     cParts* p;
 
+
     if (StaFlagChk(pG, STA_SUSPEND) && !(m->be_flag & 0x800)) {
         return;
     }
@@ -483,6 +557,16 @@ void ModelTrans(cModel* m)
     if (!(m->be_flag & 4)) {
         return;
     }
+#ifdef __psp__
+    // PSP port: off-screen pose skip (motion.cpp). Still off screen: not drawn (its parts are stale); on screen
+    // after the camera moved: posed now.
+    if (m->Motion.Mot_flag & 0x00100000) {
+        if (MotionOffScreen(m)) {
+            return;
+        }
+        MotionPoseNow(m);
+    }
+#endif
     li = &m->LightInfo;
     if (isBit(m->be_flag, 0x1000)) {
         radius = 999999.0f;
@@ -506,6 +590,70 @@ void ModelTrans(cModel* m)
             }
         }
     }
+#ifdef __psp__
+    // Render-only scenery cap (sceneryfar.txt). kindid 2 is the map/scroll scenery path;
+    // gameplay objects (kindid 1), player/enemies (kindid 0), and all their updates are untouched.
+    if (m->kindid == 2 && glue_scenery_far > 0.0f) {
+        Vec center;
+        Vec view;
+        if (li->PartsNo > 0) {
+            LIGHT_POS(m, li, center);
+        } else {
+            center = m->pos;
+        }
+        PSMTXMultVec(pG->Camera.v_mat, &center, &view);
+        if (-view.z - radius > glue_scenery_far) {
+            return;
+        }
+    }
+#endif
+#ifdef __psp__
+    // PSP port (2026-11-20, port/glue/occl.c): a character behind the room's occluders (GE depth map of the predicted
+    // camera) gets no draw, skin palette or lights this frame (its logic and motion still run).
+    if (m->kindid == 0 && !isBit(m->be_flag, 0x1000)) {
+        Vec c;
+        re4_occl_note(pG->room_id, pG->Camera.v_mat, pG->Camera.ProjMat[1][1], pG->Frame_cnt);
+        if (li->PartsNo > 0) {
+            LIGHT_POS(m, li, c);
+        } else {
+            PSVECAdd(&m->pos, &li->Offset, &c);
+        }
+        GEOM_SPHERE sph;   // 2026-11-27: off screen (the AddOt cull below drops it anyway): no bone walk, no depth-map test
+        sph.pos = c;
+        sph.radius = radius;
+        if (!(re4_r2off & 0x200) && !collision_sphere_hexahedron(&sph, CameraViewFrustumPtr(&pG->Camera))) {
+            goto occl_done;
+        }
+        // the box: the bones' world positions + 350 mm (flesh, head top); no bones: the light box (Size, loose)
+        f32 lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}, h[3];
+        int nb = 0;
+        for (cParts* q = m->pList; q && nb < 160; q = q->pList, nb++) {
+            for (int i = 0; i < 3; i++) {
+                f32 t = q->mat[i][3];
+                if (t < lo[i]) lo[i] = t;
+                if (t > hi[i]) hi[i] = t;
+            }
+        }
+        if (nb) {
+            for (int i = 0; i < 3; i++) {
+                (&c.x)[i] = (lo[i] + hi[i]) * 0.5f;
+                h[i] = (hi[i] - lo[i]) * 0.5f + 350.0f;
+            }
+        } else {
+            f32 sz = SQRTF(li->Size.x * li->Size.x + li->Size.y * li->Size.y + li->Size.z * li->Size.z);
+            f32 k = sz > 1.0f ? radius / sz : 1.0f;   // the model's largest scale
+            h[0] = h[2] = (li->Size.x > li->Size.z ? li->Size.x : li->Size.z) * k + 200.0f;   // cylinder (x radius) or box
+            h[1] = li->Size.y * k + 200.0f;
+        }
+        if ((nb || h[1] > 200.0f) && re4_occl_hidden(pG->room_id, pG->Camera.v_mat, &c.x, h)) {
+            if (!re4_occl_dry) {
+                return;
+            }
+            markOcclusionCandidate(m);
+        }
+    }
+occl_done:
+#endif
     ot = OT_MAX;
     ot2 = OT_MAX;
     switch (m->ot_type) {
@@ -521,7 +669,13 @@ void ModelTrans(cModel* m)
         }
         if (ret2 != 0xFFFF) {
             ot = 0xB;
-            LIGHT_POS(m, li, pos);
+            // With parts, the first pass already computed this exact light origin for the
+            // ordering-table depth; reuse it for the second pass instead of walking the
+            // parts list and transforming the same offset again. The no-parts path still
+            // needs the light origin here because its first pass used m->pos.
+            if (m->pList == 0) {
+                LIGHT_POS(m, li, pos);
+            }
             ret = AddOtDirect(0xB, m, (void (*)()) ModelRender, 1, 2, &pos, radius);
         } else {
             ret = 0;
@@ -590,6 +744,11 @@ void ModelTrans(cModel* m)
         ret = 0;
         ret |= 0xFFFF;
     }
+#ifdef __psp__
+    if (ret != 0xFFFF && (m->Motion.Mot_flag & 0x00100000)) {
+        ++glue_pose_stale_drawn;   // drawn with an off-screen-skipped pose (motion.cpp); should stay 0
+    }
+#endif
     if (ret != 0xFFFF) {
         if (commonScreenMat(m) == 0) {
             DeleteOtData(ot, (u16) ret);
@@ -599,6 +758,8 @@ void ModelTrans(cModel* m)
         }
         if (m->kindid == 0) {
             lightSetEm(m);
+        } else if (m->kindid == 2 && glue_scenelight_ambient) {
+            /* sceneambient.txt: static scenery uses room ambient without selecting per-model lights */
         } else {
             lightSetObj(m);
         }
@@ -606,6 +767,8 @@ void ModelTrans(cModel* m)
         if (DbgFlagChk(pG, DBG_LIGHT_TOOL)) {
             if (m->kindid == 0) {
                 lightSetEm(m);
+            } else if (m->kindid == 2 && glue_scenelight_ambient) {
+                /* debug-light path obeys the same scenery lighting mode */
             } else {
                 lightSetObj(m);
             }
@@ -628,11 +791,11 @@ int commonScreenMat(cModel* m)
     if (!(m->be_flag & 4)) {
         return 0;
     }
-    if (commonScreenMatSub(m, m->pModelInfo) == 0) {
+    if (re4TimedMatSub(m, m->pModelInfo) == 0) {
         return 0;
     }
     if (m->pShadowModelInfo != 0) {
-        if (commonScreenMatSub(m, m->pShadowModelInfo) == 0) {
+        if (re4TimedMatSub(m, m->pShadowModelInfo) == 0) {
             return 0;
         }
     }
@@ -844,7 +1007,12 @@ int MakeWeightPaletteExt(cWeightExt* w0, int n)
             m[2][3] += *s++ * rate;
             cnt++;
         }
-        PSMTXReorder(m, (f32(*)[3]) (0xE0000000 + i * 0x30));
+        if (re4_bone_out) {   // PSP port: GE BONE words (float24, translation x 2^shift / 32768) straight into the glue's palette
+            re4BoneWords(m, re4_bone_out + i * 16, i);
+        }
+        if (!re4_bone_out || re4_bone_both) {
+            PSMTXReorder(m, (f32(*)[3]) (0xE0000000 + i * 0x30));
+        }
     }
 #undef w
     return cnt;
@@ -866,10 +1034,34 @@ int MakeWeightPalette(cWeight* w0, int n)
     }
     cnt = 0;
     for (i = 0; i < n; i++, wa += sizeof(cWeight)) {
-        Mtx m;
+        Mtx m __attribute__((aligned(16)));
         f32 total;
         int j;
 
+#ifdef __psp__
+        // PSP port (2026-11-19): the blend on the VFPU (3 row loads, scale, accumulate per weight); the scalar loop
+        // spilled the 12 sums to the stack per weight (~1.8 ms/frame in the village). Same order of operations.
+        __asm__ volatile("vzero.q C200\n" "vzero.q C210\n" "vzero.q C220\n");
+        total = 0.0f;
+        for (j = 0; j < w->nWeight; j++) {
+            f32 rate;
+            PSQ_L_U8_TO(rate, &w->Weight[j]);
+            rate *= 0.01f;
+            if (j == w->nWeight - 1) {
+                rate = 1.0f - total;
+            }
+            total += rate;
+            const f32* s = (const f32*) gx->mtx[w->WeightId[j]];
+            __asm__ volatile(
+                "mtv %1, S300\n"
+                "ulv.q C100, 0(%0)\n" "ulv.q C110, 16(%0)\n" "ulv.q C120, 32(%0)\n"
+                "vscl.q C100, C100, S300\n" "vscl.q C110, C110, S300\n" "vscl.q C120, C120, S300\n"
+                "vadd.q C200, C200, C100\n" "vadd.q C210, C210, C110\n" "vadd.q C220, C220, C120\n"
+                :: "r"(s), "r"(rate) : "memory");
+            cnt++;
+        }
+        __asm__ volatile("sv.q C200, 0(%0)\n" "sv.q C210, 16(%0)\n" "sv.q C220, 32(%0)\n" :: "r"(m) : "memory");
+#else
         memclr_asm(m, sizeof(Mtx));
         total = 0.0f;
         for (j = 0; j < w->nWeight; j++) {
@@ -896,7 +1088,13 @@ int MakeWeightPalette(cWeight* w0, int n)
             m[2][3] += *s++ * rate;
             cnt++;
         }
-        PSMTXReorder(m, (f32(*)[3]) (0xE0000000 + i * 0x30));
+#endif
+        if (re4_bone_out) {   // PSP port: GE BONE words (float24, translation x 2^shift / 32768) straight into the glue's palette
+            re4BoneWords(m, re4_bone_out + i * 16, i);
+        }
+        if (!re4_bone_out || re4_bone_both) {
+            PSMTXReorder(m, (f32(*)[3]) (0xE0000000 + i * 0x30));
+        }
     }
 #undef w
     return cnt;
@@ -974,301 +1172,445 @@ static const GXColor col64 = {0x40, 0x40, 0x40, 0x40};
 
 // OT callback for a model: z mode by z_mode (0 test+write, 1 test only, 2 off), the alpha-omit
 // compare, then commonModelTrans with the camera view; invisible models (invisible_factor 0) skip.
+extern "C" u32 glue_tm[8], glue_tmr[16];
+extern "C" void glue_model_begin(int zmode, int aupd);
+extern "C" void glue_model_end(int aupd);
+static int NatModelRender(cModel* m);   // PSP native renderer (port/glue/nr.h), below
 void ModelRender(cModel* m)
 {
-    static int modeltransalphaupdate = 1;
-
+    // PSP: models are drawn only by the native renderer (port/glue/nr.h); what it does not cover is not drawn.
+    u32 tm0 = RE4_TM();
+    glue_tm[4]++;
     if (m->invisible_factor * m->invisible_factor2 == 0.0f) {
         return;
     }
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    if (m->z_mode == 0) {
-        GXSetZMode(1, 3, 1);
-    } else if (m->z_mode == 1) {
-        GXSetZMode(1, 3, 0);
-    } else if (m->z_mode == 2) {
-        GXSetZMode(1, 7, 0);
-    }
-    CameraCurrentProjection();
-    if (m->be_flag & 0x00020000) {
-        GXSetNumChans(1);
-        GXSetChanCtrl(0, 0, 0, 0, 0, 2, 2);
-        GXSetChanCtrl(2, 0, 0, 0, 0, 2, 2);
-        GXSetChanAmbColor(4, col64);
-        GXSetChanMatColor(4, *(GXColor*) m->pModelInfo->color);
-    } else {
-        LightSetModel(m);
-    }
-    if (modeltransalphaupdate) {
-        GXSetAlphaUpdate(1);
-        GXSetDstAlpha(1, 0);
-    }
-    commonModelTrans(m, m->pModelInfo, pG->Camera.v_mat, 0);
-    if (modeltransalphaupdate) {
-        GXSetAlphaUpdate(0);
-        GXSetDstAlpha(0, 0);
-    }
-    shaderReset();
-    if (DbgFlagChk(pG, DBG_BOUNDING_DISP)) {
-        m->drawAllBoundingBox(m->pModelInfo);
-    }
+    NatModelRender(m);
+    glue_tm[0] += RE4_TM() - tm0;
 }
 
-// Draws every model info of `m` part by part, then the foot shadows. flag bit0 is the shadow /
-// depth pass, which skips alpha.
-void commonModelTrans(cModel* m, cModelInfo* info, Mtx viewMat, int flag)
+// PSP native renderer (port/glue/nr.h, 2026-11-13): every model info is drawn by nr_draw from prebuilt per-part GE
+// fragments (rigid) or per-part texture fragments + GE bone CALLs (skinned, the palette commonScreenMatSub wrote):
+// per info the matrices, the material colour, blend and cull; no shaderSetup, no GX vertex setup.
+extern "C" int nr_enabled(void);
+extern "C" void nr_reject(u32 why);
+extern "C" int nr_dyn(const void* d, const void* tpl, const void* atpl, const void* pos, const void* nrm, int nrm8);
+extern "C" void nr_set_texchg(const u8* tbl, u32 n);
+extern "C" void* nr_prepare(const void*, const void*, const void*, int);
+extern "C" int nr_cull_prepared(const f32 (*)[4], void*, int);
+extern "C" int nr_ready(const void* d, const void* tpl, const void* atpl, int skin);
+extern "C" int nr_cull(const f32 mv[3][4], const void* d, const void* tpl, const void* atpl, int skin);
+extern "C" int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void* d, const void* tpl, const void* atpl, u32 color, int scale, const void* pal);
+extern "C" void nr_model_state(int zmode, int cull, int blend);   // port/glue/gx.c: z, cull, blend straight on the GE
+extern "C" void nr_model_blend(int blend);
+extern "C" void nr_model_done(void);
+static int NatModelRender(cModel* m)
 {
-    static int bl[5][4] = {
-        {1, 4, 5, 0},
-        {1, 4, 1, 0},
-        {1, 1, 1, 0},
-        {1, 2, 1, 0},
-        {0, 1, 0, 0},
-    };
-    Mtx mv;
-    GxWork* gx = GXWORK();
-    int efbDone;
-    int matSet;
-
-    g_pShdMng = 0;
-    if (StaFlagChk(pG, STA_USE_SHADOW_LIGHT) && (m->be_flag & 0x02000000) && !DpfFlagChk(pG, DPF_CAST_SHADOW) &&
-        (StaFlagChk(pG, STA_USE_CAST_SHADOW))) {
-        if (!StaFlagChk(pG, STA_PROC_SHD_TEX)) {
-        g_pShdMng = GetCastShadowMngPtr(m);
-        if (g_pShdMng != 0) {
-            LIT04_MOVE_FREE* w = (LIT04_MOVE_FREE*) g_pShdMng->pLight->work;
-            TEXPalette* tpl;
-            if (RoomGetTplAddr(w->Tex_no, &tpl) == 0) {
-                pLog->err(0, 0, "SHADOW_CAST : TEX_ID[%x] no data", w->Tex_no);
-                g_pShdMng = 0;
-            }
-            u32 n = m->LightInfo.getLightNum();
-            if (n > 7) {
-                if (!DbgFlagChk(pG, DBG_CAST_ERR_NO_DISP)) {
-                    pLog->err(0, 0, "CAST LIGHT NUM OVER %d", n);
-                }
-                g_pShdMng = 0;
+    nr_enabled();   // the per-120-frame log
+    CameraCurrentProjection();
+    int g = m->TevScaleGroup;
+    int scale = (g == 0 || g == 1) ? gxCsScale[g] : g == 4 ? 0 : g == 5 ? 1 : 2;
+    nr_model_state(m->z_mode, DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0, -1);   // PSP: GE state, no GX setters
+    int drawn = 0, lit = 0, sk;
+    nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
+    nr_pvs_cur = 0;
+    if (re4_occl_dry && re4_pvs_frame == pG->Frame_cnt) {
+        for (int i = 0; i < re4_pvs_nhid; i++) {
+            if (re4_pvs_hid[i] == m) {
+                nr_pvs_cur = m->kindid == 2 ? 2 : 1;
             }
         }
-        }
-    }
-    efbDone = 0;
-    matSet = 0;
-    while (info != 0) {
-        cModelData* d;
-        void* tex;
-        f32 (*mat0)[4];
-        u16 nParts;
-        cPolyHeader* part;
-        u32 i;
-
-        if (!StaFlagChk(pG, STA_PROC_SHD_TEX) && m->ot_type == 7) {
-            if (m->be_flag & 0x08000000) {
-                if (!(info->be_flag & 0x40)) {
-                    info = info->pList;
-                    continue;
-                }
-            } else {
-                if (info->be_flag & 0x40) {
-                    info = info->pList;
-                    continue;
-                }
-            }
-        }
-        if (info->be_flag & 0x20) {
-            GXSetChanMatColor(4, *(GXColor*) info->color);
-            matSet = 1;
-        } else if (matSet == 1) {
-            GXSetChanMatColor(4, *(GXColor*) m->pModelInfo->color);
-        }
-        if (PTR_INVALID(info)) {
-            pLog->err(0, 0, "commonModelTrans() pModelInfo INVALID PTR %08X", info);
-            break;
-        }
+    }   // costume texture swaps (cTexChg::move)
+    for (cModelInfo* info = m->pModelInfo; info != 0; info = info->pList) {
+        if (PTR_INVALID(info)) { nr_reject(6); break; }
         if (!(info->be_flag & 8)) {
-            info = info->pList;
             continue;
         }
-        if (efbDone == 0 && (m->Shader_type == 1 || m->Shader_type == 2) && !(info->be_flag & 4)) {
-            efbDone = 1;
-            GetEfbTex(m);
+        if (m->ot_type == 7 && !StaFlagChk(pG, STA_PROC_SHD_TEX) && ((m->be_flag & 0x08000000) ? !(info->be_flag & 0x40) : (info->be_flag & 0x40) != 0)) {
+            continue;   // as commonModelTrans: ot_type 7 draws one set of infos
         }
-        d = info->model_addr;
-        if (PTR_INVALID(d)) {
-            pLog->err(0, 0, "commonModelTrans() pHead PTR ERR %08x", d);
-            return;
+        cModelData* d = info->model_addr;
+        if (PTR_INVALID(d) || d->nTex > 0xF7) { nr_reject(6); continue; }
+        sk = !((m->be_flag & 0x4000) || (d->weight_palette_num <= 1 && d->weight_ext_num <= 0xFF && !(info->be_flag & 2) && d->nParts == 1));
+        const u32* pal = sk ? (const u32*) info->pNrmBuf[pG->DblBufIdx] : 0;
+        int dyn = 0;
+        if (sk && (PTR_INVALID(pal) || pal[0] != 0x4E494B53)) {   // skinned on the CPU (shape / face-morph models): no GE palette
+            void* pb = info->pPosBuf[pG->DblBufIdx];
+            if (PTR_INVALID(pb) || PTR_INVALID(info->pNrmBuf[pG->DblBufIdx])) { nr_reject(7); continue; }
+            dyn = 1;   // drawn rigid from the game's CPU-skinned buffers (nr_dyn)
         }
-        if (d->nTex > 0xF7) {
-            pLog->err(0, 0, "commonModelTrans() TEXOBJ OVERFLOW %d", d->nTex);
-            return;
-        }
-        Mtx inv;
-        Mtx nrm;
-        Mtx pm;
+        if (dyn && !(nr_ready(d, info->tpl_addr, info->pAddTpl, 0) && nr_dyn(d, info->tpl_addr, info->pAddTpl, info->pPosBuf[pG->DblBufIdx], info->pNrmBuf[pG->DblBufIdx], (d->flags & 0x20000000) != 0))) { nr_reject(8); continue; }
+        if (!dyn && !nr_ready(d, info->tpl_addr, info->pAddTpl, sk)) { nr_reject(10); continue; }
+        Mtx pm, mv;
         if (m->be_flag & 0x4000) {
             PSMTXConcat(m->mat, info->mat, pm);
-        } else if (d->weight_palette_num <= 1 && d->weight_ext_num <= 0xFF && !(info->be_flag & 2) && d->nParts == 1) {
+        } else if (!sk) {
             PSMTXConcat(m->getPartsPtr(d->pHead->partsNo)->mat, info->mat, pm);
         } else {
             PSMTXConcat(m->pList->mat, info->mat, pm);
         }
-        mat0 = m->mat;
-        PSMTXConcat(viewMat, pm, mv);
-        PSMTXInverse(mv, inv);
-        PSMTXTranspose(inv, nrm);
-        GXLoadPosMtxImm(mv, 0);
-        GXLoadNrmMtxImm(nrm, 0);
-        GXSetCurrentMtx(0);
-        tex = d->pTex;
-        GXClearVtxDesc();
-        GXSetVtxDesc(9, 3);
-        GXSetVtxDesc(10, 3);
-        GXSetVtxDesc(13, 3);
-        if (d->flags & 0x20000000) {
-            GXSetVtxAttrFmt(0, 10, 0, 1, 0);
-        } else {
-            GXSetVtxAttrFmt(0, 10, 0, 3, 14);
+        PSMTXConcat(pG->Camera.v_mat, pm, mv);
+        if (nr_cull(mv, d, info->tpl_addr, info->pAddTpl, dyn ? 0 : sk) <= 0) {
+            continue;
         }
-        if (d->flags & 0x80000000) {
-            void* clr = d->pClr;
-            GXSetVtxAttrFmt(0, 13, 1, 3, 8);
-            GXSetVtxDesc(11, 3);
-            GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-            GXSetArray(11, clr, 4);
-        } else {
-            GXSetVtxAttrFmt(0, 13, 1, 2, 15);
+        if (!lit) {
+            LightSetModel(m);   // only once something is visible (2026-11-13, ~4 % CPU); constant-colour models are lit too
+            lit = 1;
         }
-        GXSetArray(13, tex, 4);
-        GXSetVtxAttrFmt(0, 9, 1, 3, d->shift);
-        if ((m->be_flag & 0x4000) || (d->weight_palette_num <= 1 && d->weight_ext_num <= 0xFF && !(info->be_flag & 2) && d->nParts == 1)) {
-            GXSetArray(9, d->vtxOrig, 8);
-            if (d->flags & 0x20000000) {
-                GXSetArray(10, d->nrmOrig, 4);
-            } else {
-                GXSetArray(10, d->nrmOrig, 8);
-            }
-        } else {
-            GXSetArray(9, info->pPosBuf[pG->DblBufIdx], 6);
-            if (d->flags & 0x20000000) {
-                GXSetArray(10, info->pNrmBuf[pG->DblBufIdx], 3);
-            } else {
-                GXSetArray(10, info->pNrmBuf[pG->DblBufIdx], 6);
-            }
+        GXColor c = (info->be_flag & 0x20) ? *(GXColor*) info->color : *(GXColor*) m->pModelInfo->color;
+        u32 rgba = c.r | (u32) c.g << 8 | (u32) c.b << 16 | (u32) c.a << 24;
+        nr_model_blend(info->blend_mode <= 4 ? info->blend_mode : 0);
+        drawn += nr_draw(pG->Camera.v_mat, pm, mv, d, info->tpl_addr, info->pAddTpl, rgba, scale, dyn ? 0 : pal);
         }
-        switch (m->CullMode) {
-        case 0:
-            GXSetCullMode(1);
-            break;
-        case 1:
-            GXSetCullMode(2);
-            break;
-        case 2:
-            GXSetCullMode(0);
-            break;
+    glue_model_end(1);
+    nr_model_done();
+    if (!StaFlagChk(pG, STA_PROC_SHD_TEX)) {
+        if (m->pFsdTbl != 0 && (m->be_flag & 0x10)) {
+            DrawFootShadow(m);   // as commonModelTrans: the character's foot shadow blobs after the model
         }
-        if (DbgFlagChk(pG, DBG_BACK_CLIP)) {
-            GXSetCullMode(1);
-        }
-        if (g_prev_tpl_addr != info->tpl_addr || g_prev_add_tpl_addr != info->pAddTpl) {
-            u32 n;
-            for (i = 0; i < ((TEXPalette*) info->tpl_addr)->numDescriptors + info->nAddTex; i++) {
-                TEXPalette* tpl = (TEXPalette*) info->tpl_addr;
-                TEXDescriptor* td;
-                u8 mip;
-                int filt;
-                u8 edge;
-                if (tpl->numDescriptors == 0) {
-                    td = TEXGet(info->pAddTpl, i);
-                } else if (i < tpl->numDescriptors) {
-                    td = TEXGet(tpl, i);
-                } else {
-                    td = TEXGet(info->pAddTpl, i - tpl->numDescriptors);
-                }
-                if (d->flags & 0x80000000) {
-                    TEXHeader* wh = td->textureHeader;
-                    wh->wrapT = 1;
-                    wh->wrapS = 1;
-                }
-                if (td->textureHeader->minLOD == td->textureHeader->maxLOD) {
-                    mip = 0;
-                    filt = 1;
-                } else {
-                    mip = 1;
-                    filt = 5;
-                }
-                if (aniso != 0) {
-                    edge = 1;
-                } else {
-                    edge = td->textureHeader->edgeLODEnable;
-                }
-                GXInitTexObj(&gx->texObj[i], td->textureHeader->data, td->textureHeader->width, td->textureHeader->height,
-                             td->textureHeader->format, td->textureHeader->wrapS, td->textureHeader->wrapT, mip);
-                if (mip == 1) {
-                    GXInitTexObjLOD(&gx->texObj[i], filt, 1, (f32) min_lod, (f32) max_lod, lod_bias, 0, edge, aniso);
-                }
-            }
-            if (m->pTexChg != 0) {
-                m->pTexChg->move(gx->texObj);
-            }
-        }
-        g_prev_tpl_addr = info->tpl_addr;
-        g_prev_add_tpl_addr = info->pAddTpl;
-        nParts = d->displist_num;
-        part = d->pParts;
-        if (m->scale.x == 1.0f && m->scale.y == 1.0f && m->scale.z == 1.0f) {
-            updateMatrices(mat0, specular_mat, m);
-        } else {
-            PSMTXScale(inv, 1.0f / m->scale.x, 1.0f / m->scale.y, 1.0f / m->scale.z);
-            PSMTXConcat(inv, mat0, inv);
-            updateMatrices(inv, specular_mat, m);
-        }
-        for (i = 0; i < nParts; i++) {
-            u8* p;
-            shaderSetup(m, info, part, mv);
-            GXSetBlendMode(bl[info->blend_mode][0], bl[info->blend_mode][1], bl[info->blend_mode][2], bl[info->blend_mode][3]);
-            if (flag & 1) {
-                GXSetAlphaCompare(7, 0, 1, 7, 0);
-            }
-            if (!(flag & 1)) {
-                f32 a = m->invisible_factor * m->invisible_factor2 * info->invisible_factor;
-                if (a < 1.0f) {
-                    GXColor c = *(GXColor*) info->color;
-                    c.a = (u8) ((f32) (int) c.a * a);
-                    GXSetChanMatColor(4, c);
-                }
-            }
-            p = (u8*) part + 0x20;
-            if ((u32) p & 0x1F) {
-#line 2044 "D:/Bio4/Prog/trans.cpp"
-                HALT();
-            }
-            GXCallDisplayList(p, part->buff_size);
-            part = (cPolyHeader*) (p + part->buff_size);
-            if (IND_STAGE_ID() != 0) {
-                GXSetNumIndStages(0);
-                GXSetTevDirect(0);
-                GXSetTevDirect(1);
-                GXSetTevDirect(2);
-                GXSetTevDirect(3);
-                GXSetTevDirect(4);
-                GXSetTevDirect(5);
-                GXSetTevDirect(6);
-                GXSetTevDirect(7);
-                GXSetTevDirect(8);
-            }
-        }
-        info = info->pList;
     }
+    if (!StaFlagChk(pG, STA_PROC_SHD_TEX) && m->ot_type == 7) {
+        m->be_flag |= 0x08000000;   // as commonModelTrans: the model's second draw (ot 0xB) takes the infos flagged 0x40 (Leon's hair cards)
+    }
+    return drawn;
+}
+
+// Two-pass render (docs/profile.md P1.3, 2026-11-21): ExecOt hands a run of consecutive ModelRender entries to
+// ModelBatchAdd (pass A: per model the infos' nr_ready / matrices / nr_cull and the model's lights, kept in small records),
+// then ModelBatchDraw per entry in the same order (pass D: blend, lights sent, nr_draw). The per-model code no longer fits
+// the 16 KB I-cache as one loop; split in two, each pass runs a smaller working set ~150 times. Same draws, same order.
+// Models that cannot be split are drawn whole in pass D by NatModelRender: CPU-skinned infos (nr_dyn writes the mesh's
+// vertices), ot_type 7 (be_flag 0x08000000 changes per draw), the GX light path (gxdbg A/B).
+extern int LightModelCompute(cModel* pMod, u32* mask, GXColor* amb, GXColor* mat, int* selflit);
+extern int LightModelSave(void* dst, u32 mask);
+extern void LightModelSend(const void* src, u32 mask, GXColor amb, GXColor mat, int selflit);
+extern const int LightModelSize;
+void LightDisable();
+extern "C" int glue_nat_light(void);
+extern "C" void* nr_cull_take(f32* depth);
+extern "C" void nr_cull_put(void* mesh, f32 depth);
+#define NB_M 128
+#define NB_I 512
+#define NB_LB (256 * 64)
+// Pass A already calculates both matrices for prepared-mesh culling. Keep them
+// with the culled record so pass D does not repeat the same two matrix concats.
+struct __attribute__((aligned(16))) NbInfo { cModelInfo* info; void* mesh; f32 depth; u8 sk; Mtx pm; Mtx mv; };
+struct NbMod { cModel* m; u16 i0, ni; u32 l0; u32 mask; GXColor amb, mat; s8 lit; u8 mode, self; };   // mode 0 split, 1 skip, 2 whole
+static NbInfo nb_i[NB_I];
+static NbMod nb_m[NB_M];
+static u8 nb_l[NB_LB] __attribute__((aligned(16)));
+static int nb_nm, nb_ni, nb_cur;
+static u32 nb_nl, nb_nlr;   // nb_nlr: light bytes reserved for the models whose lights nb_lights_all computes
+int glue_twopass = 1;   // 0: ExecOt calls ModelRender per entry (tp0.txt, gx.c)
+
+static int nb_proj;   // pass D: the run's projection is on (pass A set it; only a whole-model draw changes it). r2off 0x80000: per model (old)
+void ModelBatchReset() { nb_nm = nb_ni = nb_cur = 0; nb_nl = nb_nlr = 0; nb_proj = 0; }
+
+static inline int nb_sk(cModel* m, cModelInfo* info, cModelData* d)
+{
+    return !((m->be_flag & 0x4000) || (d->weight_palette_num <= 1 && d->weight_ext_num <= 0xFF && !(info->be_flag & 2) && d->nParts == 1));
+}
+static inline void nb_mats(cModel* m, cModelInfo* info, cModelData* d, int sk, Mtx pm, Mtx mv)
+{
+    const f32 (*parent)[4];
+    if (m->be_flag & 0x4000) {
+        parent = m->mat;
+    } else if (!sk) {
+        parent = m->getPartsPtr(d->pHead->partsNo)->mat;
+    } else {
+        parent = m->pList->mat;
+    }
+#ifdef __psp__
+    // Keep the parent × info result in the VFPU across the view concat.
+    __asm__ volatile(
+        "ulv.q C000, 0(%0)\n" "ulv.q C010, 16(%0)\n" "ulv.q C020, 32(%0)\n" "vidt.q C030\n"
+        "ulv.q C100, 0(%1)\n" "ulv.q C110, 16(%1)\n" "ulv.q C120, 32(%1)\n" "vidt.q C130\n"
+        "vmmul.q M200, M100, M000\n"
+        :: "r"(parent), "r"(info->mat) : "memory");
+    if (pm) {
+        __asm__ volatile("sv.q C200, 0(%0)\n" "sv.q C210, 16(%0)\n" "sv.q C220, 32(%0)\n"
+                         :: "r"(pm) : "memory");
+    }
+    __asm__ volatile(
+        "ulv.q C000, 0(%1)\n" "ulv.q C010, 16(%1)\n" "ulv.q C020, 32(%1)\n" "vidt.q C030\n"
+        "vidt.q C230\n" "vmmul.q M100, M200, M000\n"
+        "sv.q C100, 0(%0)\n" "sv.q C110, 16(%0)\n" "sv.q C120, 32(%0)\n"
+        :: "r"(mv), "r"(pG->Camera.v_mat) : "memory");
+#else
+    Mtx model;
+    if (!pm) pm = model;
+    PSMTXConcat(parent, info->mat, pm);
+    PSMTXConcat(pG->Camera.v_mat, pm, mv);
+#endif
+}
+
+static void probeStaticVisibility(cModel* model)
+{
+    cModelInfo* info = model->pModelInfo;
+    if ((model->be_flag & 7) != 7 || !info || info->pList || info->pShape ||
+        (info->be_flag & 2) || !(info->be_flag & 8) || info->blend_mode == 1 || info->blend_mode == 2) return;
+    cModelData* data = info->model_addr;
+    if (PTR_INVALID(data) || nb_sk(model, info, data)) return;
+    const f32 (*parent)[4] = model->mat;
+    if (!(model->be_flag & 0x4000)) {
+        if (PTR_INVALID(data->pHead) || data->pHead->partsNo >= model->nParts) return;
+        cParts* part = model->getPartsPtr(data->pHead->partsNo);
+        if (PTR_INVALID(part)) return;
+        parent = part->mat;
+    }
+
+    // Transform the same local box and matrix used by the rigid draw.
+    Mtx world;
+    PSMTXConcat(parent, info->mat, world);
+    Vec center;
+    PSMTXMultVec(world, &info->bound.offset, &center);
+    f32 half[3];
+    for (int i = 0; i < 3; ++i) {
+        half[i] = fabsf(world[i][0]) * info->bound.size.x +
+                  fabsf(world[i][1]) * info->bound.size.y +
+                  fabsf(world[i][2]) * info->bound.size.z;
+    }
+    re4_occl_note(pG->room_id, pG->Camera.v_mat, pG->Camera.ProjMat[1][1], pG->Frame_cnt);
+    if (re4_static_occl_test(pG->room_id, pG->Camera.v_mat, &center.x, half)) {
+        markOcclusionCandidate(model);
+    }
+}
+
+// pass A for one model: 0 = the batch is full (nothing done, draw the batch and start a new one), 1 = queued
+int ModelBatchAdd(void* pm_)
+{
+    cModel* m = (cModel*) pm_;
+    if (nb_nm >= NB_M) {
+        return 0;
+    }
+    u32 tm0 = RE4_TM();
+    NbMod* r = &nb_m[nb_nm];
+    r->m = m; r->i0 = (u16) nb_ni; r->ni = 0; r->lit = -2; r->mode = 0;
+    glue_tm[4]++;
+    if (m->invisible_factor * m->invisible_factor2 == 0.0f) {
+        r->mode = 1;
+        nb_nm++;
+        return 1;
+    }
+    int cnt = 0;
+    if (m->ot_type == 7 || !glue_nat_light()) {
+        r->mode = 2;
+    } else {
+        for (cModelInfo* info = m->pModelInfo; info != 0 && !PTR_INVALID(info); info = info->pList) {   // what pass A will touch, side-effect free
+            if (!(info->be_flag & 8)) {
+                continue;
+            }
+            cModelData* d = info->model_addr;
+            if (PTR_INVALID(d) || d->nTex > 0xF7) {
+                continue;
+            }
+            cnt++;
+            if (nb_sk(m, info, d)) {
+                const u32* pal = (const u32*) info->pNrmBuf[pG->DblBufIdx];
+                if (PTR_INVALID(pal) || pal[0] != 0x4E494B53) {
+                    r->mode = 2;   // CPU-skinned: nr_dyn
+                    break;
+                }
+            }
+        }
+    }
+    if (r->mode == 0 && (nb_ni + cnt > NB_I || nb_nl + nb_nlr + 8 * LightModelSize > NB_LB)) {
+        if (nb_nm) {
+            return 0;
+        }
+        r->mode = 2;   // a model alone bigger than the records
+    }
+    nb_nm++;
+    if (r->mode) {
+        glue_tm[0] += RE4_TM() - tm0;
+        return 1;
+    }
+    nr_enabled();
+    // Pass A keeps one projection for the consecutive model batch.
+    if (!nb_ni) CameraCurrentProjection();
+    nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
+    for (cModelInfo* info = m->pModelInfo; info != 0; info = info->pList) {
+        if (PTR_INVALID(info)) { nr_reject(6); break; }
+        if (!(info->be_flag & 8)) {
+            continue;
+        }
+        cModelData* d = info->model_addr;
+        if (PTR_INVALID(d) || d->nTex > 0xF7) { nr_reject(6); continue; }
+        int sk = nb_sk(m, info, d);
+        void* mesh = nr_prepare(d, info->tpl_addr, info->pAddTpl, sk);
+        if (!mesh) { nr_reject(10); continue; }
+        NbInfo* q = &nb_i[nb_ni];
+        q->info = info; q->sk = (u8) sk;
+        nb_mats(m, info, d, sk, q->pm, q->mv);
+        if (nr_cull_prepared(q->mv, mesh, sk) <= 0) {
+            continue;
+        }
+        q->mesh = nr_cull_take(&q->depth);
+        nb_ni++;
+        r->ni++;
+        if (r->lit == -2 && !(re4_r2off & 0x8000)) {   // the lights later, all models in one loop (nb_lights_all)
+            r->lit = -3;
+            nb_nlr += 8 * LightModelSize;
+        }
+        if (r->lit == -2) {
+            int self = 0;
+            r->lit = (s8) LightModelCompute(m, &r->mask, &r->amb, &r->mat, &self);
+            r->self = (u8) self;
+            if (r->lit == 1) {
+                r->l0 = nb_nl;
+                nb_nl += LightModelSave(nb_l + nb_nl, r->mask) * LightModelSize;
+            }
+        }
+    }
+    glue_tm[0] += RE4_TM() - tm0;
+    return 1;
+}
+
+// tpv.txt (glue_twopass 2): just before the draw, pass A's walk again as the one-pass render does it there; the visible infos, meshes,
+// depths and lights must equal the records (log "tpv: mismatch")
+extern "C" void glue_log(const char* f, ...);
+static __attribute__((noinline, cold)) void nb_verify(NbMod* r)
+{
+    static u32 nchk, nbad;
+    cModel* m = r->m;
+    int k = 0, bad = 0;
+    u8 tmp[8 * 64];
+    CameraCurrentProjection();
+    nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
+    for (cModelInfo* info = m->pModelInfo; info != 0 && !PTR_INVALID(info); info = info->pList) {
+        if (!(info->be_flag & 8)) {
+            continue;
+        }
+        cModelData* d = info->model_addr;
+        if (PTR_INVALID(d) || d->nTex > 0xF7) {
+            continue;
+        }
+        int sk = nb_sk(m, info, d);
+        if (!nr_ready(d, info->tpl_addr, info->pAddTpl, sk)) {
+            continue;
+        }
+        Mtx mv __attribute__((aligned(16)));
+        nb_mats(m, info, d, sk, 0, mv);
+        if (nr_cull(mv, d, info->tpl_addr, info->pAddTpl, sk) <= 0) {
+            continue;
+        }
+        f32 dep;
+        void* mesh = nr_cull_take(&dep);
+        NbInfo* q = &nb_i[r->i0 + k];
+        if (k >= r->ni || q->info != info || q->mesh != mesh || q->depth != dep || q->sk != sk) {
+            bad |= 1;
+        }
+        if (k == 0) {
+            u32 mask = 0; GXColor amb = {0}, mat = {0}; int self = 0;
+            int lit = LightModelCompute(m, &mask, &amb, &mat, &self);
+            if (lit != r->lit || (lit == 1 && (mask != r->mask || *(u32*) &amb != *(u32*) &r->amb || *(u32*) &mat != *(u32*) &r->mat || self != r->self
+                                               || memcmp(tmp, nb_l + r->l0, LightModelSave(tmp, mask) * LightModelSize)))) {
+                bad |= 2;
+            }
+        }
+        k++;
+    }
+    if (k != r->ni) {
+        bad |= 4;
+    }
+    nchk++;
+    if (bad) {
+        nbad++;
+        if (nbad < 40) glue_log("tpv: mismatch %d model %p frame %u: infos %d vs %d\n", bad, m, pG->Frame_cnt, k, r->ni);
+    }
+    if ((nchk & 4095) == 0) glue_log("tpv: %u models checked, %u mismatches\n", nchk, nbad);
+}
+
+// The lights of the batch's models, before the first draw (2026-11-27): LightModelCompute (natLightCompute, ~2.5 KB) for every
+// model in one loop instead of between each model's info culling in pass A, so its code stays in the I-cache. Same results:
+// pass A changes no light state, and this runs before pass D's first draw. r2off bit 0x8000: computed in pass A (old).
+static void nb_lights_all()
+{
+    for (int i = 0; i < nb_nm; i++) {
+        NbMod* r = &nb_m[i];
+        if (r->lit != -3) {
+            continue;
+        }
+        int self = 0;
+        r->lit = (s8) LightModelCompute(r->m, &r->mask, &r->amb, &r->mat, &self);
+        r->self = (u8) self;
+        if (r->lit == 1) {
+            r->l0 = nb_nl;
+            nb_nl += LightModelSave(nb_l + nb_nl, r->mask) * LightModelSize;
+        }
+    }
+}
+
+// pass D: the next queued model, in ExecOt's order
+void ModelBatchDraw()
+{
+    if (nb_cur == 0) {
+        nb_lights_all();
+    }
+    NbMod* r = &nb_m[nb_cur++];
+    cModel* m = r->m;
+    if (r->mode == 1) {
+        return;
+    }
+    u32 tm0 = RE4_TM();
+    if (r->mode == 2) {
+        NatModelRender(m);
+        nb_proj = 0;
+        glue_tm[0] += RE4_TM() - tm0;
+        return;
+    }
+    if (__builtin_expect(glue_twopass == 2, 0)) {
+        nb_verify(r);
+        nb_proj = 0;
+    }
+    if (!nb_proj || (re4_r2off & 0x80000)) {
+        CameraCurrentProjection();
+        nb_proj = 1;
+    }
+    int g = m->TevScaleGroup;
+    int scale = (g == 0 || g == 1) ? gxCsScale[g] : g == 4 ? 0 : g == 5 ? 1 : 2;
+    int cull = DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0;
+    nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
+    nr_pvs_cur = 0;
+    if (re4_occl_dry && re4_pvs_frame == pG->Frame_cnt) {
+        for (int i = 0; i < re4_pvs_nhid; i++) {
+            if (re4_pvs_hid[i] == m) {
+                nr_pvs_cur = m->kindid == 2 ? 2 : 1;
+            }
+        }
+    }
+    nr_model_state(m->z_mode, cull, -1);   // PSP: GE state, no GX setters
+    for (int k = 0; k < r->ni; k++) {
+        NbInfo* q = &nb_i[r->i0 + k];
+        cModelInfo* info = q->info;
+        cModelData* d = info->model_addr;
+        if (k == 0) {
+            if (r->lit == 1) {
+                LightModelSend(nb_l + r->l0, r->mask, r->amb, r->mat, r->self);
+            } else {
+                LightDisable();
+            }
+        }
+        GXColor c = (info->be_flag & 0x20) ? *(GXColor*) info->color : *(GXColor*) m->pModelInfo->color;
+        u32 rgba = c.r | (u32) c.g << 8 | (u32) c.b << 16 | (u32) c.a << 24;
+        nr_model_blend(info->blend_mode <= 4 ? info->blend_mode : 0);
+        nr_cull_put(q->mesh, q->depth);
+        const u32* pal = q->sk ? (const u32*) info->pNrmBuf[pG->DblBufIdx] : 0;
+        nr_draw(pG->Camera.v_mat, q->pm, q->mv, d, info->tpl_addr, info->pAddTpl, rgba, scale, pal);
+    }
+    glue_model_end(1);
+    nr_model_done();
     if (!StaFlagChk(pG, STA_PROC_SHD_TEX)) {
         if (m->pFsdTbl != 0 && (m->be_flag & 0x10)) {
             DrawFootShadow(m);
         }
     }
-    if (!StaFlagChk(pG, STA_PROC_SHD_TEX)) {
-        if (m->ot_type == 7) {
-            m->be_flag |= 0x08000000;
-        }
-    }
+    glue_tm[0] += RE4_TM() - tm0;
+}
+
+void commonModelTrans(cModel* m, cModelInfo* info, Mtx viewMat, int flag)
+{
+    // PSP: no GX model path; models are drawn by the native renderer (ModelRender -> NatModelRender)
+    (void) m; (void) info; (void) viewMat; (void) flag;
 }
 
 // Applies the model's texture replacements (texture object `from` -> `to` pairs).
@@ -1833,6 +2175,7 @@ static void specularSetup(cPolyHeader* part, cModelInfo* info, int flag)
         Mtx t;
         PSMTXScale(s, scale, -scale, 0.0f);
         PSMTXTrans(t, 0.5f, 0.5f, 1.0f);
+        re4SpecMat();
         PSMTXConcat(s, specular_mat, tmp);
         PSMTXConcat(t, tmp, tmp);
     }
@@ -1960,6 +2303,7 @@ void specularSetup2(cPolyHeader* part, int flag)
             Mtx t;
             PSMTXScale(s, 0.5f, -0.5f, 0.0f);
             PSMTXTrans(t, 0.5f, 0.5f, 1.0f);
+            re4SpecMat();
             PSMTXConcat(s, specular_mat, tmp);
             PSMTXConcat(t, tmp, tmp);
             GXLoadTexMtxImm(tmp, mtx, 0);
@@ -2010,6 +2354,7 @@ void GlobalIlluminationSetup(cPolyHeader* part, int nrm8)
         }
         PSMTXScale(s, scale, -scale, 0.0f);
         PSMTXTrans(t, 0.5f, 0.5f, 1.0f);
+        re4SpecMat();
         PSMTXConcat(s, specular_mat, tmp);
         PSMTXConcat(t, tmp, tmp);
     }
@@ -2895,11 +3240,11 @@ void GetEfbTex(cModel* m)
 // Clear the Z buffer to TEST_Z with a full-screen quad.
 void ClearZbuf()
 {
+    // PSP: a GE-native full-screen depth fill (port/glue/ge_imm.h); the GX state it leaves behind is kept for later draws.
     static f32 TEST_Z = -0.99999f;
-    static f32 TEST_Z2 = 0.0f;
+    static const GeMode m = { GE_NOBLEND, GE_Z_ALWAYS, GE_NOAT, GE_T_MODA, GE_ZW | GE_NT | GE_NOCOL };
     Mtx44 proj;
     Mtx pos;
-    GXColor mat;
 
     GXSetColorUpdate(0);
     GXSetAlphaUpdate(0);
@@ -2910,30 +3255,8 @@ void ClearZbuf()
     PSMTXIdentity(pos);
     GXLoadPosMtxImm(pos, 0);
     GXSetCurrentMtx(0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(1);
-    GXSetNumTexGens(0);
-    GXSetChanCtrl(0, 0, 0, 0, 0, 2, 2);
-    GXSetChanCtrl(2, 0, 0, 0, 0, 2, 2);
-    GXSetTevOrder(0, 0xFF, 0xFF, 0xFF);
-    GXSetTevColorIn(0, 0xF, 0xF, 0xF, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 7);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    {
-        GXColor c = { 8, 8, 0x80, 0x1C };
-        mat = c;
-    }
-    GXSetChanMatColor(4, mat);
     GXSetBlendMode(1, 4, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(0.0f, 0.0f, TEST_Z);
-    GXPosition3f32(512.0f, 0.0f, TEST_Z);
-    GXPosition3f32(512.0f, 448.0f, TEST_Z);
-    GXPosition3f32(0.0f, 448.0f, TEST_Z);
+    ge_imm_fill(&m, 0, TEST_Z);
     GXSetColorUpdate(1);
     GXSetAlphaUpdate(0);
 }

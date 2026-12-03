@@ -54,6 +54,254 @@ void LightSetInit()
     GXInitLightAttn(&lightObjBlack, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 }
 
+// PSP native lights (2026-11-13): the same per-type brightness / attenuation as the GX path below,
+// written in world space straight into the glue (one call per model, no GX light objects, no view round trip).
+struct NatLight {
+    f32 pos[3], dir[3], a[3], k[3];
+    u8 r, g, b, pad;
+};
+extern "C" int glue_nat_light(void);
+extern "C" void glue_lights_native(const NatLight* l, u32 mask, const f32 v[3][4], GXColor amb, GXColor mat, int selflit);
+extern "C" NatLight* glue_nat_lights(void);   // 2026-11-21: written in place (no copy of 8 lights per model)
+
+// Brightness with the radius fade (types 0, 2, 3, 5, 6); `edge` is the fade width, `far` the value past the range.
+static f32 natFade(cLight* l, const Vec* p, f32 edge, f32 far)
+{
+    if (!(obj_flag & 1) || l->Radius == 0.0f) {
+        return l->Intensity;
+    }
+    f32 d = GetDistance3(&obj_pos, (Vec*) p);
+    f32 range = l->Radius + obj_size;
+
+    if (d < range - edge) {
+        return l->Intensity;
+    }
+    return d < range ? l->Intensity * (range - d) / edge : far;
+}
+
+// GXInitLightSpot(cut, GX_SP_COS) as a0..a2.
+static void natSpot(NatLight* o, f32 cut)
+{
+    if (cut <= 0.0f || cut > 90.0f) {
+        o->a[0] = 1.0f; o->a[1] = o->a[2] = 0.0f;
+        return;
+    }
+    static f32 lastCut = -1.0f, a0, a1;
+    if (cut != lastCut) {
+        lastCut = cut;
+        f32 cr = cosf(cut * 3.14159265f / 180.0f);
+        a0 = -cr / (1.0f - cr);
+        a1 = 1.0f / (1.0f - cr);
+    }
+    o->a[0] = a0; o->a[1] = a1; o->a[2] = 0.0f;
+}
+
+// The model's native lights into glue_nat_lights() (world space), the light mask, ambient, material colour and the
+// self-lit flag; natLightSetModel sends them, the two-pass render (trans.cpp NatModelCull) keeps them for its draw pass.
+extern "C" u32 re4_r2off;
+extern "C" int glue_scenelight_ambient;
+static void natLightCompute(cModel* pMod, u32* pmask, GXColor* pamb, GXColor* pmat, int* pself)
+{
+    NatLight* lo = glue_nat_lights();
+    Vec p;
+    cModelInfo* info = pMod->pModelInfo;
+    cModelData* data = info->model_addr;
+    cLight** list = pMod->LightInfo.pLight;
+    int n = (pMod->be_flag & 0x8000) ? 0 : (re4_r2off & 1) ? 8 : 4;   // PSP port: light.cpp setModel2 keeps 4 (PS2)
+    u32 mask = 0;
+    GXColor amb = {0, 0, 0, 0};
+    GXColor mat = *(GXColor*) info->color;
+
+    /* Opt-in quality cut: static scenery receives the room ambient only. ModelTrans skips
+     * LightMgr.setModel2 for these models, so don't inspect their stale light pointers. */
+    if (pMod->kindid == 2 && glue_scenelight_ambient) {
+        int selflit = !!(data->flags & 0x40000000);
+        if (!selflit) {
+            cLightEnv* env = LightMgr.getEnvPtr();
+            GXColor* e = (pMod->LightInfo.EnableMask & 0x10) ? &env->AmbientScr :
+                         (pMod->LightInfo.EnableMask & 8) ? &env->AmbientEsp : &env->AmbientEm;
+            amb = *e;
+            if (pMod->be_flag & 8) {
+                amb.r += pMod->AddAmb_r;
+                amb.g += pMod->AddAmb_g;
+                amb.b += pMod->AddAmb_b;
+            }
+        }
+        memclr_asm(&lo[0], sizeof(NatLight));
+        lo[0].dir[2] = lo[0].a[0] = lo[0].k[0] = 1.0f;
+        *pmask = 1; *pmat = mat; *pamb = amb;
+        *pself = selflit;
+        return;
+    }
+
+    obj_pos = pMod->pList->world;
+    obj_size = pMod->LightInfo.Size.x > pMod->LightInfo.Size.y ? pMod->LightInfo.Size.x : pMod->LightInfo.Size.y;
+    obj_flag = pMod->LightInfo.getType() == 2 ? 0 : 1;
+    for (int i = 0; i < n; i++) {
+        cLight* l = list[i];
+        if (l == NULL) {
+            continue;
+        }
+        if (l->Type == 7) {
+            lightSetLocalAmb(l, &amb);
+            continue;
+        }
+        if (l->Type > 7) {
+            pLog->err(0, 0, "LIGHT() INVALIED TYPE %d", l->Type);
+            memclr_asm(l, 0x154);
+        }
+        NatLight* o = &lo[i];
+        mask |= 1 << i;
+        l->getPos(&p);
+        o->pos[0] = p.x; o->pos[1] = p.y; o->pos[2] = p.z;
+        o->dir[0] = o->dir[1] = 0.0f; o->dir[2] = 1.0f;
+        o->a[0] = 1.0f; o->a[1] = o->a[2] = 0.0f;
+        o->k[0] = 1.0f; o->k[1] = o->k[2] = 0.0f;
+        {   // lightSetColor
+            f32 s = (f32) (int) l->DispCol.a * 0.0078125f;
+            cModelState* la = &((cEm*) pMod)->State;
+            if (la->IsLightIgnore() == 1 && la->IsLightIgnoreUse() == 1 && la->GetLightNo() == l->LitIndex) {
+                s *= la->GetLightPow();
+            }
+            f32 c[3] = {(f32) l->DispCol.r * s, (f32) l->DispCol.g * s, (f32) l->DispCol.b * s};
+            for (int j = 0; j < 3; j++) {
+                c[j] = c[j] < 0.0f ? 0.0f : (c[j] > 255.0f ? 255.0f : c[j]);
+            }
+            o->r = (u8) c[0]; o->g = (u8) c[1]; o->b = (u8) c[2];
+        }
+        switch (l->Type) {
+        default:   // 0 constant (and 7+ as the table has it)
+            o->a[0] = natFade(l, &l->World, l->normal.x, 0.0f);
+            break;
+        case 1:
+            if (l->Radius != 0.0f) {
+                o->a[0] = l->Intensity * (l->Radius - GetDistance3(&obj_pos, &l->World)) / l->Radius;
+            } else {
+                o->a[0] = l->Intensity;
+            }
+            break;
+        case 2:
+            o->a[0] = natFade(l, &l->World, l->normal.x, 0.001f);
+            o->k[2] = l->Radius != 0.0f ? (l->Intensity - 0.1f) / 0.1f / (l->Radius * l->Radius) : 0.0f;
+            break;
+        case 3:
+        case 6: {
+            Vec dir;
+            f32 br = natFade(l, &p, l->cone.Edge, 0.001f);
+            l->getNormal(&l->cone.Normal, &dir);
+            o->dir[0] = dir.x; o->dir[1] = dir.y; o->dir[2] = dir.z;
+            natSpot(o, l->cone.CutOff);
+            if (l->Type == 3) {   // GXInitLightDistAttn(5000, br, GX_DA_MEDIUM)
+                if (br > 0.0f && br < 1.0f) {
+                    o->k[1] = 0.5f * (1.0f - br) / (br * 5000.0f);
+                    o->k[2] = 0.5f * (1.0f - br) / (br * 5000.0f * 5000.0f);
+                }
+            } else {   // GXInitLightAttnK(1 / br, 0, k2)
+                o->k[0] = 1.0f / br;
+                o->k[2] = l->Radius != 0.0f ? (l->Intensity - 0.1f) / 0.1f / (l->Radius * l->Radius) / br : 0.0f;
+            }
+            break;
+        }
+        case 4: {
+            Vec dir;
+            LIT_TYPE04_FREE* sp = &l->spot;
+            l->getNormal(&sp->Normal, &dir);
+            o->dir[0] = dir.x; o->dir[1] = dir.y; o->dir[2] = dir.z;
+            o->a[0] = sp->A0; o->a[1] = sp->A1; o->a[2] = sp->A2;
+            o->k[0] = sp->K0; o->k[1] = sp->K1; o->k[2] = sp->K2;
+            break;
+        }
+        case 5: {
+            LIT_TYPE05_FREE* sp = &l->dir;
+            Vec q;
+            if (sp->Flag & 1) {   // camera-space direction: the inverse camera rotation is its transpose (no PSMTXInverse per light)
+                f32 (*v)[4] = pG->Camera.v_mat;
+                q.x = v[0][0] * sp->Pos.x + v[1][0] * sp->Pos.y + v[2][0] * sp->Pos.z;
+                q.y = v[0][1] * sp->Pos.x + v[1][1] * sp->Pos.y + v[2][1] * sp->Pos.z;
+                q.z = v[0][2] * sp->Pos.x + v[1][2] * sp->Pos.y + v[2][2] * sp->Pos.z;
+            } else {
+                q = sp->Pos;
+            }
+            o->pos[0] = obj_pos.x + q.x; o->pos[1] = obj_pos.y + q.y; o->pos[2] = obj_pos.z + q.z;
+            o->a[0] = natFade(l, &p, sp->Edge, 0.001f);
+            break;
+        }
+        }
+    }
+    if (mask == 0) {   // lightObjBlack in slot 0
+        memclr_asm(&lo[0], sizeof(NatLight));
+        lo[0].dir[2] = lo[0].a[0] = lo[0].k[0] = 1.0f;
+        mask = 1;
+    }
+    *pmask = mask; *pmat = mat;
+    if (data->flags & 0x40000000) {
+        *pamb = amb; *pself = 1;
+        return;
+    }
+    cLightEnv* env = LightMgr.getEnvPtr();
+    GXColor* e = (pMod->LightInfo.EnableMask & 0x10) ? &env->AmbientScr : (pMod->LightInfo.EnableMask & 8) ? &env->AmbientEsp : &env->AmbientEm;
+    amb.r = MAX(e->r, amb.r);
+    amb.g = MAX(e->g, amb.g);
+    amb.b = MAX(e->b, amb.b);
+    if (pMod->be_flag & 8) {
+        amb.r += pMod->AddAmb_r;
+        amb.g += pMod->AddAmb_g;
+        amb.b += pMod->AddAmb_b;
+    }
+    *pamb = amb; *pself = 0;
+}
+
+static void natLightSetModel(cModel* pMod)
+{
+    u32 mask;
+    GXColor amb, mat;
+    int self;
+    natLightCompute(pMod, &mask, &amb, &mat, &self);
+    glue_lights_native(glue_nat_lights(), mask, pG->Camera.v_mat, amb, mat, self);
+}
+
+// PSP two-pass render (trans.cpp): LightSetModel's work without the send. 1 = native lights computed into
+// glue_nat_lights() and the outputs, 0 = the model's lights are off (LightDisable), -1 = GX light path (gxdbg A/B).
+int LightModelCompute(cModel* pMod, u32* mask, GXColor* amb, GXColor* mat, int* selflit)
+{
+    if (pMod->LightInfo.Flag & 4) {
+        return 0;
+    }
+    if (!glue_nat_light()) {
+        return -1;
+    }
+    natLightCompute(pMod, mask, amb, mat, selflit);
+    return 1;
+}
+
+// two-pass render: the lights of `mask` from glue_nat_lights() packed into dst (returns how many), and back + sent
+int LightModelSave(void* dst, u32 mask)
+{
+    const NatLight* lo = glue_nat_lights();
+    NatLight* o = (NatLight*) dst;
+    int n = 0;
+    for (int i = 0; i < 8; i++) {
+        if (mask & (1u << i)) {
+            o[n++] = lo[i];
+        }
+    }
+    return n;
+}
+
+void LightModelSend(const void* src, u32 mask, GXColor amb, GXColor mat, int selflit)
+{
+    NatLight* lo = glue_nat_lights();
+    const NatLight* s = (const NatLight*) src;
+    for (int i = 0; i < 8; i++) {
+        if (mask & (1u << i)) {
+            lo[i] = *s++;
+        }
+    }
+    glue_lights_native(lo, mask, pG->Camera.v_mat, amb, mat, selflit);
+}
+
+extern const int LightModelSize = sizeof(NatLight);
+
 // Lighting for a model draw: each of the model's lights becomes a GX light by type, except type 7,
 // which only raises the ambient. Self-lit models use their own colour as the ambient.
 void LightSetModel(cModel* pMod)
@@ -73,6 +321,10 @@ void LightSetModel(cModel* pMod)
 
     if (pMod->LightInfo.Flag & 4) {
         LightDisable();
+        return;
+    }
+    if (glue_nat_light()) {
+        natLightSetModel(pMod);
         return;
     }
     obj_pos = pMod->pList->world;

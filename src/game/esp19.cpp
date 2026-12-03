@@ -7,6 +7,7 @@
 #include "global.h"
 #include "math_sub.h"
 #include "esp.h"
+#include "ge_imm.h"
 
 typedef struct tagESP19_WK {
     Vec Vec0;  // 0x00 end point of the line
@@ -53,6 +54,8 @@ int cEsp19::SetFreeWork(cEspSeqTbl* pSeq, u32* pRand_seed)
     return 1;
 }
 
+void EspGeMode(cEsp* esp, GeMode* m);
+
 // Draws a 2-vertex GX line from p0 toward p1 in view matrix `mtx`, clipped to `len`, with the
 // effect's blend mode; the end vertex colour is scaled by 1 - d / len. Alpha byte 0xFE in
 // `color` disables the Z test.
@@ -64,27 +67,16 @@ static void Draw_line3d_local_222(Vec* p0, Vec* p1, Mtx mat, u32 col, cEsp* pEsp
     f32 d;
     u8 r, g, b, a;
 
-    GXSetBlendMode(pEsp->m_Blend_mode, pEsp->m_Src_factor, pEsp->m_Dst_factor, pEsp->m_Logic_op);
     CameraCurrentProjection();
-    GXSetCullMode(0);
-    if ((col >> 24) == 0xFE) {
-        GXSetZMode(0, 3, 1);
-    } else {
-        GXSetZMode(1, 3, 1);
-    }
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetTevOp(0, 4);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXLoadPosMtxImm(mat, 0);
-    GXSetCurrentMtx(0);
+    // PSP: GE state: the effect's blend, untextured vertex colour (PASSCLR), z LEQUAL with write (no z test and no
+    // write for alpha byte 0xFE), the room fog; the line has 1 px width.
+    GeMode m;
+    EspGeMode(pEsp, &m);
+    m.zf = (col >> 24) == 0xFE ? GE_NOZ : GE_Z_GE;
+    m.at = 0;
+    m.aref = 0;
+    m.tfx = 0;
+    m.fl = (col >> 24) == 0xFE ? GE_NT | GE_FOG : GE_NT | GE_FOG | GE_ZW;
     r = (col >> 16) & 0xFF;
     g = (col >> 8) & 0xFF;
     b = col & 0xFF;
@@ -102,11 +94,11 @@ static void Draw_line3d_local_222(Vec* p0, Vec* p1, Mtx mat, u32 col, cEsp* pEsp
     }
     rate = 1.0f - d / max_laser_dist;
 
-    GXBegin(0xB0, 0, 2);
-    GXPosition3f32(p0->x, p0->y, p0->z);
-    GXColor4u8(r, g, b, a);
-    GXPosition3f32(end.x, end.y, end.z);
-    GXColor4u8((u8)(r * rate), (u8)(g * rate), (u8)(b * rate), (u8)(a * rate));
+    GeVtx* v = ge_imm(&m, GE_LINES, 2, 0, 0);   // a 2-vertex strip: lines batch
+    ge_xf(&v[0], mat, p0->x, p0->y, p0->z);
+    v[0].c = ge_rgba(r, g, b, a);
+    ge_xf(&v[1], mat, end.x, end.y, end.z);
+    v[1].c = ge_rgba((u8)(r * rate), (u8)(g * rate), (u8)(b * rate), (u8)(a * rate));
 }
 
 // EspTransTbl[0x19]: packs the current colour and draws the line from m_Pos (plus the camera

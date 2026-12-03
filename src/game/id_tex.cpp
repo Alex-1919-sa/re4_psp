@@ -8,6 +8,7 @@
 #include "main_mem.h"
 #include "db_log.h"
 #include "gx.h"
+#include "ge_imm.h"
 
 cTexSys* g_pIdTexSys;
 
@@ -108,6 +109,22 @@ void IdTexSet(u8 id, u8 no)
     PSMTXIdentity(m);
     GXLoadTexMtxImm(m, 0x1E, 1);
     GXSetTexCoordGen(0, 1, 4, 0x1E);
+}
+
+// PSP: the GXTexObj of id texture `id` pattern `no` for ge_imm (its TLUT loaded for CI formats); NULL when unknown
+GXTexObj* IdGeTex(u8 id, u8 no)
+{
+    GXTexObj* tex;
+    GXTlutObj* tlut;
+
+    if (g_pIdTexSys->GetTexObj(id, no, &tex) == 0) {
+        pLog->err(0, 0, "IdTexSet: TexId[%x] no data", id);
+        return NULL;
+    }
+    if (g_pIdTexSys->GetTlutObj(id, &tlut) != 0) {
+        ge_imm_tlut(tlut, 0);
+    }
+    return tex;
 }
 
 // Texture animation record of id texture `id`; 0 when unknown.

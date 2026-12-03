@@ -6,6 +6,8 @@
 #include "gx.h"
 #include "rnd.h"
 #include "esp.h"
+#include "espgen.h"
+#include "ge_imm.h"
 
 typedef struct tagESP04_WK {
     Vec base_pos;      // 0x00 initial position
@@ -155,6 +157,9 @@ void move10(cEsp04* esp)
     }
 }
 
+GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c);   // esp01.cpp
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
+
 // EspTransTbl[0x04]: ortho projection, then draws the quad grid (542 / sx + 2 columns and / or
 // 448 / sy + 2 rows when repeating, starting one tile off screen) with the whole texture per tile.
 void Esp04_Trans(cEsp04* esp)
@@ -183,17 +188,14 @@ void Esp04_Trans(cEsp04* esp)
     PSMTXIdentity(esp->m_Mat);
     C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    esp->ChannelSet();
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    esp->CommonStateSet();
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
+    GeMode m;
+    ESP_TEX_WK* tw;
+    u32 c;
+    GXTexObj* tex = EspGeStd(esp, &m, &tw, &c);
+    if (tex == NULL) {
+        return;
+    }
+    m.fl = 0;   // 2D: no fog
 
     sx = (int)esp->m_Size_base_x;
     sy = (int)esp->m_Size_base_y;
@@ -225,16 +227,16 @@ void Esp04_Trans(cEsp04* esp)
     }
     for (j = 0; j < ny; j++) {
         xx = x;
-        for (i = 0; i < nx; i++) {
-            GXBegin(0x80, 0, 4);
-            GXPosition3s16(xx, y, z);
-            GXTexCoord2f32(u, u);
-            GXPosition3s16(xx + sx, y, z);
-            GXTexCoord2f32(u + uw, u);
-            GXPosition3s16(xx + sx, y + sy, z);
-            GXTexCoord2f32(u + uw, u + uw);
-            GXPosition3s16(xx, y + sy, z);
-            GXTexCoord2f32(u, u + uw);
+        GeVtx* v = ge_imm(&m, GE_QUADS, nx * 4, tex, 0);   // a row per call (they batch)
+        for (i = 0; i < nx; i++, v += 4) {
+            ge_v(&v[0], (s16)xx, y, z, 0, 0, c);
+            EspGeTexGen(&v[0], tw->_Mtx, 0, u, u, 1.0f);
+            ge_v(&v[1], (s16)(xx + sx), y, z, 0, 0, c);
+            EspGeTexGen(&v[1], tw->_Mtx, 0, u + uw, u, 1.0f);
+            ge_v(&v[2], (s16)(xx + sx), (s16)(y + sy), z, 0, 0, c);
+            EspGeTexGen(&v[2], tw->_Mtx, 0, u + uw, u + uw, 1.0f);
+            ge_v(&v[3], (s16)xx, (s16)(y + sy), z, 0, 0, c);
+            EspGeTexGen(&v[3], tw->_Mtx, 0, u, u + uw, 1.0f);
             xx += sx;
         }
         y += sy;

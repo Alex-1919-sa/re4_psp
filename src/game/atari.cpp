@@ -35,11 +35,12 @@ u8 polyBit[0x400];
 // the piece the last hitCheck2 hit (hitCheck transforms the normal with its matrix)
 static cSat* pBypassAt;
 
-int atck(Vec* vec0, Vec* vec1, Vec* offset, cModel* m, int flag);
+static int atck(Vec* vec0, Vec* vec1, Vec* offset, cModel* m, Mtx rotation);
 int blkPolySphereCk(cSat* sat, cSatBlock* blk, Vec* pos0, Vec* pos1, f32 r, int flag, Vec* nrm, int mask);
 int blkPolySphereCkCore(cSat* sat, cSatBlock* blk, Vec* pos0, Vec* pos1, f32 r, int flag, Vec* nrm, int mask);
 int blkPolyLineCk(cSat* sat, cSatBlock* blk, Vec* pos0, Vec* pos1, int flag, int mask, Vec* hit, Vec** pn);
-int blkPolyLineCkCore(cSat* sat, cSatBlock* blk, Vec* pos0, Vec* pos1, int flag, int mask, Vec* hit, Vec** pn);
+static int blkPolyLineCkCore(cSat* sat, cSatBlock* blk, Vec* pos0, Vec* pos1, int flag, u32 reject,
+                             Vec* hit, Vec** pn, const Vec* direction);
 void polyBitSet(u32 no);
 int polyBitCk(u32 no);
 cSatFile* createSat(Vec* v, f32 h, u32 attr);
@@ -84,6 +85,8 @@ int cSatMgr::checkRect(cModel* pMod)
     Vec a;
     Vec b;
     int ret;
+    Mtx rotation;
+    low_RotMatrix(rotation, &pMod->ang);
 
     a.x = 0.0f;
     a.y = 0.0f;
@@ -91,84 +94,84 @@ int cSatMgr::checkRect(cModel* pMod)
     b.x = info->m_radius;
     b.y = 0.0f;
     b.z = info->m_radius2 * 0.9f;
-    ret = atck(&a, &b, &info->m_offset, pMod, 0);
+    ret = atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = info->m_radius;
     b.y = 0.0f;
     b.z = 0.0f;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = -info->m_radius2 * 0.9f;
     b.x = info->m_radius;
     b.y = 0.0f;
     b.z = -info->m_radius2 * 0.9f;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = info->m_radius2 * 0.9f;
     b.x = -info->m_radius;
     b.y = 0.0f;
     b.z = info->m_radius2 * 0.9f;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = -info->m_radius;
     b.y = 0.0f;
     b.z = 0.0f;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = -info->m_radius2 * 0.9f;
     b.x = -info->m_radius;
     b.y = 0.0f;
     b.z = -info->m_radius2 * 0.9f;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = info->m_radius * 0.9f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = info->m_radius * 0.9f;
     b.y = 0.0f;
     b.z = info->m_radius2;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = 0.0f;
     b.y = 0.0f;
     b.z = info->m_radius2;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = -info->m_radius * 0.9f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = -info->m_radius * 0.9f;
     b.y = 0.0f;
     b.z = info->m_radius2;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = info->m_radius * 0.9f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = info->m_radius * 0.9f;
     b.y = 0.0f;
     b.z = -info->m_radius2;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = 0.0f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = 0.0f;
     b.y = 0.0f;
     b.z = -info->m_radius2;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     a.x = -info->m_radius * 0.9f;
     a.y = 0.0f;
     a.z = 0.0f;
     b.x = -info->m_radius * 0.9f;
     b.y = 0.0f;
     b.z = -info->m_radius2;
-    ret |= atck(&a, &b, &info->m_offset, pMod, 0);
+    ret |= atck(&a, &b, &info->m_offset, pMod, rotation);
     return ret;
 }
 
@@ -195,7 +198,7 @@ int cSatMgr::checkAir(cModel* pMod, int mask)
 
 // Segment a-b (model local, offset by the info position) against the scenario; the model is
 // pushed back to the hit point. Returns 1 when it moved by a metre or more.
-int atck(Vec* vec0, Vec* vec1, Vec* offset, cModel* pMod, int flag)
+static int atck(Vec* vec0, Vec* vec1, Vec* offset, cModel* pMod, Mtx rotation)
 {
     Vec v0;
     Vec v1;
@@ -205,12 +208,12 @@ int atck(Vec* vec0, Vec* vec1, Vec* offset, cModel* pMod, int flag)
 
     PSVECAdd(vec0, offset, &v0);
     PSVECAdd(vec1, offset, &v1);
-    RotVector(&v0, &pMod->ang, &v0);
-    RotVector(&v1, &pMod->ang, &v1);
+    PSMTXMultVec(rotation, &v0, &v0);
+    PSMTXMultVec(rotation, &v1, &v1);
     PSVECAdd(&v0, &pMod->pos, &v0);
     PSVECAdd(&v1, &pMod->pos, &v1);
     v0.y = v1.y = pMod->pos.y + 300.0f;
-    if (SatMgr.hitCheck(&v0, &v1, &hit, &nrm, flag, 0)) {
+    if (SatMgr.hitCheck(&v0, &v1, &hit, &nrm, 0, 0)) {
         old = pMod->pos;
         PSVECSubtract(&hit, &v1, &v1);
         PSVECAdd(&pMod->pos, &v1, &pMod->pos);
@@ -734,9 +737,13 @@ int cSatMgr::polySphereCk(Vec* pos0, Vec* pos1, f32 radius, int flag, Vec* pNorm
             Vec lo;
             Vec lp;
             cSatBlock* blk = sat->block_p;
-            memclr_asm(polyBit, (sat->polygon_num + 7) / 8);
             PSMTXMultVec(sat->imat, pos0, &lo);
             PSMTXMultVec(sat->imat, pos1, &lp);
+            // PSP port: sweep box misses the piece's box -> no polygon can be hit (2x radius + 10 mm slack)
+            if (!sat->boxMayHit(&lo, &lp, radius * 2.0f + 10.0f)) {
+                continue;
+            }
+            memclr_asm(polyBit, (sat->polygon_num + 7) / 8);
             if (blkPolySphereCk(sat, blk, &lo, &lp, radius, flag, pNorm, mask)) {
                 PSMTXMultVec(sat->mat, &lp, pos1);
                 if (pNorm) {
@@ -838,13 +845,15 @@ int cSatMgr::hitCheck(Vec* pos0, Vec* pos1, Vec* pCross, Vec* pNorm, int flag, i
 // Segment a-b against every active piece. The nearest hit goes to hit (world) and `ppNorm`
 // receives the address of the hit polygon's normal in the piece's space; b is moved onto the
 // piece's grid (mat * inv * b). Returns the attribute word of the hit polygon or 0.
+extern "C" int glue_sat_reuse;
+
 int cSatMgr::hitCheck2(Vec* pos0, Vec* pos1, Vec* pCross, Vec** ppNorm, int flag, int mask)
 {
     Vec cur;
     Vec la;
     Vec lb;
     Vec lcur;
-    Vec tmp;
+    Vec incumbent;
     Vec* pn;
     int ret = 0;
     u32 i;
@@ -852,19 +861,30 @@ int cSatMgr::hitCheck2(Vec* pos0, Vec* pos1, Vec* pCross, Vec** ppNorm, int flag
     // stored through a struct view: keeps the `cur = *b` loads below the store like the original
     ((SEckView*) &SEck)->v = type;
     cur = *pos1;
+    const bool reuse = glue_sat_reuse != 0;
     for (i = 0; i < nArray; i++) {
         cSat* sat = fastAt(i);
         if (sat->isAlive()) {
             cSatBlock* blk = sat->block_p;
             int r;
-            memclr_asm(polyBit, (sat->polygon_num >> 3) + 1);
             PSMTXMultVec(sat->imat, pos0, &la);
             PSMTXMultVec(sat->imat, pos1, &lb);
-            PSMTXMultVec(sat->imat, &cur, &lcur);
+            // PSP port: a hit lies on segment la-lb inside a polygon, so inside the piece's box (10 mm slack)
+            if (!sat->boxMayHit(&la, &lb, 10.0f)) {
+                continue;
+            }
+            memclr_asm(polyBit, (sat->polygon_num >> 3) + 1);
+            // Before the first hit, cur is still the input endpoint.
+            if (reuse && !ret) {
+                lcur = lb;
+            } else {
+                PSMTXMultVec(sat->imat, &cur, &lcur);
+            }
+            if (reuse) incumbent = lcur;
             r = blkPolyLineCk(sat, blk, &la, &lb, flag, mask, &lcur, &pn);
             if (r) {
-                PSMTXMultVec(sat->imat, &cur, &tmp);
-                if (GetDistance(&la, &lcur) < GetDistance(&la, &tmp)) {
+                if (!reuse) PSMTXMultVec(sat->imat, &cur, &incumbent);
+                if (GetDistance(&la, &lcur) < GetDistance(&la, &incumbent)) {
                     PSMTXMultVec(sat->mat, &lb, pos1);
                     ret = r;
                     PSMTXMultVec(sat->mat, &lcur, &cur);
@@ -882,64 +902,62 @@ int cSatMgr::hitCheck2(Vec* pos0, Vec* pos1, Vec* pCross, Vec** ppNorm, int flag
     return ret;
 }
 
-// Line test through the block chain: descends into blocks whose box the segment overlaps and
-// keeps the nearest hit (position, normal pointer in *pn). Returns the attribute of that hit.
-int blkPolyLineCk(cSat* pAt, cSatBlock* pBlock, Vec* pos0, Vec* pos1, int flag, int mask, Vec* pCross, Vec** ppNorm)
-{
-    static int new_line_check = 1;
-    Vec mid;
-    Vec dir;
-    Vec adir;
-    int ret = 0;
-    int r;
+extern "C" int glue_scope_profile;
+extern "C" int glue_scope_begin(int id);
+extern "C" void glue_scope_end(int id);
 
-    PSVECAdd(pos0, pos1, &mid);
-    PSVECScale(&mid, &mid, 0.5f);
-    PSVECSubtract(pos0, &mid, &dir);
-    adir.x = fabsf(dir.x);
-    adir.y = fabsf(dir.y);
-    adir.z = fabsf(dir.z);
-    adir.y = 0.0f;
-    dir.y = 0.0f;
-    mid.y = 0.0f;
-    while (pBlock) {
-        if (new_line_check == 0) {
-            if (pBlock->hitCheckSphere(pos0, pos1, 0.0f)) {
-                if (pBlock->m_Flag & 1) {
-                    r = blkPolyLineCk(pAt, (cSatBlock*) pBlock->idx, pos0, pos1, flag, mask, pCross, ppNorm);
-                    if (r) {
-                        ret = r;
-                    }
-                } else {
-                    r = blkPolyLineCkCore(pAt, pBlock, pos0, pos1, flag, mask, pCross, ppNorm);
-                    if (r) {
-                        ret = r;
-                    }
-                }
-            }
-        } else {
-            if (pBlock->lineOverlap(&mid, &dir, &adir)) {
-                if (pBlock->m_Flag & 1) {
-                    r = blkPolyLineCk(pAt, (cSatBlock*) pBlock->idx, pos0, pos1, flag, mask, pCross, ppNorm);
-                    if (r) {
-                        ret = r;
-                    }
-                } else {
-                    r = blkPolyLineCkCore(pAt, pBlock, pos0, pos1, flag, mask, pCross, ppNorm);
-                    if (r) {
-                        ret = r;
-                    }
-                }
-            }
+// The query stays in piece space for the entire walk. Reuse its XZ segment
+// projection at every node and keep the original polygon visit order.
+static int walkLineBlocks(cSat* sat, cSatBlock* block, Vec* pos0, Vec* pos1,
+                          Vec* mid, Vec* dir, Vec* adir, int flag, u32 reject,
+                          Vec* hit, Vec** normal, const Vec* direction)
+{
+    int ret = 0;
+    for (; block; block = block->m_pList) {
+        if (!block->lineOverlap(mid, dir, adir)) {
+            continue;
         }
-        pBlock = pBlock->m_pList;
+        int result;
+        if (block->m_Flag & 1) {
+            result = walkLineBlocks(sat, (cSatBlock*) block->idx, pos0, pos1,
+                                    mid, dir, adir, flag, reject, hit, normal, direction);
+        } else {
+            result = blkPolyLineCkCore(sat, block, pos0, pos1, flag, reject, hit, normal, direction);
+        }
+        if (result) {
+            ret = result;
+        }
     }
     return ret;
 }
 
+int blkPolyLineCk(cSat* sat, cSatBlock* block, Vec* pos0, Vec* pos1, int flag, int mask, Vec* hit, Vec** normal)
+{
+    Vec mid;
+    Vec dir;
+    PSVECAdd(pos0, pos1, &mid);
+    PSVECScale(&mid, &mid, 0.5f);
+    PSVECSubtract(pos0, &mid, &dir);
+    Vec adir = {fabsf(dir.x), 0.0f, fabsf(dir.z)};
+    mid.y = 0.0f;
+    dir.y = 0.0f;
+    const int sample = glue_scope_profile && glue_scope_begin(1); // SCOPE_SAT
+    Vec direction;
+    const Vec* ray = 0;
+    if (glue_sat_reuse) {
+        PSVECSubtract(pos1, pos0, &direction);
+        ray = &direction;
+    }
+    u32 reject = At_line_reject_mask(flag, mask);
+    int result = walkLineBlocks(sat, block, pos0, pos1, &mid, &dir, &adir, flag, reject, hit, normal, ray);
+    if (sample) glue_scope_end(1);
+    return result;
+}
+
 // Line test of one block's polygons (floor / wall subset by flag), each once per query; keeps
 // the hit closest to pos0 and its normal.
-int blkPolyLineCkCore(cSat* pAt, cSatBlock* pBlock, Vec* pos0, Vec* pos1, int flag, int mask, Vec* pCross, Vec** ppNorm)
+static int blkPolyLineCkCore(cSat* pAt, cSatBlock* pBlock, Vec* pos0, Vec* pos1, int flag, u32 reject,
+                             Vec* pCross, Vec** ppNorm, const Vec* direction)
 {
     Vec h;
     int ret = 0;
@@ -974,7 +992,7 @@ int blkPolyLineCkCore(cSat* pAt, cSatBlock* pBlock, Vec* pos0, Vec* pos1, int fl
             continue;
         }
         polyBit[no >> 3] |= bit;
-        attr = At_poly_line_ck(pAt, &h, poly, pos0, pos1, flag, mask);
+        attr = At_poly_line_ck_dir(pAt, &h, poly, pos0, pos1, reject, direction);
         if (attr) {
             if (GetDistance(pos0, &h) < GetDistance(pos0, pCross)) {
                 *pCross = h;
@@ -1130,6 +1148,15 @@ cSat& cSat::operator=(cSatFile* f)
     edge_p = norm_p + normal_num;
     poly_p = (SAT_POLY*) (edge_p + edge_num);
     block_p = (cSatBlock*) (poly_p + polygon_num);
+    bmin[0] = bmin[1] = bmin[2] = 1e30f;
+    bmax[0] = bmax[1] = bmax[2] = -1e30f;
+    for (u32 i = 0; i < vertex_num; i++) {
+        const f32* p = &vtx[i].x;
+        for (int k = 0; k < 3; k++) {
+            if (p[k] < bmin[k]) bmin[k] = p[k];
+            if (p[k] > bmax[k]) bmax[k] = p[k];
+        }
+    }
     return *this;
 }
 

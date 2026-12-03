@@ -250,6 +250,7 @@ static void em23_R0_Init(cEm23* em)
     EspDataLoad((u32) ARC(EM23_EFF_004), EFF_EM23, 0);
     em->pXFlip = em23_flip_tbl;
     YarareInit(em, 0.0f, -100.0f, 0.0f, 250.0f, 200.0f, 1, YAT_FLAG_ON);
+    em->Motion.Mot_flag |= 0x02200000;   // PSP port: PS2 off-screen pose skip (motion.cpp)
     if (em->modelInit(ARC(EM23_BIN_005), ARC(EM23_TPL_008)) == 0) {
         pLog->err(0, 0, "em23() ModelInit failed.");
         em->r_no_0 = 0xFF;

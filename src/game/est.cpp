@@ -244,35 +244,53 @@ void EffectEventDelete()
 
 // Releases every live sprite whose owner info matches (a/b/c each skipped when 0) and, when a model is
 // given, that is attached to that model instance (pointer and serial).
+struct EspDeleteKey {
+    int a;
+    int b;
+    void* c;
+    cModel* pMod;
+};
+int EspLiveEach(int (*fn)(cEsp*, void*), void* arg);   // esp.cpp (PSP port): walk only the live slots
+
+static int espDeleteOne(cEsp* esp, void* arg)
+{
+    EspDeleteKey* k = (EspDeleteKey*) arg;
+
+    if ((esp->m_Be_flg & 1) == 0) {
+        return 0;
+    }
+    if (k->a != 0 && esp->info.Core_flg != k->a) {
+        return 0;
+    }
+    if (k->b != 0 && esp->info.Core_kind != k->b) {
+        return 0;
+    }
+    if (k->c != 0 && esp->info.Core_pEm != k->c) {
+        return 0;
+    }
+    if (k->pMod != NULL) {
+        if (esp->m_pMod != k->pMod) {
+            return 0;
+        }
+        if (esp->m_Guid_pMod != k->pMod->guid) {
+            return 0;
+        }
+    }
+    PushEsp(esp);
+    return 1;
+}
+
 void EspDelete(int a, int b, void* c, cModel* pMod)
 {
     cEspSystem* sys = g_pEspSys;
+    EspDeleteKey key = { a, b, c, pMod };
     u32 i;
 
+    if (EspLiveEach(espDeleteOne, &key)) {   // PSP port: same slots, same order, without touching dead ones
+        return;
+    }
     for (i = 0; i < sys->nEsp; i++) {
-        cEsp* esp = (cEsp*) (sys->EspArray + i * 0x150);
-
-        if ((esp->m_Be_flg & 1) == 0) {
-            continue;
-        }
-        if (a != 0 && esp->info.Core_flg != a) {
-            continue;
-        }
-        if (b != 0 && esp->info.Core_kind != b) {
-            continue;
-        }
-        if (c != 0 && esp->info.Core_pEm != c) {
-            continue;
-        }
-        if (pMod != NULL) {
-            if (esp->m_pMod != pMod) {
-                continue;
-            }
-            if (esp->m_Guid_pMod != pMod->guid) {
-                continue;
-            }
-        }
-        PushEsp(esp);
+        espDeleteOne((cEsp*) (sys->EspArray + i * 0x150), &key);
     }
 }
 

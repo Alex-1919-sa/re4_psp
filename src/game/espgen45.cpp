@@ -14,6 +14,7 @@
 #include "joy.h"
 #include <dolphin/base/PPCArch.h>
 #include "trans_lit.h"
+#include "ge_imm.h"
 
 // Effect controller 45: weather water surface (same height-field model as Espgen42, following the
 // camera). The Estgen45Set* entry points let the room script (esp4c) override its parameters.
@@ -424,11 +425,19 @@ static void SetIndMtx(ESPGEN45_WK* p)
 // One vertex = one inline with all eight values as parameters, normal first: every value is evaluated
 // before the first FIFO store (one (f32)(-ny) conversion serves the normal z and the position z), and the
 // ny conversion precedes the nx one because the normal arguments come first.
+// PSP: a GE vertex in g45_v (position through g45_mv, uv the GX texgen of the screen copy: the position through the
+// projective g45_tm); the normal (specular texgen) and (s, t) (indirect / mask texgens) are lost.
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);   // esp01.cpp
+static GeVtx* g45_v;
+static const f32 (*g45_mv)[4];
+static const f32 (*g45_tm)[4];
+static u32 g45_c;
 static inline void Vtx45(f32 nx, f32 ny, f32 nz, f32 x, f32 y, f32 z, f32 s, f32 t)
 {
-    GXPosition3f32(x, y, z);
-    GXNormal3f32(nx, ny, nz);
-    GXTexCoord2f32(s, t);
+    ge_xf(g45_v, g45_mv, x, y, z);
+    EspGeTexGen(g45_v, g45_tm, 1, x, y, z);
+    g45_v->c = g45_c;
+    g45_v++;
 }
 
 // Draws the water with a screen copy as the refraction texture, a bump indirect stage, the specular
@@ -502,6 +511,8 @@ void Espgen45_TransSub(cEspgen* w)
     }
     {
         f32 ofs = 56.0f;
+        GXTexObj ctex;   // PSP: the screen copy and its texgen for the border quads
+        Mtx ctm;
         GXSetTexCopySrc(0, (u32) ofs, (u32) Screen.width, (u32) (Screen.height - ofs));
         GXSetTexCopyDst((u32) Screen.width / 2, (u32) ((f32) ((u32) Screen.height / 2) - ofs), 6, 1);
         GXCopyTex(buf, 0);
@@ -515,6 +526,8 @@ void Espgen45_TransSub(cEspgen* w)
             GXLoadTexObj(&tex, st->texMap);
             C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.6666667f, 0.5f, 0.5f);
             PSMTXConcat(pm, mv, tm);
+            ctex = tex;
+            PSMTXCopy(tm, ctm);
             GXLoadTexMtxImm(tm, 0x1E, 0);
             GXSetTexCoordGen(st->texCoord, 0, 0, 0x1E);
             GXColor col = p->Color;
@@ -652,20 +665,37 @@ void Espgen45_TransSub(cEspgen* w)
             f32 iny;
             f32 far;
 
-            GXClearVtxDesc();
-            GXSetVtxDesc(9, 1);
-            GXSetVtxDesc(0xA, 1);
-            GXSetVtxDesc(0xD, 1);
-            GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-            GXSetVtxAttrFmt(0, 0xA, 0, 4, 0);
-            GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
             hx = G45_NXH;
             hy = (f32) (int) (p->Height >> 1);
             inx = 1.0f / G45_NX * inv_mul;
             iny = 1.0f / G45_NY * inv_mul;
             far = g45_mul / g45_mul2;
+            // TODO PSP: GE state approximated: copy x colour (x4 with Refrect_type > 0), alpha from the ambient alpha;
+            // the indirect warp, the specular stage and the mask are lost. The quads sample an EFB copy and are skipped
+            // in the GE path anyway.
+            static const GeMode gm = { GE_ALPHA, GE_Z_GE, GE_NOAT, GE_T_MOD, GE_ZW | GE_FOG };
+            GeMode m = gm;
+            GXColor col = p->Color;
+            if (g_bColorOverWrite == 1) {
+                col.r = g_r;
+                col.g = g_g;
+                col.b = g_b;
+            } else if (g_bColorMul == 1) {
+                col.r = (u8) ((f32) col.r * (f32) (int) g_r / 255.0f);
+                col.g = (u8) ((f32) col.g * (f32) (int) g_g / 255.0f);
+                col.b = (u8) ((f32) col.b * (f32) (int) g_b / 255.0f);
+            }
+            if (p->Refrect_type > 0) {
+                col.r = col.r > 127 ? 255 : col.r * 2;
+                col.g = col.g > 127 ? 255 : col.g * 2;
+                col.b = col.b > 127 ? 255 : col.b * 2;
+                m.tfx |= GE_DBL;
+            }
+            g45_c = ge_rgba(col.r, col.g, col.b, amb.a);
+            g45_mv = mv;
+            g45_tm = ctm;
+            g45_v = ge_imm(&m, GE_QUADS, 16, &ctex, 0);
             {
-                GXBegin(0x80, 0, 4);
                 f32 nx = (g45_mul2 * 0.0f - hx) * inx;
                 Vtx45(nx, 0.25f, (G45_NYN * g45_mul2 + hy) * iny * far, G45_NXHN * g45_mul, 0.0f, G45_NYN * 0.5f * g45_mul, 0.0f, 0.0f);
                 f32 nz = (g45_mul2 * 0.0f - hy) * iny;
@@ -677,7 +707,6 @@ void Espgen45_TransSub(cEspgen* w)
                 Vtx45(n.x, n.y, n.z, G45_NXHN * g45_mul2, 0.0f, G45_NYN * 0.5f * g45_mul2, 0.0f, 1.0f);
             }
             {
-                GXBegin(0x80, 0, 4);
                 f32 nz = (g45_mul2 * 0.0f - hy) * iny;
                 Vtx45((G45_NX * g45_mul2 - hx) * inx, 0.25f, nz, G45_NXH * g45_mul2, 0.0f, G45_NYN * 0.5f * g45_mul2, 0.0f, 0.0f);
                 Vtx45((G45_NX * g45_mul2 - hx) * inx * far, 0.25f, nz, G45_NXH * g45_mul, 0.0f, G45_NYN * 0.5f * g45_mul, 1.0f, 0.0f);
@@ -688,7 +717,6 @@ void Espgen45_TransSub(cEspgen* w)
                 Vtx45(n.x, n.y, n.z, G45_NXH * g45_mul2, 0.0f, G45_NYU * 0.5f * g45_mul2, 0.0f, 1.0f);
             }
             {
-                GXBegin(0x80, 0, 4);
                 f32 nx = (g45_mul2 * 0.0f - hx) * inx;
                 Vtx45(nx, 0.25f, (G45_NY * g45_mul2 - hy) * iny, G45_NXHN * g45_mul2, 0.0f, G45_NYU * 0.5f * g45_mul2, 0.0f, 1.0f);
                 n.x = nx;
@@ -699,7 +727,6 @@ void Espgen45_TransSub(cEspgen* w)
                 Vtx45(n.x, n.y, n.z, G45_NXHN * g45_mul, 0.0f, G45_NYU * 0.5f * g45_mul, 0.0f, 0.0f);
             }
             {
-                GXBegin(0x80, 0, 4);
                 f32 nz = (g45_mul2 * 0.0f - hy) * iny;
                 f32 nx = (g45_mul2 * 0.0f - hx) * inx;
                 Vtx45((G45_NXN * g45_mul2 + hx) * inx * far, 0.25f, nz, G45_NXHN * g45_mul, 0.0f, G45_NYN * 0.5f * g45_mul, 0.0f, 0.0f);

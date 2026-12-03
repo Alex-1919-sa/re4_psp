@@ -8,6 +8,7 @@
 #include "view.h"
 #include "main_mem.h"
 #include "cinesco.h"
+#include "ge_imm.h"
 
 CINE_WORK cine_work;
 
@@ -78,52 +79,20 @@ void cine_off_move(CINE_WORK* cp)
 void Draw_cinesco(void)
 {
     Mtx44 proj;
-    Mtx mv;
-    GXColor fog;
     u8 a = cine_work.alpha;
 
     if (a == 0) {
         return;
     }
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetColorUpdate(1);
     C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, 512.0f, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    fog.r = fog.g = fog.b = fog.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
-    GXSetCullMode(0);
-    GXSetZMode(0, 7, 1);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOp(0, 4);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 1, 0, 2);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXBegin(0x80, 0, 8);
-    GXPosition3s16(0, 0, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(512, 0, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(512, 56, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(0, 56, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(0, 393, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(512, 393, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(512, 449, 10);
-    GXColor4u8(0, 0, 0, a);
-    GXPosition3s16(0, 449, 10);
-    GXColor4u8(0, 0, 0, a);
+    // PSP: two GE quads, alpha blend, no z, no fog
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT };
+    static const s16 xy[8][2] = { { 0, 0 }, { 512, 0 }, { 512, 56 }, { 0, 56 }, { 0, 393 }, { 512, 393 }, { 512, 449 }, { 0, 449 } };
+    GeVtx* v = ge_imm(&m, GE_QUADS, 8, 0, 0);
+    for (int i = 0; i < 8; i++) {
+        ge_v(&v[i], xy[i][0], xy[i][1], 10.0f, 0.0f, 0.0f, (u32) a << 24);
+    }
 }
 
 // Clears the letterbox state.

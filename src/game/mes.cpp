@@ -22,6 +22,7 @@ extern MessageFont MesFont[4];
 #include "snd.h"
 #include "ref_access.h"
 #include <stdio.h>
+#include "ge_imm.h"
 
 u16 getCharCode(u16 code);
 int isCtrlCode(u16 code);
@@ -83,41 +84,23 @@ RomFont::RomFont(void* font)
 
     C_MTXOrtho(proj, 0.0f, 408.0f, 0.0f, 544.0f, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(m);
-    GXLoadPosMtxImm(m, 0);
-    GXSetCurrentMtx(0);
-    GXSetZMode(1, 7, 1);
-    GXSetNumChans(0);
-    GXSetNumTevStages(1);
-    GXSetTevOp(0, 3);
-    GXSetTevOrder(0, 0, 0, 0xFF);
-    GXSetBlendMode(1, 1, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 3, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 3, 0);
     m_FontData = font;
 }
 
 #define FONT_HDR ((OSFontHeader*) m_FontData)
 
+// PSP: the ROM font sheet of the next draws and its 1/sheet-size uv scale
+static GXTexObj s_rf_tex;
+static f32 s_rf_su, s_rf_sv;
+
 // Loads a font sheet as the texture with a 1/sheet-size texture matrix.
 void RomFont::setup(void* image)
 {
-    Mtx m;
-    GXTexObj tex;
-
-    GXInitTexObj(&tex, image, FONT_HDR->sheetWidth, FONT_HDR->sheetHeight, FONT_HDR->sheetFormat, 0, 0, 0);
-    GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
-    PSMTXScale(m, 1.0f / (f32) (int) FONT_HDR->sheetWidth, 1.0f / (f32) (int) FONT_HDR->sheetHeight, 1.0f);
-    GXLoadTexMtxImm(m, 0x1E, 1);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen2(0, 1, 4, 0x1E, 0, 0x7D);
+    GXInitTexObj(&s_rf_tex, image, FONT_HDR->sheetWidth, FONT_HDR->sheetHeight, FONT_HDR->sheetFormat, 0, 0, 0);
+    GXInitTexObjLOD(&s_rf_tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
+    s_rf_su = 1.0f / (f32) (int) FONT_HDR->sheetWidth;
+    s_rf_sv = 1.0f / (f32) (int) FONT_HDR->sheetHeight;
 }
-
-#define WGFIFO_S16(v) (GXWGFifo->s16 = (v))
 
 // Draws one cell of the font sheet (cell at cx, cy) at screen x, y.
 void RomFont::draw(int x, int y, int xChar, int yChar)
@@ -131,27 +114,13 @@ void RomFont::draw(int x, int y, int xChar, int yChar)
     s16 u1 = xChar + ((OSFontHeader*) m_FontData)->cellWidth;
     s16 v1 = yChar + ((OSFontHeader*) m_FontData)->cellHeight;
 
-    GXBegin(0x80, 0, 4);
-    WGFIFO_S16(x0);
-    WGFIFO_S16(y0);
-    WGFIFO_S16(0);
-    WGFIFO_S16(u0);
-    WGFIFO_S16(v0);
-    WGFIFO_S16(x1);
-    WGFIFO_S16(y0);
-    WGFIFO_S16(0);
-    WGFIFO_S16(u1);
-    WGFIFO_S16(v0);
-    WGFIFO_S16(x1);
-    WGFIFO_S16(y1);
-    WGFIFO_S16(0);
-    WGFIFO_S16(u1);
-    WGFIFO_S16(v1);
-    WGFIFO_S16(x0);
-    WGFIFO_S16(y1);
-    WGFIFO_S16(0);
-    WGFIFO_S16(u0);
-    WGFIFO_S16(v1);
+    // PSP: GE quad: texture replace, ONE/ONE add, z ALWAYS + write
+    static const GeMode m = { GE_ADD, GE_Z_ALWAYS, GE_NOAT, GE_T_REPLACE | GE_TCC, GE_ZW };
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &s_rf_tex, 0);
+    ge_v(&q[0], x0, y0, 0.0f, u0 * s_rf_su, v0 * s_rf_sv, 0xFFFFFFFF);
+    ge_v(&q[1], x1, y0, 0.0f, u1 * s_rf_su, v0 * s_rf_sv, 0xFFFFFFFF);
+    ge_v(&q[2], x1, y1, 0.0f, u1 * s_rf_su, v1 * s_rf_sv, 0xFFFFFFFF);
+    ge_v(&q[3], x0, y1, 0.0f, u0 * s_rf_su, v1 * s_rf_sv, 0xFFFFFFFF);
 }
 
 // Glyph advance of `code` from the width table (left/right bearings); glyph 0 uses entry 1.
@@ -978,31 +947,12 @@ void Message::setJump(u16 mes)
     }
 }
 
-// Loads a font sheet texture (with TLUT for CI formats) into texture map 0.
+// PSP: the font sheet's TLUT for CI formats (the texture goes to ge_imm)
 void setAttribute(FONT_TEX* t)
 {
-    GXSetCullMode(0);
-    GXSetZMode(0, 3, 1);
-    GXSetNumTevStages(1);
-    GXSetNumChans(1);
-    GXSetTevOp(0, 0);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetChanCtrl(4, 0, 1, 1, 0, 0, 2);
     if (t->pTex->format - 8 <= 1) {
-        GXLoadTlut(&t->tlut, 0);
+        ge_imm_tlut(&t->tlut, 0);
     }
-    GXLoadTexObj(&t->tex, 0);
-    GXLoadTexMtxImm(t->mtx, 0x1E, 1);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen2(0, 1, 4, 0x1E, 0, 0x7D);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 0, 3, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
 }
 
 // Draws one queued glyph: cell (code % cols, code / cols) of the font sheet, colour from the queue,
@@ -1011,7 +961,6 @@ void draw(MSG_QUE* q)
 {
     MessageFont* font = q->m_p_font;
     s8 l, r;
-    GXColor fog;
     f32 texH = (f32) font->m_tex_h;
     f32 texW = (f32) font->m_tex_w;
     u32 col = q->col;
@@ -1041,43 +990,30 @@ void draw(MSG_QUE* q)
     while (v >= rows * cellW) {
         v -= rows * cellH;
     }
-    fog.r = fog.g = fog.b = fog.a = 0;
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
     setAttribute(t);
-    GXBegin(0x80, 0, 4);
+    // PSP: GE quad: texture x vertex colour, alpha blend, no z, no fog; uv through the sheet's texture matrix
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_MODA, 0 };
+    GeVtx* p = ge_imm(&m, GE_QUADS, 4, &t->tex, 0);
+    u32 c = ge_rgba(cr, cg, cb, ca);
     u += l;
     x1 = x + w;
     y1 = y + h;
-    GXWGFifo->s16 = x;
-    GXWGFifo->s16 = y;
-    GXColor4u8(cr, cg, cb, ca);
-    GXTexCoord2f32((f32) u / texW, (f32) v / texH);
-    GXWGFifo->s16 = x1;
-    GXWGFifo->s16 = y;
-    GXColor4u8(cr, cg, cb, ca);
-    GXTexCoord2f32((f32) (u + cw) / texW, (f32) v / texH);
-    GXWGFifo->s16 = x1;
-    GXWGFifo->s16 = y1;
-    GXColor4u8(cr, cg, cb, ca);
-    GXTexCoord2f32((f32) (u + cw) / texW, (f32) (v + cellH) / texH);
-    GXWGFifo->s16 = x;
-    GXWGFifo->s16 = y1;
-    GXColor4u8(cr, cg, cb, ca);
-    GXTexCoord2f32((f32) u / texW, (f32) (v + cellH) / texH);
-    LightMgr.setFog();
+    f32 s0 = (f32) u / texW, s1 = (f32) (u + cw) / texW, t0 = (f32) v / texH, t1 = (f32) (v + cellH) / texH;
+    f32 su[4] = { s0, s1, s1, s0 }, tv[4] = { t0, t0, t1, t1 };
+    s16 px[4] = { x, x1, x1, x }, py[4] = { y, y, y1, y1 };
+    for (int i = 0; i < 4; i++) {
+        ge_v(&p[i], px[i], py[i], 0.0f, t->mtx[0][0] * su[i] + t->mtx[0][1] * tv[i] + t->mtx[0][2] + t->mtx[0][3],
+             t->mtx[1][0] * su[i] + t->mtx[1][1] * tv[i] + t->mtx[1][2] + t->mtx[1][3], c);
+    }
 }
 
 // Screen-space ortho projection (512 x 384) for message glyphs.
 void messageCamera()
 {
     Mtx44 proj;
-    Mtx m;
 
     C_MTXOrtho(proj, 0.0f, 384.0f, 0.0f, 512.0f, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    PSMTXIdentity(m);
-    GXLoadPosMtxImm(m, 0);
-    GXSetCurrentMtx(0);
 }
 
 // OT callback / direct draw of one glyph.

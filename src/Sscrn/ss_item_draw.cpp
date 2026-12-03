@@ -9,6 +9,7 @@
 #include "trans_ot.h"
 #include "camera.h"
 #include "main_sub.h"
+#include "ge_imm.h"
 
 void ss_Draw_tpl(void* tpl, u32 id, int x, int y, int w, int h, int ot, int prio);
 void ss_Draw_tpl_local(TEXPalette* tpl, u32 id, int x, int y, int w, int h);
@@ -152,55 +153,30 @@ static void ss_Draw_line3d_trans(SsLinePrim* p)
     GXSetLineWidth(6, 0);
 }
 
+// PSP: GE state of the 3D lines / tiles: blend 0 none, 1 alpha, 2 additive alpha, 3 add; z LEQUAL without write
+// when zupd, else no z; vertex colour
+static const GeMode* ss_ge_mode(u32 blend, int zupd)
+{
+    static const GeMode m[2][4] = {
+        { { GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT }, { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT },
+          { GE_ADDA, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT }, { GE_ADD, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT } },
+        { { GE_NOBLEND, GE_Z_GE, GE_NOAT, GE_T_MODA, GE_NT }, { GE_ALPHA, GE_Z_GE, GE_NOAT, GE_T_MODA, GE_NT },
+          { GE_ADDA, GE_Z_GE, GE_NOAT, GE_T_MODA, GE_NT }, { GE_ADD, GE_Z_GE, GE_NOAT, GE_T_MODA, GE_NT } },
+    };
+    return &m[zupd != 0][blend & 3];
+}
+
 // Draws the line a-b now through view matrix `mtx` with the given blend mode (see ss_Draw_line3d)
 // and z write flag.
 void ss_Draw_line3d_local(Vec* a, Vec* b, Mtx mtx, u32 color, u32 blend, int zupd)
 {
-    u8 cr, cg, cb, ca;
-
-    switch (blend) {
-    case 0:
-        GXSetBlendMode(1, 1, 0, 0);
-        break;
-    case 1:
-        GXSetBlendMode(1, 4, 5, 0);
-        break;
-    case 2:
-        GXSetBlendMode(1, 4, 1, 0);
-        break;
-    case 3:
-        GXSetBlendMode(1, 1, 1, 0);
-        break;
-    }
+    // PSP: GE line, vertex colour, positions through mtx on the CPU; GX line width has no GE equivalent (1 px)
     CameraCurrentProjection();
-    GXSetCullMode(0);
-    if (zupd) {
-        GXSetZMode(1, 3, 0);
-    } else {
-        GXSetZMode(0, 3, 0);
-    }
-    cr = color >> 24;
-    cg = color >> 16;
-    cb = color >> 8;
-    ca = color;
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetTevOp(0, 4);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXLoadPosMtxImm(mtx, 0);
-    GXSetCurrentMtx(0);
-    GXBegin(0xB0, 0, 2);
-    GXPosition3f32(a->x, a->y, a->z);
-    GXColor4u8(cr, cg, cb, ca);
-    GXPosition3f32(b->x, b->y, b->z);
-    GXColor4u8(cr, cg, cb, ca);
+    GeVtx* v = ge_imm(ss_ge_mode(blend, zupd), GE_LINES, 2, 0, 0);
+    u32 c = ge_rgba((u8) (color >> 24), (u8) (color >> 16), (u8) (color >> 8), (u8) color);
+    ge_xf(&v[0], mtx, a->x, a->y, a->z);
+    ge_xf(&v[1], mtx, b->x, b->y, b->z);
+    v[0].c = v[1].c = c;
 }
 
 // Queues a world-space quad a-b-c-d (RGBA `color`, blend mode as ss_Draw_line3d) into ordering table
@@ -230,55 +206,15 @@ static void ss_Draw_tile3d_trans(SsTilePrim* p)
 // Draws the quad a-b-c-d now through view matrix `mtx` with the given blend mode and z write flag.
 void ss_Draw_tile3d_local(Vec* a, Vec* b, Vec* c, Vec* d, Mtx mtx, u32 color, u32 blend, int zupd)
 {
-    u8 cr, cg, cb, ca;
-
-    switch (blend) {
-    case 0:
-        GXSetBlendMode(1, 1, 0, 0);
-        break;
-    case 1:
-        GXSetBlendMode(1, 4, 5, 0);
-        break;
-    case 2:
-        GXSetBlendMode(1, 4, 1, 0);
-        break;
-    case 3:
-        GXSetBlendMode(1, 1, 1, 0);
-        break;
-    }
+    // PSP: GE quad (the GX strip a b c d = quad a b d c), vertex colour, positions through mtx on the CPU
     CameraCurrentProjection();
-    GXSetCullMode(0);
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-    if (zupd) {
-        GXSetZMode(1, 3, 0);
-    } else {
-        GXSetZMode(0, 3, 0);
-    }
-    cr = color >> 24;
-    cg = color >> 16;
-    cb = color >> 8;
-    ca = color;
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetTevOp(0, 4);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXLoadPosMtxImm(mtx, 0);
-    GXSetCurrentMtx(0);
-    GXBegin(0x98, 0, 4);
-    GXPosition3f32(a->x, a->y, a->z);
-    GXColor4u8(cr, cg, cb, ca);
-    GXPosition3f32(b->x, b->y, b->z);
-    GXColor4u8(cr, cg, cb, ca);
-    GXPosition3f32(c->x, c->y, c->z);
-    GXColor4u8(cr, cg, cb, ca);
-    GXPosition3f32(d->x, d->y, d->z);
-    GXColor4u8(cr, cg, cb, ca);
+    GeVtx* v = ge_imm(ss_ge_mode(blend, zupd), GE_QUADS, 4, 0, 0);
+    u32 col = ge_rgba((u8) (color >> 24), (u8) (color >> 16), (u8) (color >> 8), (u8) color);
+    ge_xf(&v[0], mtx, a->x, a->y, a->z);
+    ge_xf(&v[1], mtx, b->x, b->y, b->z);
+    ge_xf(&v[2], mtx, d->x, d->y, d->z);
+    ge_xf(&v[3], mtx, c->x, c->y, c->z);
+    v[0].c = v[1].c = v[2].c = v[3].c = col;
 }
 
 // The split object's .rodata is 4 bytes longer than the three pools: the next unit's .rodata (ss_main,

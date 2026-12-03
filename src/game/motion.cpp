@@ -7,6 +7,8 @@
 #include "main_mem.h"
 #include "player.h"
 #include "eprintf.h"
+#include "camera.h"
+#include "geometry.h"
 #include <string.h>
 
 
@@ -409,48 +411,72 @@ void MotionSetCore(cModel* m, void* w_, void* data_, void* seq_, int hokan, int 
     }
 }
 
-// One frame of the model's motion: root movement, the main motion, the blend motion, leg IK, the
-// hokan interpolation and the quaternion blend table. Returns Mot_state (1/2 looped, 4/8 ended).
-u32 MotionMove(cModel* pEm, CAMERA* pCamera)
+// MotionHokan needs the accumulated pre-blend scales, not the world matrices.
+extern "C" int glue_hokan_scale_only;
+extern "C" u32 glue_hokan_skipped;
+extern "C" int glue_hokan_verify;
+extern "C" u32 glue_hokan_hash, glue_hokan_poses;
+
+void re4HashMotionPose(const cModel* model)
+{
+    u32 hash = glue_hokan_hash;
+    for (const cParts* part = model->pList; part; part = part->pList) {
+        const u8* bytes = (const u8*) part->mat;
+        for (unsigned i = 0; i < sizeof(Mtx); ++i) hash = (hash ^ bytes[i]) * 16777619u;
+        bytes = (const u8*) &part->r_scale;
+        for (unsigned i = 0; i < sizeof(Vec); ++i) hash = (hash ^ bytes[i]) * 16777619u;
+    }
+    glue_hokan_hash = hash;
+    ++glue_hokan_poses;
+}
+
+bool re4ParentFirstPose(cModel* model);
+static bool prepareHokanScales(cModel* model)
+{
+    if (!re4ParentFirstPose(model)) return false;
+    cParts* first = model->pList;
+    model->r_scale = model->scale;
+    for (cParts* part = first; part; part = part->pList) {
+        if (part->motParts.flags & 2) continue;
+        part->motParts.flags &= ~0x40000000;
+        const Vec& parent = part->pParent->r_scale;
+        part->r_scale.x = parent.x * part->scale.x;
+        part->r_scale.y = parent.y * part->scale.y;
+        part->r_scale.z = parent.z * part->scale.z;
+    }
+    return true;
+}
+
+// PSP port (2026-11-27): the PS2 release's off-screen pose skip (PS2 MotionMove 0x230270). A model with
+// Mot_flag 0x02000000 (set by the PS2 enemy inits: em10, em21, em23, em24, em26-em29) is posed only when the
+// camera is within 3000 or the frustum hits a sphere of r 1000 at pos + (0, 1000, 0). Off screen, the keyframe
+// time still advances and 0x00100000 marks the pose stale. Port addition: 0x00800000 = posed at least once, so
+// a model spawned off screen still gets one valid pose for hit checks, attachments and shadows.
+extern "C" int glue_pose_skip;
+extern "C" u32 glue_pose_skipped, glue_pose_full, glue_pose_late;
+static int motionOffScreen(cModel* pEm)
+{
+    Vec d;
+    GEOM_SPHERE sph;
+
+    PSVECSubtract(&pEm->pos, &pG->Camera.param.Campos, &d);
+    if (PSVECSquareMag(&d) < 3000.0f * 3000.0f) {
+        return 0;
+    }
+    sph.pos = pEm->pos;
+    sph.pos.y += 1000.0f;
+    sph.radius = 1000.0f;
+    return !collision_sphere_hexahedron(&sph, CameraViewFrustumPtr(&pG->Camera));
+}
+
+// The pose half of MotionMove: parts matrices, blend motion, IK, world matrices, hokan, double joints.
+// advB 0: the blend motion's time already advanced this frame (deferred pose of a skipped model).
+static void motionPose(cModel* pEm, int advB)
 {
     static int new_add = 1;
     cParts* p;
-    Vec spd;
-    Vec rot;
-    Vec spd2;
-    Vec rot2;
     f32 rate;
-    f32 inv;
 
-    if (pEm->pMotionB != 0) {
-        pEm->pMotionB->Seq_speed = pEm->Motion.Seq_speed;
-    }
-    if (pEm->Motion.Mot_attr & 1) {
-        MotionGetSpeed(pEm, &pEm->Motion, 0, &spd, &rot);
-        if (pEm->pMotionB != 0) {
-            pEm->pMotionB->Mot_flag |= 0x08000000;
-            rate = pEm->pMotionB->Brate;
-            if (!(pEm->pMotionB->Mot_flag & 0x80000000)) {
-                if (rate != 0.0f) {
-                    pEm->pMotionB->Hokan_cnt = 0;
-                    MotionGetSpeed(pEm, pEm->pMotionB, 0, &spd2, &rot2);
-                    inv = 1.0f - rate;
-                    VecLinearCombination(&spd2, rate, &spd, inv, &spd);
-                    VecLinearCombination(&rot2, rate, &rot, inv, &rot);
-                }
-            } else {
-                if (rate != 0.0f) {
-                    pEm->pMotionB->Hokan_cnt = 0;
-                    MotionGetSpeed(pEm, pEm->pMotionB, 0, &spd2, &rot2);
-                    VecLinearCombination(&spd2, rate, &spd, 1.0f, &spd);
-                    VecLinearCombination(&rot2, rate, &rot, 1.0f, &rot);
-                }
-            }
-        }
-        MotionAddSpeed(pEm, &pEm->Motion, &spd, &rot);
-    }
-    MotionMoveCore(pEm, &pEm->Motion, 0);
-    MotionSequenceCtrl(&pEm->Motion);
     pEm->partsMatCalc();
     pEm->Motion.Mot_attr &= ~0x2000;
     if (pEm->pMotionB != 0) {
@@ -459,10 +485,14 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
         if (!(pEm->pMotionB->Mot_flag & 0x80000000)) {
             if (rate != 0.0f) {
                 MotionMoveCore(pEm, pEm->pMotionB, 0);
-                MotionSequenceCtrl(pEm->pMotionB);
+                if (advB) {
+                    MotionSequenceCtrl(pEm->pMotionB);
+                }
                 pEm->matBlend(pEm->pMotionB->Brate);
             } else {
-                MotionSequenceCtrl(pEm->pMotionB);
+                if (advB) {
+                    MotionSequenceCtrl(pEm->pMotionB);
+                }
             }
         } else {
             pEm->Motion.Mot_attr |= 0x2000;
@@ -480,7 +510,9 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
                 }
             }
             MotionMoveCore(pEm, pEm->pMotionB, 0);
-            MotionSequenceCtrl(pEm->pMotionB);
+            if (advB) {
+                    MotionSequenceCtrl(pEm->pMotionB);
+                }
             for (p = pEm->pList; p != 0; p = p->pList) {
                 if (p->motParts.flags & 0x03000000) {
                     continue;
@@ -513,18 +545,39 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
         Mtx tmp;
         Mtx save;
 
-        MTX_COPY_DOWN(pEm->mat, save);
-        if (pEm->scale.x != 0.0f || pEm->scale.y != 0.0f || pEm->scale.z != 0.0f) {
-            PSMTXScale(tmp, 1.0f / pEm->scale.x, 1.0f / pEm->scale.y, 1.0f / pEm->scale.z);
-        } else {
-            PSMTXIdentity(tmp);
+        // PSP port: pass 1 (unscaled mat) only feeds InverseKinematics, which acts only on parts with IK
+        // flag 4 and not 0x80. Without one, pass 2 overwrites everything pass 1 wrote; pass 1's only lasting
+        // effect is clearing the addRot flag 0x40000000 on parts it processes, so do just that.
+        cParts* q;
+        for (q = pEm->pList; q; q = q->pList) {
+            if ((q->motParts.flags & 4) && !(q->motParts.flags & 0x80)) {
+                break;
+            }
         }
-        PSMTXConcat(pEm->mat, tmp, tmp);
-        MTX_COPY_DOWN(tmp, pEm->mat);
-        pEm->partsWorldCalc();
-        InverseKinematics(pEm, 1);
-        MTX_COPY_DOWN(save, pEm->mat);
-        pEm->partsWorldCalc();
+        if (q) {
+            MTX_COPY_DOWN(pEm->mat, save);
+            if (pEm->scale.x != 0.0f || pEm->scale.y != 0.0f || pEm->scale.z != 0.0f) {
+                PSMTXScale(tmp, 1.0f / pEm->scale.x, 1.0f / pEm->scale.y, 1.0f / pEm->scale.z);
+            } else {
+                PSMTXIdentity(tmp);
+            }
+            PSMTXConcat(pEm->mat, tmp, tmp);
+            MTX_COPY_DOWN(tmp, pEm->mat);
+            pEm->partsWorldCalc();
+            InverseKinematics(pEm, 1);
+            MTX_COPY_DOWN(save, pEm->mat);
+        } else if (VALID_PTR(pEm->pList) && VALID_PTR(pEm->pList->pParent)) {
+            for (q = pEm->pList; q; q = q->pList) {
+                if (!(q->motParts.flags & 2)) {
+                    q->motParts.flags &= ~0x40000000;
+                }
+            }
+        }
+        if (!glue_hokan_scale_only || !pEm->Motion.Hokan_cnt || !prepareHokanScales(pEm)) {
+            pEm->partsWorldCalc();
+        } else {
+            ++glue_hokan_skipped;
+        }
     }
     if (pEm->Motion.Hokan_cnt != 0) {
         MotionHokan(pEm, &pEm->Motion);
@@ -602,6 +655,77 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
             }
         }
     }
+    if (glue_hokan_verify) re4HashMotionPose(pEm);
+}
+
+// PSP port: a model whose pose was skipped this frame (Mot_flag 0x00100000) is needed after all (now on
+// screen after the camera moved, or casting a shadow): pose it from the keys MotionMoveCore already decoded.
+void MotionPoseNow(cModel* pEm)
+{
+    pEm->Motion.Mot_flag &= ~0x00100000;
+    ++glue_pose_late;
+    motionPose(pEm, 0);
+}
+
+int MotionOffScreen(cModel* pEm)
+{
+    return motionOffScreen(pEm);
+}
+
+// One frame of the model's motion: root movement, the main motion, the blend motion, leg IK, the
+// hokan interpolation and the quaternion blend table. Returns Mot_state (1/2 looped, 4/8 ended).
+u32 MotionMove(cModel* pEm, CAMERA* pCamera)
+{
+    Vec spd;
+    Vec rot;
+    Vec spd2;
+    Vec rot2;
+    f32 rate;
+    f32 inv;
+
+    if (pEm->pMotionB != 0) {
+        pEm->pMotionB->Seq_speed = pEm->Motion.Seq_speed;
+    }
+    if (pEm->Motion.Mot_attr & 1) {
+        MotionGetSpeed(pEm, &pEm->Motion, 0, &spd, &rot);
+        if (pEm->pMotionB != 0) {
+            pEm->pMotionB->Mot_flag |= 0x08000000;
+            rate = pEm->pMotionB->Brate;
+            if (!(pEm->pMotionB->Mot_flag & 0x80000000)) {
+                if (rate != 0.0f) {
+                    pEm->pMotionB->Hokan_cnt = 0;
+                    MotionGetSpeed(pEm, pEm->pMotionB, 0, &spd2, &rot2);
+                    inv = 1.0f - rate;
+                    VecLinearCombination(&spd2, rate, &spd, inv, &spd);
+                    VecLinearCombination(&rot2, rate, &rot, inv, &rot);
+                }
+            } else {
+                if (rate != 0.0f) {
+                    pEm->pMotionB->Hokan_cnt = 0;
+                    MotionGetSpeed(pEm, pEm->pMotionB, 0, &spd2, &rot2);
+                    VecLinearCombination(&spd2, rate, &spd, 1.0f, &spd);
+                    VecLinearCombination(&rot2, rate, &rot, 1.0f, &rot);
+                }
+            }
+        }
+        MotionAddSpeed(pEm, &pEm->Motion, &spd, &rot);
+    }
+    MotionMoveCore(pEm, &pEm->Motion, 0);
+    MotionSequenceCtrl(&pEm->Motion);
+    if ((pEm->Motion.Mot_flag & 0x02800000) == 0x02800000 && glue_pose_skip && motionOffScreen(pEm)) {
+        pEm->Motion.Mot_flag |= 0x00100000;
+        pEm->Motion.Mot_attr &= ~0x2000;
+        if (pEm->pMotionB != 0) {
+            pEm->pMotionB->Mot_flag |= 0x08000000;
+            MotionSequenceCtrl(pEm->pMotionB);
+        }
+        ++glue_pose_skipped;
+        pEm->ang.y = LIMIT_ANGLE(pEm->ang.y);
+        return pEm->Motion.Mot_state;
+    }
+    pEm->Motion.Mot_flag = (pEm->Motion.Mot_flag & ~0x00100000) | 0x00800000;
+    ++glue_pose_full;
+    motionPose(pEm, 1);
     pEm->ang.y = LIMIT_ANGLE(pEm->ang.y);
     return pEm->Motion.Mot_state;
 }
@@ -619,7 +743,19 @@ u16 MotionMoveSub(cModel* pEm, MOTION_INFO* w)
 
 // Evaluates the pose at the current sequence frame by decoding each joint's Hermite keys into its
 // parts, with the left/right flip when Mot_attr 0x40. Attach-camera channels 6/7 go to AttachCamera.
+static void MotionMoveCore_t(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera);
+extern "C" u32 glue_anim_us;
+extern "C" int glue_tm_on;
+extern "C" u32 sceKernelGetSystemTimeLow(void);
+// TEMP 2026-11-12 (ME study): time of the animation core per frame (gx.c prof line "anim")
 void MotionMoveCore(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera)
+{
+    if (!glue_tm_on) { MotionMoveCore_t(pEm, w, pCamera); return; }   // proftm.txt: timed
+    u32 t0 = sceKernelGetSystemTimeLow();
+    MotionMoveCore_t(pEm, w, pCamera);
+    glue_anim_us += sceKernelGetSystemTimeLow() - t0;
+}
+static void MotionMoveCore_t(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera)
 {
     HERMITE_SET prm;
     HERMITE_SET* pp = &prm;
@@ -1236,6 +1372,29 @@ int MotionGetState(cModel* m)
 // starting from the per-axis history index (hist, updated unless flags bit 3), wraps for looping
 // motions (flags 4), holds the last key past the end, and Hermite-interpolates value/tangent pairs
 // decoded by Fcc_get_data_tbl[prm->type]. Returns 1 when a history index was invalid.
+// Exact-key and end-of-stream results need only the value, with the
+// same byte order and quantization as the paired decoders.
+static inline f32 hermiteKeyValue(const u8* key, int format)
+{
+    if (format == 15 || format < 4) {
+        f32 value;
+        __builtin_memcpy(&value, key, sizeof value);
+        return value;
+    }
+    if (format < 8) {
+        s16 value;
+        __builtin_memcpy(&value, key, sizeof value);
+        return (f32)value * 0.0001f;
+    }
+    return (f32)(s8)*key * 0.0001f;
+}
+
+static inline void hermite011(const u8* data, int i, int j, f32* val, f32* tan);
+static inline f32 hermiteMotionFast(const f32* x, const f32* v, f32 t);
+
+// Runtime A/B for the hot compact-key format (571 decoder calls/frame in the village profile).
+extern "C" int glue_motion_hermite;
+
 int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
 {
     static FccGetData Fcc_get_data_tbl[16] = {
@@ -1262,13 +1421,15 @@ int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
     int idx;
     int cnt;
     int found;
+    const int format = prm->Data_fmt;
+    const int stride = Fcc_next_axis_addr(format, 1);
 
     for (; axis <= 2; axis++) {
         n = *(u16*) p;
         frames = (u16*) (p + 2);
         data = p + n * 2 + 2;
         hp++;
-        p = data + Fcc_next_axis_addr(prm->Data_fmt, n);
+        p = data + (stride > 0 ? stride * n : Fcc_next_axis_addr(format, n));
         cnt = n;
         found = 0;
         if (prm->Frame_max <= frame) {
@@ -1278,10 +1439,14 @@ int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
                     *hp = 0;
                 }
             } else {
-                Fcc_get_data_tbl[prm->Data_fmt](data, n - 1, 0, val, tan);
+                if (stride > 0) {
+                    r = hermiteKeyValue(data + (n - 1) * stride, format);
+                } else {
+                    Fcc_get_data_tbl[format](data, n - 1, 0, val, tan);
+                    r = val[0];
+                }
                 cnt = 0;
                 found = 1;
-                r = val[0];
             }
         }
         if (!(prm->Attr & 8)) {
@@ -1311,8 +1476,12 @@ int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
             do {
                 f0 = (f32) *fp;
                 if (f0 == frame) {
-                    Fcc_get_data_tbl[prm->Data_fmt](data, idx, 0, val, tan);
-                    r = val[0];
+                    if (stride > 0) {
+                        r = hermiteKeyValue(data + idx * stride, format);
+                    } else {
+                        Fcc_get_data_tbl[format](data, idx, 0, val, tan);
+                        r = val[0];
+                    }
                     if (!(prm->Attr & 8)) {
                         *hp = idx;
                     }
@@ -1327,7 +1496,8 @@ int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
                     }
                     f1 = (f32) frames[nx];
                     if (frame < f1) {
-                        Fcc_get_data_tbl[prm->Data_fmt](data, idx, nx, val, tan);
+                        if (format == 5 && glue_motion_hermite) hermite011(data, idx, nx, val, tan);
+                        else Fcc_get_data_tbl[format](data, idx, nx, val, tan);
                         if (!(prm->Attr & 8)) {
                             *hp = idx;
                         }
@@ -1352,7 +1522,8 @@ int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
             } while (--cnt);
         }
         if (!found) {
-            r = hermite(val, tan, (frame - f0) / (f1 - f0));
+            if (format == 5 && glue_motion_hermite) r = hermiteMotionFast(val, tan, (frame - f0) / (f1 - f0));
+            else r = hermite(val, tan, (frame - f0) / (f1 - f0));
         }
         o[axis] = r;
     }
@@ -1389,6 +1560,27 @@ typedef union {
     cs.b.lo = d[(i) + 1];    \
     (dst) = (f32) cs.s * 0.0001f;
 #define FCC_S8(dst, i) (dst) = (f32) (s8) d[(i)] * 0.0001f;
+
+static inline void hermite011(const u8* data, int i, int j, f32* val, f32* tan)
+{
+    FccS16 cs;
+    const u8* d = data; // FCC_S16 addresses its input through the historical local name `d`.
+    FCC_S16(val[0], i * 6);
+    FCC_S16(val[1], j * 6);
+    FCC_S16(tan[0], i * 6 + 4);
+    FCC_S16(tan[1], j * 6 + 2);
+}
+
+static inline f32 hermiteMotionFast(const f32* x, const f32* v, f32 t)
+{
+    f32 t2 = t * t;
+    f32 t3 = t * t2;
+    f32 h01 = -(t3 + t3) + 3.0f * t2;
+    f32 h11 = t3 - t2;
+    f32 h10 = h11 - t2 + t;
+    f32 h00 = -h01 + 1.0f;
+    return x[0] * h00 + x[1] * h01 + v[0] * h10 + v[1] * h11;
+}
 
 // Key layout 0: f32 value, f32 in-tangent, f32 out-tangent (12 bytes/key); reads keys i0, i1.
 void Fcc_get_data_000(u8* d, int i, int j, f32* x, f32* t)

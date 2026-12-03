@@ -164,8 +164,15 @@ public:
 // The routine bytes written all at once, in the single stw the original emits at some sites (four
 // separate byte stores do not reproduce it). A macro, not an inline: an inline defined here would
 // create entities in every unit that includes em.h, which renumbers their static locals.
+#ifdef __psp__
+// PSP port (2026-11-20): little-endian, r_no_0 is the low byte. The big-endian word put r3 into r_no_0: every
+// EmRoutineSetW(em, 1, X, 0, 0) reset the enemy (r_no_0 0), e.g. the Ganado grab (em10 br_Catch 0x34) became Find.
+#define EmRoutineSetW(em, r0, r1, r2, r3) \
+    (*(u32*) &(em)->r_no_0 = (u32) (r0) | ((u32) (r1) << 8) | ((u32) (r2) << 16) | ((u32) (r3) << 24))
+#else
 #define EmRoutineSetW(em, r0, r1, r2, r3) \
     (*(u32*) &(em)->r_no_0 = ((u32) (r0) << 24) | ((u32) (r1) << 16) | ((u32) (r2) << 8) | (u32) (r3))
+#endif
 
 // Enemy manager (game/em.cpp). The construct id selects the class: 0 player, 1..0xE / others a
 // read-table enemy (EmInitFunc), 0x40.. the object enemies (cEmObj, cEmDoor, ...), 0xFF a plain cEm.

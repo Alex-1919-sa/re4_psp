@@ -3,6 +3,10 @@
 
 #include "types.h"
 
+#ifdef __psp__
+extern "C" u32 re4_unit_link_gen;   // game/at_mod.cpp
+#endif
+
 // Placement new for the managers' construct(): the work is constructed in place.
 #ifndef PLACEMENT_NEW_DEFINED
 #define PLACEMENT_NEW_DEFINED
@@ -42,7 +46,14 @@ public:
     cUnit* getNext() { return pNext; }
     // addListBack's `p->next = 0` goes through this: the argument copy gives the zero register a
     // lifetime of 2 luids, which is what makes loop.c hoist `li rN, 0` out of createBack's loop
+#ifdef __psp__
+    void setNext(cUnit* n) {
+        re4_unit_link_gen++;   // PSP port: game/at_mod.cpp ObjHitCheck's per-frame box-body list
+        pNext = n;
+    }
+#else
     void setNext(cUnit* n) { pNext = n; }
+#endif
     // deleteList / destroy test the work through this (a derived class may hide it with its own
     // test: cSat adds its active flag, which is why cManager<cSat>::destroy's check differs)
     int isAlive() { return (be_flag & 0x201) == 1; }

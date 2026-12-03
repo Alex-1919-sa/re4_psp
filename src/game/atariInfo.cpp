@@ -111,11 +111,34 @@ void cAtariInfo::move()
 }
 
 // World position of the body: the rotated offset added to the parts (or model) position.
+extern "C" u32 re4_r2off;
 void cAtariInfo::getPos(cModel* m, Vec* out)
 {
     Vec v;
 
-    RotVector(&m_offset, &m->ang, &v);
+    // PSP port (2026-11-27): the rotated offset cached per body while angle and offset stay (a direct-mapped table: 785 calls
+    // a frame, most for unmoved bodies; RotVector builds a full rotation matrix). r2off bit 0x2000: always rotate.
+    // 2026-11-28: one 64-byte line per entry (40-byte entries straddled two lines in half the slots: two misses)
+    struct __attribute__((aligned(64))) GetPosCache {
+        const cAtariInfo* who;
+        Vec ang, ofs, v;
+    };
+    static GetPosCache s_gp[64];
+    GetPosCache* e = &s_gp[((u32) this >> 4) & 63];
+    if (re4_r2off & 0x2000) {
+        RotVector(&m_offset, &m->ang, &v);
+    } else if (m_offset.x == 0.0f && m_offset.y == 0.0f && m_offset.z == 0.0f) {
+        v.x = v.y = v.z = 0.0f;
+    } else if (e->who == this && e->ang.x == m->ang.x && e->ang.y == m->ang.y && e->ang.z == m->ang.z && e->ofs.x == m_offset.x
+               && e->ofs.y == m_offset.y && e->ofs.z == m_offset.z) {
+        v = e->v;
+    } else {
+        RotVector(&m_offset, &m->ang, &v);
+        e->who = this;
+        e->ang = m->ang;
+        e->ofs = m_offset;
+        e->v = v;
+    }
     if (m_parts_no != 0) {
         PSVECAdd(&m->getPartsPtr(m_parts_no - 1)->world, &v, out);
     } else {

@@ -12,6 +12,7 @@
 #include "camera.h"
 #include "rnd.h"
 #include "math_sub.h"
+#include "ge_imm.h"
 
 // Dust / snow particle filter: `num` line particles drift around the camera, wrapped into a box.
 // In cParticle06::move alphaBase is pinned to r11 because ours hoists the loadaddr to the block
@@ -262,36 +263,24 @@ void Filter06Render()
     cParticle06* p;
     f32 scale;
 
-    GXSetBlendMode(1, 4, 5, 0);
+    // PSP: GE lines (GX: blend SRCALPHA/INVSRCALPHA, z LEQUAL without write, vertex colour, the room fog), positions
+    // through the view matrix on the CPU
+    static const GeMode m = { GE_ALPHA, GE_Z_GE, GE_NOAT, 0, GE_NT | GE_FOG };
     CameraCurrentProjection();
-    GXLoadPosMtxImm(pG->Camera.v_mat, 0);
-    GXSetCurrentMtx(0);
-    GXSetCullMode(0);
-    GXSetZMode(1, 3, 0);
-    GXSetNumChans(1);
-    GXSetChanCtrl(4, 0, 0, 1, 0, 0, 2);
-    GXSetNumTexGens(0);
-    GXSetNumTevStages(1);
-    GXSetTevOrder(0, 0xFF, 0xFF, 4);
-    GXSetTevColorIn(0, 0xF, 0xC, 0xA, 0xF);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xB, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xB, 1, 5, 0);
-    GXEnableTexOffsets(0, 0, 1);
     p = flt06.p;
     scale = flt06.scale;
-    for (i = 0; i < flt06.num; i++, p++) {
-        GXBegin(0xA8, 0, 2);
-        GXPosition3f32(p->m_Pos.x, p->m_Pos.y, p->m_Pos.z);
-        GXColor4u8(flt06.cur[0] >> 2, flt06.cur[1] >> 2, flt06.cur[2] >> 2, p->m_Alpha >> 2);
-        GXPosition3f32(p->m_Spd.x * scale + p->m_Pos.x, p->m_Spd.y * scale + p->m_Pos.y, p->m_Spd.z * scale + p->m_Pos.z);
-        GXColor4u8(flt06.cur[0], flt06.cur[1], flt06.cur[2], p->m_Alpha);
+    u32 c0 = ge_rgba(flt06.cur[0] >> 2, flt06.cur[1] >> 2, flt06.cur[2] >> 2, 0);
+    u32 c1 = ge_rgba(flt06.cur[0], flt06.cur[1], flt06.cur[2], 0);
+    GeVtx* v;
+    for (i = 0; i < flt06.num; i++, p++, v += 2) {
+        if ((i & 0xFF) == 0) {   // 256 lines a call (they batch): a full vertex pool drops one call, not all
+            u32 k = flt06.num - i;
+            v = ge_imm(&m, GE_LINES, (k > 0x100 ? 0x100 : k) * 2, 0, 0);
+        }
+        ge_xf(&v[0], pG->Camera.v_mat, p->m_Pos.x, p->m_Pos.y, p->m_Pos.z);
+        v[0].c = c0 | (u32) (p->m_Alpha >> 2) << 24;
+        ge_xf(&v[1], pG->Camera.v_mat, p->m_Spd.x * scale + p->m_Pos.x, p->m_Spd.y * scale + p->m_Pos.y, p->m_Spd.z * scale + p->m_Pos.z);
+        v[1].c = c1 | (u32) p->m_Alpha << 24;
     }
-    GXEnableTexOffsets(0, 0, 0);
 }
 asm(".section .sdata; .balign 32");

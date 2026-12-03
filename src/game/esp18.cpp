@@ -12,6 +12,7 @@
 #include "espgen.h"
 #include "view.h"
 #include "trans.h"
+#include "ge_imm.h"
 
 
 typedef struct tagESP18_WK {
@@ -32,6 +33,9 @@ public:
 cEsp* Esp18_Create();
 void Esp18_Trans(cEsp18* esp);
 int GetDrawTmpBufType();       // game/TmpBuf.cpp (C++ linkage)
+void EspGeMode(cEsp* esp, GeMode* m);
+u32 EspGeChanCol(cEsp* esp, GXColor col);   // esp01.cpp
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
 
 // EspCreateTbl[0x18] factory.
 cEsp* Esp18_Create()
@@ -71,13 +75,13 @@ int cEsp18::SetFreeWork(cEspSeqTbl* pSeq, u32* pRand_seed)
 // then per layer: copy the frame (first layer only), build the projective texture matrix with
 // the layer's scale and circular offset, bind the sprite texture as the indirect map, and draw
 // the quad with 2 TEV stages. Tool_flg 0x20000 doubles the indirect alpha. Restores the GX state.
+// PSP: GE vertices (the layers batch into one draw).
 void Esp18_Trans(cEsp18* esp)
 {
     ESP18_WK* w = &esp->m_Free;
     Mtx44 proj;
     Mtx inv;
     cAnm* anm;
-    GXColor fog;
     GXColor col;
     f32 sx;
     f32 sy;
@@ -98,21 +102,16 @@ void Esp18_Trans(cEsp18* esp)
     f32 mul;
     f32 a;
     int copyOk;
-    int stages;
-    int texGens;
     void* buf;
     u32 tlutName;
 
-    if (!esp->ChannelSet()) {
+    if (!esp->ChannelCol(&col)) {
         return;
     }
     if (!EspGetAnmAddr(esp->m_Tex_id, &anm)) {
         pLog->err(0, 0, "ESP : TexId[%x] no data", esp->m_Tex_id);
         return;
     }
-    GXSetCullMode(0);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetZMode(1, 3, 0);
     CameraCurrentProjection();
     if ((s8) esp->m_Parts_no >= -8 && (s8) esp->m_Parts_no <= -3) {
         PSMTXIdentity(esp->m_Mat);
@@ -140,21 +139,12 @@ void Esp18_Trans(cEsp18* esp)
         PSMTXConcat(pG->Camera.v_mat, esp->parent->mat, m);
         PSMTXConcat(m, esp->m_Mat, esp->m_Mat);
     }
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    GXSetAlphaCompare(4, 1, 1, 4, 1);
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
+    // PSP: GE state: the screen copy x the layer colour (TEV scale 1), alpha from the colour x the sprite texture's
+    // alpha (the mask), alpha > 1, z LEQUAL without write, no fog (GXSetFog off on the GameCube)
+    GeMode gm;
+    EspGeMode(esp, &gm);
+    gm.aref = 1;
+    gm.fl = 0;
     sx = esp->m_Size_base_x * esp->m_Size_mul;
     sy = esp->m_Size_base_y * esp->m_Size_mul;
     ox = -anm->Cx;
@@ -200,8 +190,6 @@ void Esp18_Trans(cEsp18* esp)
         }
     }
     // `ang = 0.0f` sits above the esp18_div guard test so its pool load lands in the block before it.
-    // texGens and stages are counters rather than constants, so gcse's constant propagation keeps the
-    // target's `mr r3,r25` / `addi r25,r25,1` and does not cse the stack `1` of GXInitTexObjCI.
     static u32 esp18_lp = 8;
     ang = 0.0f;
     static f32 esp18_div = 1.0f / (f32) esp18_lp;
@@ -215,10 +203,6 @@ void Esp18_Trans(cEsp18* esp)
         GXTlutObj tlut;
 
         copyOk = 1;
-        texGens = 0;
-        stages = 0;
-        fog.r = fog.g = fog.b = fog.a = 0;
-        GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, fog);
         // One codeless insn in the loop: the hoisted 1.0/0.5 (REG_EQUIV, live length doubled)
         // then tie at priority 171 (270000/1570 vs /1574) and the older 0.5 is coloured first
         // (f18), 1.0 after it (f17); with 819 loop insns ours had 172 vs 171 the other way.
@@ -250,7 +234,6 @@ void Esp18_Trans(cEsp18* esp)
             GXInvalidateTexAll();
         }
         GXInitTexObj(&tex, buf, (u32) Screen.width / 2, (u32) ((f32) ((u32) Screen.height / 2) - ofs), 6, 0, 0, 0);
-        GXLoadTexObj(&tex, 1);
         g_Get_tex_obj = tex;
         Mtx tm;
         Mtx pm;
@@ -293,22 +276,13 @@ void Esp18_Trans(cEsp18* esp)
                 PSMTXConcat(m2, tm, tm);
                 PSMTXConcat(m3, tm, tm);
             }
-            GXLoadTexMtxImm(tm, 0x1E, 1);
-            GXSetTexCoordGen(texGens, 1, 0, 0x1E);
-            texGens++;
         } else {
             C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.6666667f, rx * (1.0f / 512.0f) * e18mx + 0.5f,
                                   ry / 392.0f * e18my + 0.5f);
             PSMTXConcat(pm, esp->m_Mat, tm);
-            GXLoadTexMtxImm(tm, 0x1E, 0);
-            GXSetTexCoordGen(texGens, 0, 0, 0x1E);
-            texGens++;
         }
-        GXSetNumIndStages(1);
-        GXSetTexCoordGen(texGens, 1, 4, 0x3C);
-        texGens++;
-        GXSetIndTexOrder(0, 1, 0);
-        GXSetIndTexCoordScale(0, 0, 0);
+        // TODO PSP: the indirect stage (sprite texture warping the copy's uvs) has no GE equivalent; the draw samples
+        // an EFB copy and is skipped in the GE path anyway.
         a = esp->m_Col_a;
         if (a > 16.0f) {
             a = 255.0f;
@@ -325,20 +299,14 @@ void Esp18_Trans(cEsp18* esp)
         col.g = (u8) esp->m_Col_g;
         col.b = (u8) esp->m_Col_b;
         col.a = (u8) (a * inv);
-        GXSetChanMatColor(4, col);
-        GXSetTevOrder(0, 0, 1, 4);
-        GXSetTevColorIn(0, 0xF, 8, 0xA, 0xF);
-        GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-        GXSetTevAlphaIn(0, 7, 7, 7, 5);
-        GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-        stages++;
+        GXTexObj tex2;
+        GXTexObj* mask = NULL;
         {
             int no = esp->m_Tex_id;
             ESP_TEX_WK* tw = EspGetTexWk(no, 1);
-            if (tw->Owner == EFF_NONE) {
+            if (tw == NULL || tw->Owner == EFF_NONE) {
                 pLog->err(0, 0, "ESP : TexId[%x] no data", no);
             } else {
-                GXTexObj tex2;
                 GXTexObj* pTex = &tex2;
                 GXTlutObj* pTlut = &tlut;
                 TEXDescriptor* td = TEXGet(tw->Tpl_addr, esp->m_Ptn_no);
@@ -351,47 +319,30 @@ void Esp18_Trans(cEsp18* esp)
                     tlutName = 1;
                     GXInitTexObjCI(pTex, th->data, th->width, th->height, th->format, 0, 0, 0, tlutName);
                     GXInitTlutObj(pTlut, td->CLUTHeader->data, td->CLUTHeader->format, td->CLUTHeader->numEntries);
-                    GXLoadTlut(pTlut, tlutName);
+                    ge_imm_tlut(pTlut, tlutName);
                 } else {
                     GXInitTexObj(pTex, th->data, th->width, th->height, th->format, 0, 0, 0);
                 }
-                GXLoadTexObj(pTex, 2);
-                GXLoadTexMtxImm(tw->_Mtx, 0x21, 1);
-                GXSetTexCoordGen(texGens, 1, 4, 0x21);
-                GXSetTevOrder(1, texGens, 2, 4);
-                GXSetTevColorIn(1, 0xF, 0xF, 0xF, 0);
-                GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-                GXSetTevAlphaIn(1, 7, 4, 5, 7);
+                mask = pTex;   // PSP: shares the copy's uvs (TODO: its own uvs (s0..t1 through tw->_Mtx) are lost)
                 if (esp->m_Tool_flg & 0x20000) {
-                    GXSetTevAlphaOp(1, 0, 0, 2, 1, 0);
-                } else {
-                    GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
+                    col.a = col.a > 63 ? 255 : col.a * 4;
                 }
-                stages = 2;
-                texGens++;
             }
         }
-        GXSetNumTevStages(stages);
-        GXSetNumTexGens(texGens);
-        GXBegin(0x80, 0, 4);
-        GXPosition3f32(x0 + rx, y0 + ry, z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(s0, t0);
-        GXPosition3f32(x0 + sx + rx, y0 + ry, z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(s1, t0);
-        GXPosition3f32(x0 + sx + rx, y0 - sy + ry, z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(s1, t1);
-        GXPosition3f32(x0 + rx, y0 - sy + ry, z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(s0, t1);
-        GXSetNumTevStages(1);
-        GXSetNumTexGens(0);
-        GXSetNumIndStages(0);
-        GXSetTevDirect(0);
-        GXSetTevDirect(1);
-        LightMgr.setFog();
+        {
+            static const f32 q[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
+            int proj3d = !ESP_PARTS_SCREEN(esp);
+            u32 c = EspGeChanCol(esp, col);
+            gm.tfx = mask != NULL ? GE_T_MODA : GE_T_MOD;
+            GeVtx* v = ge_imm(&gm, GE_QUADS, 4, &tex, mask);   // the layers batch (same mode and texture)
+            for (int n = 0; n < 4; n++, v++) {
+                f32 px = x0 + sx * q[n][0] + rx;
+                f32 py = y0 - sy * q[n][1] + ry;
+                ge_xf(v, esp->m_Mat, px, py, z);
+                EspGeTexGen(v, tm, proj3d, px, py, z);
+                v->c = c;
+            }
+        }
         ang += 6.2831855f / (f32) esp18_lp;
     }
 }

@@ -33,9 +33,9 @@ struct SstList {
     struct {
         union {
             u16 no;    // 0x00 room number range key
-            struct {
+            struct {   // PSP port: little-endian `no`: the low byte (display flag bit) comes first
+                u8 id; // display flag bit (GetSstDispFlag)
                 u8 x0;
-                u8 id; // 0x01 display flag bit (GetSstDispFlag)
             } b;
         };
         u16 type;      // 0x02

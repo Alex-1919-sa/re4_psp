@@ -12,11 +12,12 @@
 #include "id_sys.h"
 #include "texture.h"
 #include "view.h"
+#include "ge_imm.h"
 
 // Blur filter with an optional ID-texture mask (filter0a_mask_id) blended over the result.
 
 
-void filter0a_mask_tex();
+GXTexObj* filter0a_mask_tex(GXTexObj* tex);
 void Filter0aRender();
 void Filter0aGetEFB(int div, int div2);
 void Filter0aGXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, int div, int mask);
@@ -30,47 +31,34 @@ void* filter0a_buff = 0;
 
 static const f32 level_tbl2[32] = { 0.002f, 0.004f, 0.002f, 0.004f, 0.008f, 0.016f, 0.008f, 0.016f };
 
-// Loads the mask texture (CI8/CI4 with its TLUT, or direct) from the id texture work into map 1.
-void filter0a_mask_tex()
+// Loads the mask texture (CI8/CI4 with its TLUT, or direct) from the id texture work into map 1. PSP: inits *tex
+// for ge_imm (TLUT slot 1) and returns it; NULL without a mask.
+GXTexObj* filter0a_mask_tex(GXTexObj* tex)
 {
-    GXTexObj tex;
     GXTlutObj tlut;
-    Mtx mtx;
     TEX_WK* wk;
     TEXDescriptor* desc;
     TEXHeader* hdr;
     CLUTHeader* clut;
 
     if (filter0a_mask_flag == 0) {
-        return;
+        return NULL;
     }
     wk = IdGetTexWk(filter0a_mask_id, 1);
     if (wk == 0) {
-        return;
+        return NULL;
     }
-    GXTexObj* pTex = &tex;
-    GXTlutObj* pTlut = &tlut;
     desc = TEXGet(wk->Tpl_addr, 0);
     hdr = desc->textureHeader;
     if (hdr->format == 8 || hdr->format == 9) {
-        GXInitTexObjCI(pTex, hdr->data, hdr->width, hdr->height, hdr->format, 0, 0, 0, 1);
+        GXInitTexObjCI(tex, hdr->data, hdr->width, hdr->height, hdr->format, 0, 0, 0, 1);
         clut = desc->CLUTHeader;
-        GXInitTlutObj(pTlut, clut->data, clut->format, clut->numEntries);
-        GXLoadTlut(pTlut, 1);
+        GXInitTlutObj(&tlut, clut->data, clut->format, clut->numEntries);
+        ge_imm_tlut(&tlut, 1);
     } else {
-        GXInitTexObj(pTex, hdr->data, hdr->width, hdr->height, hdr->format, 0, 0, 0);
+        GXInitTexObj(tex, hdr->data, hdr->width, hdr->height, hdr->format, 0, 0, 0);
     }
-    GXLoadTexObj(pTex, 1);
-    PSMTXIdentity(mtx);
-    GXLoadTexMtxImm(mtx, 0x21, 1);
-    GXSetTexCoordGen(1, 1, 4, 0x21);
-    GXSetNumTevStages(2);
-    GXSetNumTexGens(2);
-    GXSetTevOrder(1, 1, 1, 4);
-    GXSetTevColorIn(1, 15, 15, 15, 0);
-    GXSetTevColorOp(1, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(1, 4, 7, 7, 5);
-    GXSetTevAlphaOp(1, 0, 0, 0, 1, 0);
+    return tex;
 }
 
 // Boot: off, no mask.
@@ -123,69 +111,35 @@ void Filter0aGetEFB(int div, int div2)
 // OT callback: runs the blur passes and restores the fog.
 void Filter0aRender()
 {
-    GXColor col = { 0, 0, 0, 0 };
-
     filter0a_buff = GetDrawTmpBufAddr(13);
     if (filter0a_buff == 0) {
         pLog->warn(0, 0, "Filter0aTrans() : not enough memory");
         return;
     }
     DCInvalidateRange(filter0a_buff, 0x38000);
-    GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, col);
     Filter0aDrawBuffer();
     LightMgr.setFog();
 }
 
-// Draws the buffer as a screen quad; mask != 0 adds the mask texture stage.
+// Draws the buffer as a screen quad; mask != 0 adds the mask texture stage. PSP: GE vertices (GX: blend
+// SRCALPHA/INVSRCALPHA, no z, colour = texture, alpha = the lit vertex alpha (amb = mat = vertex, no lights: alpha
+// squared). TODO: the GX mask stage adds the mask's alpha; the GE pair (CMPR + I4/I8 mask of one size) does not
+// take an RGBA8 copy, so the mask is ignored.
 void Filter0aGXDraw(f32 x, f32 y, f32 z, f32 u, f32 v, f32 alpha, f32 s, int div, int mask)
 {
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_DECAL, 0 };
     GXTexObj tex;
-    Mtx mv;
-    GXColor amb;
+    GXTexObj mtex;
+    u32 a = (u8) alpha;
+    u32 c = ge_rgba(0xFF, 0xFF, 0xFF, a * a / 255);
 
     GXInitTexObj(&tex, filter0a_buff, (SCR_W >> 1) / div, (SCR_H >> 1) / div, 6, 0, 0, 0);
     GXInitTexObjLOD(&tex, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
-    GXLoadTexObj(&tex, 0);
-    PSMTXIdentity(mv);
-    GXLoadPosMtxImm(mv, 0);
-    GXSetCurrentMtx(0);
-    GXSetBlendMode(1, 4, 5, 0);
-    GXSetNumTevStages(1);
-    GXSetNumChans(0);
-    GXSetNumTexGens(1);
-    GXSetTexCoordGen(0, 1, 4, 0x3C);
-    GXSetChanCtrl(0, 1, 1, 1, 0, 2, 1);
-    GXSetChanCtrl(2, 1, 1, 1, 0, 2, 1);
-    GXSetChanAmbColor(4, amb);
-    GXSetNumChans(1);
-    GXSetTevOrder(0, 0, 0, 4);
-    GXSetTevColorIn(0, 15, 15, 15, 8);
-    GXSetTevColorOp(0, 0, 0, 0, 1, 0);
-    GXSetTevAlphaIn(0, 7, 7, 7, 5);
-    GXSetTevAlphaOp(0, 0, 0, 0, 1, 0);
-    if (mask) {
-        filter0a_mask_tex();
-    }
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(11, 1);
-    GXSetVtxDesc(13, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 11, 1, 5, 0);
-    GXSetVtxAttrFmt(0, 13, 1, 4, 0);
-    GXBegin(0x80, 0, 4);
-    GXPosition3f32(x + 0.0f, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s, y + 0.0f, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 0.0f);
-    GXPosition3f32(x + (f32) SCR_W / s, y + (f32) SCR_H / s, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 1.0f, v + 1.0f);
-    GXPosition3f32(x + 0.0f, y + (f32) SCR_H / s, z);
-    GXColor4u8(0xFF, 0xFF, 0xFF, (u8) alpha);
-    GXTexCoord2f32(u + 0.0f, v + 1.0f);
+    GeVtx* q = ge_imm(&m, GE_QUADS, 4, &tex, mask ? filter0a_mask_tex(&mtex) : NULL);
+    ge_v(&q[0], x, y, z, u, v, c);
+    ge_v(&q[1], x + (f32) SCR_W / s, y, z, u + 1.0f, v, c);
+    ge_v(&q[2], x + (f32) SCR_W / s, y + (f32) SCR_H / s, z, u + 1.0f, v + 1.0f, c);
+    ge_v(&q[3], x, y + (f32) SCR_H / s, z, u, v + 1.0f, c);
 }
 
 // Quarter copy, nFeedLp feedback passes with the level_tbl2 offsets, then the masked blend with
@@ -210,14 +164,9 @@ void Filter0aDrawBuffer()
     static u32 nFeedLp = 2;
 
     SetNoScissor();
-    GXSetAlphaCompare(7, 0, 1, 7, 0);
-    GXSetColorUpdate(1);
-    GXSetAlphaUpdate(0);
-    GXSetCullMode(0);
     C_MTXOrtho(proj, 0.0f, (f32) SCR_H, 0.0f, (f32) SCR_W, 0.0f, -65536.0f);
     GXSetProjection(proj, 1);
     y = 0.0f;
-    GXSetZMode(0, 6, 0);
     px = 0.0f;
     z = 65530.0f;
     Filter0aGetEFB(1, 1);

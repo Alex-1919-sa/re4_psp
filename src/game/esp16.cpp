@@ -8,6 +8,8 @@
 #include "math_sub.h"
 #include "rnd.h"
 #include "esp.h"
+#include "espgen.h"
+#include "ge_imm.h"
 
 typedef struct tagESP16_WK {
     u32 Num;        // 0x00 number of chain points (gen->Work8[0] + 2)
@@ -131,13 +133,15 @@ void cEsp16::move()
     }
 }
 
+GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c);   // esp01.cpp
+void EspGeTexGen(GeVtx* v, const f32 (*tm)[4], int proj, f32 x, f32 y, f32 z);
+
 // EspTransTbl[0x16]: draws min(Life_time + 1, Num) points as a triangle strip of width
 // interpolated Size_base_x -> Size_base_y, widened perpendicular to segment and view; Tool_flg
 // bit1 flips s, bit2 runs t backwards.
 void Esp16_Trans(cEsp16* esp)
 {
     ESP16_WK* w = &esp->m_Free;
-    Mtx inv;
     Vec cam;
     Vec q0;
     Vec q1;
@@ -168,10 +172,14 @@ void Esp16_Trans(cEsp16* esp)
         return;
     }
     CameraCurrentProjection();
-    EspTexSet(esp->m_Tex_id, esp->m_Ptn_no);
-    esp->ChannelSet();
-    GXSetBlendMode(esp->m_Blend_mode, esp->m_Src_factor, esp->m_Dst_factor, esp->m_Logic_op);
-    esp->CommonStateSet();
+    GeMode gm;
+    ESP_TEX_WK* tx;
+    u32 gc;
+    GXTexObj* tex = EspGeStd(esp, &gm, &tx, &gc);
+    if (tex == NULL) {
+        return;
+    }
+    gm.fl &= ~GE_CAP;   // the particle fill cap works on quads, not strips
     // The original sets t through an intermediate copy and ends its block right after the zero load.
     // The dead test below is that block boundary, and f12 is pinned to the register the original's
     // zero took. The test's three loads put the high in r10 like the target.
@@ -192,18 +200,6 @@ void Esp16_Trans(cEsp16* esp)
     PSMTXIdentity(esp->m_Mat);
     RotMatrix(esp->m_Mat, &esp->m_Ang);
     PSMTXConcat(pG->Camera.v_mat, esp->m_Mat, esp->m_Mat);
-    PSMTXInverse(esp->m_Mat, inv);
-    PSMTXTranspose(inv, inv);
-    GXLoadNrmMtxImm(inv, 0);
-    GXLoadPosMtxImm(esp->m_Mat, 0);
-    GXSetCurrentMtx(0);
-    GXClearVtxDesc();
-    GXSetVtxDesc(9, 1);
-    GXSetVtxDesc(0xA, 1);
-    GXSetVtxDesc(0xD, 1);
-    GXSetVtxAttrFmt(0, 9, 1, 4, 0);
-    GXSetVtxAttrFmt(0, 0xA, 0, 1, 0);
-    GXSetVtxAttrFmt(0, 0xD, 1, 4, 0);
     p1 = NULL;
     cam = pG->Camera.param.Campos;
     if (esp->m_Tool_flg & 4) {
@@ -222,7 +218,7 @@ void Esp16_Trans(cEsp16* esp)
     nrm.x = 0.0f;
     nrm.y = 0.0f;
     nrm.z = 0.0f;
-    GXBegin(0x98, 0, n * 2);
+    GeVtx* gv = ge_imm(&gm, GE_STRIP, n * 2, tex, 0);
     p0 = Esp3f_GetVecPtr(w->pPosBuf, 0);
     for (i = 0; i < n; i++) {
         if (i != n - 1) {
@@ -243,13 +239,15 @@ void Esp16_Trans(cEsp16* esp)
         PSVECAdd(&q0, p0, &q0);
         PSVECAdd(&q1, p0, &q1);
         p0 = p1;
-        GXPosition3f32(q0.x, q0.y, q0.z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(s0, t);
+        ge_xf(gv, esp->m_Mat, q0.x, q0.y, q0.z);
+        EspGeTexGen(gv, tx->_Mtx, 0, s0, t, 1.0f);
+        gv->c = gc;
+        gv++;
         t += tw;
-        GXPosition3f32(q1.x, q1.y, q1.z);
-        GXNormal3s8(0, 1, 0);
-        GXTexCoord2f32(s1, t);
+        ge_xf(gv, esp->m_Mat, q1.x, q1.y, q1.z);
+        EspGeTexGen(gv, tx->_Mtx, 0, s1, t, 1.0f);
+        gv->c = gc;
+        gv++;
     }
 }
 
