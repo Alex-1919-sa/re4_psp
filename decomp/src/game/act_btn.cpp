@@ -65,7 +65,8 @@ void cActionButton::move()
         setActive(1);
         if (!DpfFlagChk(pG, DPF_ACTBTN) && !(w->flags & ACTCTR_NO_DISP)) {
             disp(w);
-            static int old = -1;   // PSP port: names the prompt for problem reports (the function resolves with addr2line)
+            // PSP port: names the prompt for problem reports (the function resolves with addr2line)
+            static int old = -1;
             if (old != w->kind) { old = w->kind; glue_log("act: prompt %d func %p type %d attr %08x\n", w->kind, w->func, w->type, pPL->m_ActAttr); }
         }
         if (checkButton(w) == 1 && w->func != 0) {

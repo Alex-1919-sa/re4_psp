@@ -123,7 +123,8 @@ void ss_Draw_tpl_local(TEXPalette* tpl, u32 id, int x, int y, int w, int h)
         GXLoadTlut(&tlut, 0);
     } else {
         GXInitTexObj(&tex, th->data, th->width, th->height, th->format, 0, 0, 0);
-        GXInitTexObjLOD(&tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(&tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);
     }
     DrawTexture(&tex, x, y, 1, w, h);
 }

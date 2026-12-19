@@ -119,7 +119,8 @@ void eprintf_main(int w, int h, const char* fmt, va_list ap)
 
 #ifdef __psp__
     if (pG->debug_mode == 0) {
-        return;   // PSP port: EprintfDrawing draws nothing with debug_mode 0; the page-0 lines (effect count) were formatted every frame
+        // PSP port: EprintfDrawing draws nothing with debug_mode 0; the page-0 lines (effect count) were formatted every frame
+        return;
     }
 #endif
     if (Moji.page == pG->debug_mode || Moji.page == 0) {

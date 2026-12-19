@@ -1,0 +1,28 @@
+# Layout of the port's own C and C++ (port/glue, port/src, port/pspsys, port/devtest). Run: port/tools/format.sh
+# decomp/ has its own file; port/third_party keeps its authors' layout.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+ContinuationIndentWidth: 4
+BreakBeforeBraces: Linux
+PointerAlignment: Right
+SpaceAfterCStyleCast: false
+SpacesBeforeTrailingComments: 2
+InsertBraces: true
+IndentCaseLabels: false
+IndentPPDirectives: None
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: true
+AlignEscapedNewlines: Left
+SeparateDefinitionBlocks: Leave
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+ReflowComments: true
+# The include order matters: gx.c and the headers it includes form one unit.
+SortIncludes: Never

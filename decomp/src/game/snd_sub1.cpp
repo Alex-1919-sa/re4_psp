@@ -106,7 +106,7 @@ SND_VOICE* Snd_voice_work_open_ck(SND_SIT* info, s8 prio, u16 blk)
 
 #if RE4_PSP
     if (!(info->flag & 0x4)) {
-        // PSP port 2026-12-19: PS2 sound tables. aux_b = sound group (0 none), voice_start = most sounds of the group at once
+        // PSP port: PS2 sound tables. aux_b = sound group (0 none), voice_start = most sounds of the group at once
         // (0 no limit), as the PS2 SndCall (SLUS 0x16e1xx) hands them to its driver. Over the limit the group's oldest sound ends
         // (the boat's "engine off" cuts "engine on"). Read as a GameCube slot range, nearly all sounds shared slots 0 and 10.
         // Slots 1 to 24: the streams take 0 and 42 up (bio4str.hed), the mixer has 32 voices for both.

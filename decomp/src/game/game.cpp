@@ -293,7 +293,8 @@ extern "C" void glue_gx_room_change(void);
 
 void gameStageInit()
 {
-    glue_gx_room_change();   // PSP: a stage / room started without a door demo (title, debug menu, load): cached textures and lists are stale
+    // PSP: a stage / room started without a door demo (title, debug menu, load): cached textures and lists are stale
+    glue_gx_room_change();
     pLog->warn(1, 0, "-- R%03x ----------", pG->room_id);
     if (Flag54(0x80000) || Flag54(0x100)) {
         SysFlagOn(pG, SYS_CONTINUE_AFTER);

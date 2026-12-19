@@ -14,7 +14,7 @@
 #include <dolphin/os/OSCache.h>
 #include <dolphin/os.h>
 
-#ifdef __psp__   // PSP port (2026-11-20): busy waits yield, so the lower-priority thread they wait for can run (glue thread.c)
+#ifdef __psp__   // PSP port: busy waits yield, so the lower-priority thread they wait for can run (glue thread.c)
 extern "C" void glue_spin_yield(void);
 #define RE4_SPIN() glue_spin_yield()
 #else

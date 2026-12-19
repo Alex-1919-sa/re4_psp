@@ -258,13 +258,14 @@ PATCHES = {
     # rooms ship decompressed and converted (conv.py: "RAW\t<size>\n" then the body at +0x20): copied, not decoded
     "src/game/yz2code.cpp": [
         ("u32 Yz2DecodeSet(char* str, void* buf)\n{\n    char* p = str;\n    u32 size;\n",
-         "static int re4_yz2_raw;   // PSP port\nu32 Yz2DecodeSet(char* str, void* buf)\n{\n    char* p = str;\n    u32 size;\n\n"
+         "extern \"C\" void OSReport(const char*, ...);\nstatic int re4_yz2_raw;   // PSP port\nu32 Yz2DecodeSet(char* str, void* buf)\n{\n    char* p = str;\n    u32 size;\n\n"
          "    re4_yz2_raw = str[0] == 'R' && str[1] == 'A' && str[2] == 'W';\n"
          "    if (re4_yz2_raw) {\n        p += 4;\n        in_ev.size1 = strtoul(p, &p, 16);\n"
          "        in_ev.src = (u8*) str + 0x20;\n        return in_ev.size1;\n    }\n", 1),
         ("    Yz2Ctx ctx;\n    Yz2Ctx* c = &ctx;\n    Yz2Dec* d = &c->d;\n    int i;\n    u32 one = 1;\n",
          "    Yz2Ctx ctx;\n    Yz2Ctx* c = &ctx;\n    Yz2Dec* d = &c->d;\n    int i;\n    u32 one = 1;\n\n"
-         "    if (re4_yz2_raw) {\n        memcpy(dst, in_ev.src, in_ev.size1);\n        return;\n    }\n", 1)],
+         "    if (re4_yz2_raw) {\n        OSReport(\"room copy %08x <- %08x size %08x\\n\", (u32) dst, (u32) in_ev.src, in_ev.size1);   // PSP port: the rare console freeze at a room change happens near here (2026-12-19)\n"
+         "        memcpy(dst, in_ev.src, in_ev.size1);\n        OSReport(\"room copy done\\n\");\n        return;\n    }\n", 1)],
     # TaskKill of a running task assumes the caller is that task (one core: nobody else runs). On the PSP a task thread can
     # be running-but-blocked while another thread kills it: cancel that thread instead of exiting the caller.
     "src/game/scheduler.cpp": [("        t = TaskExec(TASK_ISR, func, 0);\n        t->Priority = flg;", "        t = TaskExec(TASK_ISR, func, 0);\n        if (t) {   // PSP port: the slot can still be busy; the GameCube wrote to address 5 and went on (RAM there), the PSP traps\n            t->Priority = flg;\n        } else {   // PSP port: busy = the last iTask is between iTaskExit and TaskExit on its own thread; a flag left at 1 blocked every later load (r21a / r300 / r318 hangs, 2026-12-17)\n            iTask_exec_flg = 0;\n            static int n; if (n++ < 4) OSReport(\"re4: iTaskExec busy: status %x thread state %d suspend %d\\n\", Task[TASK_ISR].Status, Task[TASK_ISR].Thread.state, Task[TASK_ISR].Thread.suspend);   // PSP port: test log\n        }", 1), ("        if (t->Status & TASK_SUSPEND) {\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }",

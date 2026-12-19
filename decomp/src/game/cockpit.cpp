@@ -114,7 +114,7 @@ void LifeMeter::roomInit()
     IdSys.unitPtr(0x40, IDC_LIFE_METER)->be_flag &= ~8;
     IdSys.unitPtr(0x41, IDC_LIFE_METER)->be_flag &= ~8;
     IdSys.unitPtr(0x42, IDC_LIFE_METER)->be_flag &= ~8;
-    // PSP port 2026-12-16: the PS2 life meter table (the port's only data since 2026-12-04) has six name plates,
+    // PSP port: the PS2 life meter table (the port's only data) has six name plates,
     // 0x40..0x45. The GameCube code hid three, so 0x43..0x45 drew over "Leon" (junk glyphs, no plate edge).
     for (int id = 0x43; id <= 0x45; id++) {
         ID_UNIT* name = IdSys.unitPtr(id, IDC_LIFE_METER);

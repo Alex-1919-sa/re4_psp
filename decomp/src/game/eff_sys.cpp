@@ -607,7 +607,8 @@ int espTexRegist(TEXPalette* tpl, cAnm* anm, u8 id, u32 owner)
             GXLoadTlut(&w->tlut, 0);
         } else {
             GXInitTexObj(obj, hdr->data, hdr->width, hdr->height, hdr->format, 0, 0, 0);
-            GXInitTexObjLOD(obj, (GXTexFilter) hdr->minFilter, (GXTexFilter) hdr->magFilter, 0.0f, 0.0f, hdr->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+            // PSP: the header's texture key for the glue (conv.py tex_stamp)
+            GXInitTexObjLOD(obj, (GXTexFilter) hdr->minFilter, (GXTexFilter) hdr->magFilter, 0.0f, 0.0f, hdr->LODBias, 0, 0, 0);
         }
     }
     PSMTXIdentity(w->_Mtx);

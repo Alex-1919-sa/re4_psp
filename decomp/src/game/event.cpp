@@ -203,7 +203,7 @@ int Event::init(char* nm, EvtHeader* data)
 // the room's evt func, then advances the frame. Returns 0 on a packet error, and the manager then
 // deletes the event.
 #if RE4_PSP
-// PSP port 2026-12-19: on the PS2 disc a cutscene is a movie: movie/<event>.sfd holds the picture and the sound, frame for frame as
+// PSP port: on the PS2 disc a cutscene is a movie: movie/<event>.sfd holds the picture and the sound, frame for frame as
 // long as the event (the evd has only the camera, subtitles and end). port/glue/mov.c plays it, main.cpp draws it in
 // place of the 3D scene. No movie file: the event runs as before.
 extern "C" {

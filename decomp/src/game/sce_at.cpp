@@ -4075,7 +4075,7 @@ void sceAtSetItem(SCE_AT_ITEM* w)
         if (getRoomEtcBreak(w->waiting_no, &em, 1) == 0) {
             ok = 0;
 #if RE4_PSP
-        } else if (u16* f = GetEtcFlgPtr(w->waiting_no, pG->room_id); f == 0 || bitOff(*f)) {   // r334 has no save record (bus error, 2026-12-19)
+        } else if (u16* f = GetEtcFlgPtr(w->waiting_no, pG->room_id); f == 0 || bitOff(*f)) {   // r334 has no save record (bus error)
 #else
         } else if (bitOff(*GetEtcFlgPtr(w->waiting_no, pG->room_id))) {
 #endif

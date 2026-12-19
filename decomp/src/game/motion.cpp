@@ -414,7 +414,7 @@ void MotionSetCore(cModel* m, void* w_, void* data_, void* seq_, int hokan, int 
 
 // MotionHokan needs the accumulated pre-blend scales, not the world matrices.
 extern "C" int glue_hokan_scale_only;
-extern "C" u32 re4_staticoff;   // gx.c staticoff.txt (2026-12-16 code-read items, bit set = old path)
+extern "C" u32 re4_staticoff;   // gx.c staticoff.txt (code-read items, bit set = old path)
 int re4PartsWorldCalcIK(cModel* model);   // model.cpp
 extern "C" u32 glue_hokan_skipped;
 extern "C" int glue_hokan_verify;
@@ -450,7 +450,7 @@ static bool prepareHokanScales(cModel* model)
     return true;
 }
 
-// PSP port (2026-11-27): the PS2 release's off-screen pose skip (PS2 MotionMove 0x230270). A model with
+// PSP port: the PS2 release's off-screen pose skip (PS2 MotionMove 0x230270). A model with
 // Mot_flag 0x02000000 (set by the PS2 enemy inits: em10, em21, em23, em24, em26-em29) is posed only when the
 // camera is within 3000 or the frustum hits a sphere of r 1000 at pos + (0, 1000, 0). Off screen, the keyframe
 // time still advances and 0x00100000 marks the pose stale. Port addition: 0x00800000 = posed at least once, so
@@ -566,7 +566,7 @@ static void motionPose(cModel* pEm, int advB)
             }
             PSMTXConcat(pEm->mat, tmp, tmp);
             MTX_COPY_DOWN(tmp, pEm->mat);
-            // PSP port 2026-12-16 (P1): only the IK chains and their ancestors; the pass after the IK is full.
+            // PSP port (P1): only the IK chains and their ancestors; the pass after the IK is full.
             // staticoff 4: every part (old).
             if ((re4_staticoff & 4) || (glue_hokan_scale_only && pEm->Motion.Hokan_cnt) || !re4PartsWorldCalcIK(pEm)) {
                 pEm->partsWorldCalc();
@@ -686,7 +686,7 @@ static cModel* motion_defer[MOTION_DEFER_MAX];
 static int motion_defer_n;
 int motion_defer_open;   // set by EmMgr.move around its enemy loop: only those models defer
 
-// PSP port 2026-12-07: the deferred enemy poses (MotionMove, r2off 0x10000000), one batch after EmMgr.move. A model
+// PSP port: the deferred enemy poses (MotionMove, r2off 0x10000000), one batch after EmMgr.move. A model
 // posed late in between (MotionPoseNow: shadow, came on screen) has the skip flag cleared and is not posed twice.
 void MotionPoseFlush()
 {
@@ -702,7 +702,7 @@ void MotionPoseFlush()
     motion_defer_open = 0;
 }
 
-// PSP port 2026-12-07 (frame plan A4, enemy bone LOD): a village Ganado (em15) more than 8 m from the camera skips the
+// PSP port (frame plan A4, enemy bone LOD): a village Ganado (em15) more than 8 m from the camera skips the
 // key decode of its 10 face / spur bones (head children 27-33, 6, 12, 26). They keep their last local pose; their world
 // matrices still follow the parent, so the skin stays whole. Hands, feet and the spine stay animated (weapons, IK, hits).
 // The set follows the parts tree (subtrees of at most 2 parts under a branching parent); a mask, not motParts.flags bit 29,
@@ -772,7 +772,7 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
         pEm->ang.y = LIMIT_ANGLE(pEm->ang.y);
         return pEm->Motion.Mot_state;
     }
-    // PSP port 2026-12-07 (STATE.md logic / pose / render split, step 2): enemies already posed once leave the pose to
+    // PSP port (STATE.md logic / pose / render split, step 2): enemies already posed once leave the pose to
     // MotionPoseFlush after EmMgr.move (the off-screen skip path above; logic this frame reads last frame's pose).
     // r2off 0x10000000: on (A/B prototype). Leon and the partner stay synchronous (aim, grabs).
     if (motion_defer_open && (re4_r2off & 0x10000000) && (pEm->Motion.Mot_flag & 0x00800000) && pEm != (cModel*) pPL && pEm != (cModel*) pSUB &&
@@ -813,7 +813,7 @@ static void MotionMoveCore_t(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera);
 extern "C" u32 glue_anim_us;
 extern "C" int glue_tm_on;
 extern "C" u32 sceKernelGetSystemTimeLow(void);
-// TEMP 2026-11-12 (ME study): time of the animation core per frame (gx.c prof line "anim")
+// TEMP (ME study): time of the animation core per frame (gx.c prof line "anim")
 void MotionMoveCore(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera)
 {
     if (!glue_tm_on) { MotionMoveCore_t(pEm, w, pCamera); return; }   // proftm.txt: timed
@@ -1464,7 +1464,7 @@ static inline f32 hermiteMotionFast(const f32* x, const f32* v, f32 t);
 // Runtime A/B for the hot compact-key format (571 decoder calls/frame in the village profile).
 extern "C" int glue_motion_hermite;
 
-// PSP port (2026-12-06): key layout 7 = layout 5 (s16 value, in-, out-tangent) repacked offline (conv.py motion) into
+// PSP port: key layout 7 = layout 5 (s16 value, in-, out-tangent) repacked offline (conv.py motion) into
 // one 8-byte record per key {u16 frame, s16 value, s16 in, s16 out} per axis, after the u16 key count: the same axis size
 // (2 + 8n), so offsets stay. The frame search and the key read touch one cache line instead of two (device cpusamp: the
 // hot instructions of HermiteInterpolation / Fcc_get_data_011 were the first byte loads of each axis stream).

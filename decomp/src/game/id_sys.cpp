@@ -852,7 +852,7 @@ void idSysMove02(ID_UNIT* u)
             }
         } else {
 #if RE4_PSP
-            // PSP port: PS2 curves fade in to 256; as a byte that is 0 (the inventory's footer text was invisible, 2026-12-19)
+            // PSP port: PS2 curves fade in to 256; as a byte that is 0 (the inventory's footer text was invisible)
             r = r > 255.0f ? 255.0f : r < 0.0f ? 0.0f : r;
 #endif
             u->col[3] = r;
@@ -996,7 +996,7 @@ void idSysMove04(ID_UNIT* u)
 }
 
 #ifdef __psp__
-// PSP port (2026-11-19): unitTrans rescanned every unit (0x138 bytes each) for the children of each queued unit,
+// PSP port: unitTrans rescanned every unit (0x138 bytes each) for the children of each queued unit,
 // O(n^2) per frame (~0.4 ms on the device). trans() builds, once per pass, the children of each unit in index order
 // and the units with be_flag bits 0 and 3; unitTrans walks those in the same order as the scans and rechecks
 // be_flag at each visit (during the pass be_flag only gains 0x10, which can turn a unit into 0xFF).
@@ -1211,7 +1211,8 @@ static GXTexObj* IdGeMask(ID_UNIT* u, GXTexObj* obj)
         ge_imm_tlut(&tlut, 1);
     } else {
         GXInitTexObj(obj, th->data, th->width, th->height, th->format, 0, 0, 0);
-        GXInitTexObjLOD(obj, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(obj, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);
     }
     return obj;
 }

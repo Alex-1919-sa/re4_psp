@@ -70,7 +70,7 @@ void PSMTXQuat(Mtx m, const Quaternion* q);
 #endif
 
 #ifdef __psp__
-/* PSP (2026-11-20): the small Vec ops inline, same expressions as sdkmath.c's C_ versions (bit-identical results).
+/* PSP: the small Vec ops inline, same expressions as sdkmath.c's C_ versions (bit-identical results).
  * Each call cost two jumps (PSVEC wrapper -> C_VEC). Function-like macros after the declarations: the extern ones
  * stay for code that takes an address. */
 static inline void re4_vadd(const Vec* a, const Vec* b, Vec* o) { f32 x = a->x + b->x, y = a->y + b->y, z = a->z + b->z; o->x = x; o->y = y; o->z = z; }

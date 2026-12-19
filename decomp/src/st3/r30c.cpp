@@ -29,7 +29,7 @@
 #include "cam_ctrl.h"
 #include "game.h"
 
-// PSP port (PS2 room data, 2026-12-04): ROOM_ARC_PTR indices from 0x20 up are 1 lower than on GC (st3_0.rel
+// PSP port (PS2 room data): ROOM_ARC_PTR indices from 0x20 up are 1 lower than on GC (st3_0.rel
 // 0x17e30-0x18dfc)
 
 // Room 3-0C (D:/Bio4/Prog/r30c.cpp): Ashley locked in the cell, the s00 event that frees her, the

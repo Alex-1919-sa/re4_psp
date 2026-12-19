@@ -1111,7 +1111,7 @@ void PenClothMove3(cModel* m, CLOTH_INFO* c)
     }
 }
 
-// PSP port (P1, 2026-12-14; smalloff 0x1 = every frame): Leon's jacket simulates at 15 Hz. On the frames in between the
+// PSP port (P1; smalloff 0x1 = every frame): Leon's jacket simulates at 15 Hz. On the frames in between the
 // links only follow the root's motion (as PenClothMove3 carries them) and the parts are re-aimed at the kept positions:
 // no gravity, wind, collision or constraint passes, speeds untouched. Concession: the coat moves less.
 void PenClothKeep3(cModel* m, CLOTH_INFO* c)
@@ -1521,7 +1521,7 @@ void penClothAtCkParallel(Vec* pos, Vec* up, PenAtWork* wk)
     if (len == 0.0f) {
         return;
     }
-    if (!(re4_r2off & 0x80)) {   // PSP port (2026-11-27): one square root (VECNormalize is 1 / sqrtf of the same sum: the same bits)
+    if (!(re4_r2off & 0x80)) {   // PSP port: one square root (VECNormalize is 1 / sqrtf of the same sum: the same bits)
         f32 inv = 1.0f / len;
         nd.x = d.x * inv;
         nd.y = d.y * inv;

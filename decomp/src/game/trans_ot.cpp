@@ -31,7 +31,7 @@ f32 OT_MUL = 0.05f;
 asm(".section .sdata; .balign 8");
 int g_NowExecOtType;
 
-// PSP port (2026-11-27, perf-steps round 2): the big tables (model 0x80, world 0x400 buckets) keep a bitmap of the buckets
+// PSP port (perf-steps round 2): the big tables (model 0x80, world 0x400 buckets) keep a bitmap of the buckets
 // that got entries. ClearOt resets only those heads; ExecOt jumps over runs of empty heads (it walked all 1024 heads of the
 // world table, 16 KB, every frame: 63 D-misses a call). r2off.txt bit 0x100: the full walk and clear.
 extern "C" u32 re4_r2off;
@@ -83,7 +83,8 @@ void ClearOt()
     u32 i;
 
     for (i = 0; i < OT_MAX; i++, w++) {
-        if (w->max >= 64 && w->max <= 1024 && s_ot_init && !(re4_r2off & 0x100)) {   // PSP port: only the heads that got entries
+        // PSP port: only the heads that got entries
+        if (w->max >= 64 && w->max <= 1024 && s_ot_init && !(re4_r2off & 0x100)) {
             w->prev_kind = 0;
             g_NowExecOtType = OT_MAX;
             for (u32 k = 0; k < (u32) (w->max + 31) >> 5; k++) {
@@ -387,7 +388,8 @@ int ExecOt(int type)
     w->prev_kind = 0;
     if (p) {
         for (; p; p = OTNX(p)) {
-            if (p->data && p->func == (void (*)(void*)) ModelRender && glue_twopass) {   // PSP: two-pass render of a run of models (trans.cpp)
+            // PSP: two-pass render of a run of models (trans.cpp)
+            if (p->data && p->func == (void (*)(void*)) ModelRender && glue_twopass) {
                 OtData* q = p;
                 ModelBatchReset();
                 for (; q && (!q->data || q->func == (void (*)(void*)) ModelRender); q = OTNX(q)) {
@@ -411,7 +413,8 @@ int ExecOt(int type)
                 }
                 continue;   // the step OTNX(p) is q
             }
-            if (p->data && espRunFunc(p->func) && !(re4_r2off & 0x100000)) {   // PSP port: a run of sprites in two passes (esp_sub.cpp)
+            // PSP port: a run of sprites in two passes (esp_sub.cpp)
+            if (p->data && espRunFunc(p->func) && !(re4_r2off & 0x100000)) {
                 OtData* q = p;
                 EspBatchReset();
                 for (; q && (!q->data || espRunFunc(q->func)); q = OTNX(q)) {
@@ -440,7 +443,8 @@ int ExecOt(int type)
                 count++;
                 glue_ge_mark(((u32) type << 24) | ((u32) p->func & 0xFFFFFF));   // PSP port: gesig.txt GE timing
                 if (p->func != (void (*)(void*)) ModelRender) {
-                    nr_shadow_flush();   // PSP port: the queued foot shadows of the models before (nr.h) draw before this entry
+                    // PSP port: the queued foot shadows of the models before (nr.h) draw before this entry
+                    nr_shadow_flush();
                 }
                 p->func(p->data);
                 w->prev_kind = p->kind;

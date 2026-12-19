@@ -18,7 +18,7 @@ static void Pl11Init(cEm* em)
     StaFlagOff(pG, STA_CRITICAL);
 }
 
-// 2026-12-05: cSubAshley follows the PS2 pl11.rel (SNR2), because the partner archive em/pl11.drs
+// cSubAshley follows the PS2 pl11.rel (SNR2), because the partner archive em/pl11.drs
 // now comes from the PS2 pl11.dat (125 slots: body 4/5, head 9/8, hands 12..16 with texture 17,
 // effects 20, face shapes 111/112). The GC module (knight armour layout, effects 0x11, texture 5)
 // read the wrong slots: EspDataLoad "Invalid" and a model.cpp HALT on the first spawn.

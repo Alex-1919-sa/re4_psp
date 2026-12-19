@@ -45,7 +45,7 @@ void testDressMoveAda(cModel* pl, CLOTH_INFO* c);
 void testHairSetAda(cModel* pl, CLOTH_INFO* c);
 void testHairMoveAda(cModel* pl, CLOTH_INFO* c);
 
-// leonHair / leonJacket: PS2 tables (SLUS_211.34 fn_00249938 / fn_00249a68, 2026-12-04). The PS2 skeleton has 5 hair
+// leonHair / leonJacket: PS2 tables (SLUS_211.34 fn_00249938 / fn_00249a68). The PS2 skeleton has 5 hair
 // joints (64-68) and a 7-joint jacket tail (69-75, a ring of left neighbours); the GC tables (hair 65-85, jacket 86-109)
 // moved the wrong joints on PS2 models (hair "tentacles").
 u8 leonHairP[5] = {64, 65, 66, 67, 68};

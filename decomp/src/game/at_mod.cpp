@@ -110,11 +110,11 @@ void YarareAddCube(cEm* em, YARARE_INFO* box, f32 x, f32 y, f32 z, f32 w, f32 h,
 // body's world position (m_flag 0x200, non-zero radius), pushes `em` against every other
 // character and then every object (__em_at_core), stores the old positions and recomputes the
 // parts world positions. A body without collision only marks m_stat bit0.
-// PSP (2026-11-13): the active characters and objects are collected into arrays. EmAtCheck runs for every
+// PSP: the active characters and objects are collected into arrays. EmAtCheck runs for every
 // character and walked both active lists three times (village: 50 characters, 246 objects, none collidable): ~22k list
 // nodes a frame, 9 % of the device frame (dev_27). The collidable ones (the original's test) are kept; the arrays are
 // rebuilt each frame and when any list link or head changes (re4_unit_link_gen), and each call tests them again. A unit
-// that turns collidable later in the frame joins the next frame. 2026-11-20: the be_flag filter is gone (not in the
+// that turns collidable later in the frame joins the next frame. the be_flag filter is gone (not in the
 // original; enemies were seen inside Leon), and every active unit in the arrays cost 6.5 ms on the device (dev_147).
 // Over AT_MAX of a kind: the old walk.
 #define AT_MAX 512

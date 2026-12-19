@@ -23,6 +23,8 @@ Measured on a PSP-2000, 2026-12-19:
 
 - Not played from start to end: doors, events and bosses past the first chapters are untested in sequence.
 - Separate Ways: the rooms load, the story code is missing.
+- Rare full freeze of the PSP while it changes rooms (4 in about 300 room changes: into r209, r11f, r316 and r31d; the same rooms load
+  in other runs). The console does not react. The last log line is always the end of the new room's file read. Cause unknown.
 - About 1 MB of the PSP's memory is free in the worst rooms (r101, r201, r227, r31c).
 - r206: one object is missing (obm5500, `Event::GetMod : mod failed`).
 - r10d: the boat's sound after getting off has a fix that nobody has listened to yet.

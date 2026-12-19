@@ -54,7 +54,7 @@ void LightSetInit()
     GXInitLightAttn(&lightObjBlack, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
 }
 
-// PSP native lights (2026-11-13): the same per-type brightness / attenuation as the GX path below,
+// PSP native lights: the same per-type brightness / attenuation as the GX path below,
 // written in world space straight into the glue (one call per model, no GX light objects, no view round trip).
 struct NatLight {
     f32 pos[3], dir[3], a[3], k[3];
@@ -62,7 +62,7 @@ struct NatLight {
 };
 extern "C" int glue_nat_light(void);
 extern "C" void glue_lights_native(const NatLight* l, u32 mask, const f32 v[3][4], GXColor amb, GXColor mat, int selflit);
-extern "C" NatLight* glue_nat_lights(void);   // 2026-11-21: written in place (no copy of 8 lights per model)
+extern "C" NatLight* glue_nat_lights(void);   // written in place (no copy of 8 lights per model)
 
 // Brightness with the radius fade (types 0, 2, 3, 5, 6); `edge` is the fade width, `far` the value past the range.
 static f32 natFade(cLight* l, const Vec* p, f32 edge, f32 far)
@@ -101,12 +101,12 @@ static void natSpot(NatLight* o, f32 cut)
 extern "C" u32 re4_r2off;
 extern "C" int glue_scenelight_ambient;
 extern "C" int glue_baked_off;
-// PS2 rooms (ps2body.bake_cut, 2026-12-04): the cut's lights reduced offline to one per EnableMask bit, stored in the
+// PS2 rooms (ps2body.bake_cut): the cut's lights reduced offline to one per EnableMask bit, stored in the
 // cLightEnv pad at 0x50 ("BKL1", 8 x 16 bytes). Non-null when the current cut carries them.
 const u8* LightBakedEnv()
 {
     const u8* bk = (const u8*) LightMgr.getEnvPtr() + 0x50;
-    // 2026-12-07: not in the sub screen (codec, inventory): its models have their own lights (sscrnLightCreate)
+    // not in the sub screen (codec, inventory): its models have their own lights (sscrnLightCreate)
     return !glue_baked_off && !StaFlagChk(pG, STA_SUB_SCRN) && bk[0] == 'B' && bk[1] == 'K' && bk[2] == 'L' && bk[3] == '1' ? bk : 0;
 }
 
@@ -124,7 +124,7 @@ static void natLightBaked(cModel* pMod, const u8* bk, NatLight* lo, u32* pmask, 
         f32 q[3] = {d[0] * 30.5f, d[1] * 30.5f, d[2] * 30.5f};   // x 1e6 / 32767, as the type 5 Pos
         if (e[9] & 1) {
             f32 (*v)[4] = pG->Camera.v_mat;
-            q[0] = -q[0];   // the PS2's mirrored camera x, as in natLightCompute case 5 (2026-12-19)
+            q[0] = -q[0];   // the PS2's mirrored camera x, as in natLightCompute case 5
             f32 r[3] = {v[0][0] * q[0] + v[1][0] * q[1] + v[2][0] * q[2], v[0][1] * q[0] + v[1][1] * q[1] + v[2][1] * q[2],
                         v[0][2] * q[0] + v[1][2] * q[1] + v[2][2] * q[2]};
             q[0] = r[0]; q[1] = r[1]; q[2] = r[2];
@@ -163,7 +163,7 @@ static void natLightCompute(cModel* pMod, u32* pmask, GXColor* pamb, GXColor* pm
 
     /* Opt-in quality cut: static scenery receives the room ambient only. ModelTrans skips
      * LightMgr.setModel2 for these models, so don't inspect their stale light pointers. */
-    // 2026-12-07: not in the sub screen: the codec heads and the inventory models are kindid 2 too and lost their own
+    // not in the sub screen: the codec heads and the inventory models are kindid 2 too and lost their own
     // lights (sscrnLightCreate) to the scenery ambient (codec faces mean 27 vs 80 with the GX light path)
     if (pMod->kindid == 2 && !StaFlagChk(pG, STA_SUB_SCRN) && (glue_scenelight_ambient || (data->flags & 0x08000000))) {   // + PS2 baked colours (unlit)
         int selflit = !!(data->flags & 0x40000000);
@@ -185,11 +185,11 @@ static void natLightCompute(cModel* pMod, u32* pmask, GXColor* pamb, GXColor* pm
         return;
     }
 
-    // 2026-12-18: characters (kindid 0: lightSetEm still picks their lights) take the game's own lights below, not the baked
+    // characters (kindid 0: lightSetEm still picks their lights) take the game's own lights below, not the baked
     // one: bake_cut leaves zone lights out (r202's moon, radius 48174 < ZONE_R: Leon a silhouette) and folds point lights
     // (torches) into the ambient. r2off bit 0x20000000: baked for them too (old).
     const u8* bk = LightBakedEnv();
-    // 2026-12-19: every other lit model too (weapons, doors, crates): the baked light misses the lights limited to a zone, the gun
+    // every other lit model too (weapons, doors, crates): the baked light misses the lights limited to a zone, the gun
     // was black in r202, r204, r216
     if (bk && (re4_r2off & 0x20000000)) {
         natLightBaked(pMod, bk, lo, pmask, pamb, pmat, pself);
@@ -277,7 +277,7 @@ static void natLightCompute(cModel* pMod, u32* pmask, GXColor* pamb, GXColor* pm
             LIT_TYPE05_FREE* sp = &l->dir;
             Vec q;
             if (sp->Flag & 1) {   // camera-space direction: the inverse camera rotation is its transpose (no PSMTXInverse per light)
-                // 2026-12-19: x mirrored. The PS2 camera's up is (0, -1, 0): its view x runs left, y down, and its type 5
+                // x mirrored. The PS2 camera's up is (0, -1, 0): its view x runs left, y down, and its type 5
                 // (0x27f420) turns only y back. The PS2 data is made for that (r40b, r105, r30b: Leon lit from the other side)
                 f32 (*v)[4] = pG->Camera.v_mat;
                 f32 sx = -sp->Pos.x;

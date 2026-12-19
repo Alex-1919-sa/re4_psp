@@ -479,7 +479,7 @@ void Light00_Move(cLight* pLi)
 // Picks the lights for a model: every alive, enabled light (EnableMask vs LightInfo.EnableMask, kind
 // on, not a foot-shadow type 4, SelectMask bit, non-black colour, volume hit test) up to 8, stored in
 // LightInfo.pLight; during an event only lights on event-flagged parents.
-// PSP port (2026-11-21, docs/profile.md P2): the lights that pass the model-independent tests (alive, not a foot-shadow
+// PSP port (docs/profile.md P2): the lights that pass the model-independent tests (alive, not a foot-shadow
 // light, kind on, non-black) are gathered once per frame into a small table; each model then scans only those, in
 // index order (setModel2 read ~3 cache lines of every light for every model: 42 D-misses a call, 152 calls a frame).
 // The tests are pure, so the order of the checks does not change the result. ltabv.txt: every call compared with the
@@ -487,11 +487,11 @@ void Light00_Move(cLight* pLi)
 extern "C" u32 glue_frames_presented;
 extern "C" int glue_ltab_verify;
 extern "C" u32 re4_r2off;   // r2off.txt bit 0x1: up to 8 lights a model (GC) instead of 4 (PS2 setModel2 0x223BA0)
-// 2026-11-28: World / Radius copied too (lightHitCheck's light-side reads, two lines of each cLight a model; lights move in LightMove,
+// World / Radius copied too (lightHitCheck's light-side reads, two lines of each cLight a model; lights move in LightMove,
 // before the trans phase). r2off bit 0x800000: read from the light (old). ltabv.txt also counts copies that differ from the light.
 struct LTabEnt { cLight* l; u16 i; u8 EnableMask, Attribute; Vec World; f32 Radius; };
 static u32 s_ltab_stale;
-static LTabEnt s_ltab[128];   // 2026-11-27: any nArray (r100 / r103 have more than 64 works; the full scan was 7 % of r103)
+static LTabEnt s_ltab[128];   // any nArray (r100 / r103 have more than 64 works; the full scan was 7 % of r103)
 static u32 s_ltab_over, s_ltab_logged, s_ltab_n, s_ltab_frame = 0xFFFFFFFF, s_ltab_gframe, s_ltab_arr, s_ltab_bad;   // rebuilt when a frame is presented or the game frame counts on
 static void setModel2_full(cLightMgr* mgr, cModel* pMod);
 // lightHitCheckSphere / lightHitCheckBBox on the table's copy of the light (same expressions)
@@ -597,7 +597,7 @@ void cLightMgr::setModel2(cModel* pMod)
         pMod->LightInfo.pLight[n] = l;
         n++;
         if (n == 4 && !(re4_r2off & 1) && !glue_ltab_verify) {
-            break;   // PSP port (2026-11-27): PS2 keeps the first four in index order (its VU1 programs light with 4; the GE has 4)
+            break;   // PSP port: PS2 keeps the first four in index order (its VU1 programs light with 4; the GE has 4)
         }
     }
     if (glue_ltab_verify && memcmp(ref, pMod->LightInfo.pLight, sizeof ref) && s_ltab_bad++ < 20) {
@@ -1059,12 +1059,12 @@ extern "C" { f32 re4_cs_fac[2] = {2.0f, 2.0f}; }   // TevScaleGroup 0 / 1: PS2 c
 int cLightMgr::setEnv(cLightEnv* pLe, int hokan)
 {
 #ifdef __psp__
-    {   // PSP port (2026-12-18): baked room colours carry the LIT's largest PS2 colour factor (ps2body PS2_FACTOR); pad 0x4C =
+    {   // PSP port: baked room colours carry the LIT's largest PS2 colour factor (ps2body PS2_FACTOR); pad 0x4C =
         // this cut's tev_scale value + 1, 0x4D = the baked one's + 1. nr.h draws them doubled with the ambient = the ratio
         static const f32 fac[6] = {1.0f, 2.0f, 4.0f, 0.5f, 0.75f, 1.5f};
         const u8* e = (const u8*)pLe;
         re4_bake_l = e[0x4C] && e[0x4D] && e[0x4C] <= 6 && e[0x4D] <= 6 ? fac[e[0x4C] - 1] / fac[e[0x4D] - 1] : 0.0f;
-        for (int i = 0; i < 2; i++) {   // 2026-12-19: pad 0x4C / 0x4E = group 0 / 1 value + 1; without: half the GC scale
+        for (int i = 0; i < 2; i++) {   // pad 0x4C / 0x4E = group 0 / 1 value + 1; without: half the GC scale
             u8 v = e[0x4C + 2 * i];
             re4_cs_fac[i] = v && v <= 6 ? fac[v - 1] : 0.5f * (f32)(1 << (pLe->tev_scale[i] & 3));
         }

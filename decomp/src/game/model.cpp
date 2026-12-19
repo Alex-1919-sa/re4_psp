@@ -593,7 +593,7 @@ void cModel::partsWorldCalc()
     Motion.Pos_world = pos;
 }
 
-// PSP port 2026-12-16 (P1, staticoff 4): the world pass motionPose runs before InverseKinematics. The IK reads only its
+// PSP port (P1, staticoff 4): the world pass motionPose runs before InverseKinematics. The IK reads only its
 // chains (a root with motParts flag 4 and not 0x80, plus the three parts after it in the list) and the matrices of
 // their parents. Those parts and their ancestors get the full update; every other part only loses its addRot flag
 // (0x40000000), as updatePartWorld would clear it. The full partsWorldCalc after the IK writes the rest.

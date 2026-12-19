@@ -161,7 +161,7 @@ void Snd_str_get_now_play_nbl(SND_STR* str)
     if (str->now_play_idx == -1) {
         return;
     }
-    // PSP port 2026-12-16: halves read one by one (unaligned u32 read, see seCtrlPauseOn_sub in snd_iss2.cpp)
+    // PSP port: halves read one by one (unaligned u32 read, see seCtrlPauseOn_sub in snd_iss2.cpp)
     cur = (u32) str->ax_voice_l->pb.addr.currentAddressHi << 16 | str->ax_voice_l->pb.addr.currentAddressLo;
     str->aram_nbl = cur - str->ar_buff_nbl_l;
     str->old_play_idx = str->now_play_idx;

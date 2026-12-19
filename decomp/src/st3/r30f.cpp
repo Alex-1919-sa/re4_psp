@@ -1,6 +1,6 @@
 #include "types.h"
 
-// PSP port (PS2 room data, 2026-12-04): the PS2 archive puts the models and motions first (CAM at 0x29): the
+// PSP port (PS2 room data): the PS2 archive puts the models and motions first (CAM at 0x29): the
 // collision table 5 is 0x2A, every index from 0x1F up is GC - 0x1B (st3_1.rel 0x8490-0xc530)
 #include "main_mem.h"
 #include "st_room.h"

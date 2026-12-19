@@ -1,10 +1,11 @@
-/* gx_imm.h: part of gx.c (#included there; shares its statics). Split 2026-11-26 to keep gx.c readable. */
-/* ------------------------------------------------------------------ immediate path (restored 2026-11-19)
- * GXBegin batches (2D: manual, HUD, codec frame, text; screen filters, effects, shadows): the vertices the game writes to
- * the FIFO are captured big-endian (psp_prelude.h re4_wg), decoded here with the CPU position matrix, the TEV reduced to
- * texture x one colour, drawn with the GE's 3D transform (VIEW, MODEL identity). Textures: the offline GE data only
- * (tex_bind_pair / tex_bind_native); a texture without one is counted (imm: line) and the batch is not drawn. */
-#define GE_IMM_NO_VTX                           /* gx.c has GeVtx */
+/* gx_imm.h: part of gx.c (#included there; shares its statics). Split to keep gx.c readable. */
+/* ------------------------------------------------------------------ immediate path
+ * GXBegin batches (2D: manual, HUD, codec frame, text; screen filters, effects, shadows): the vertices the game writes
+ * to the FIFO are captured big-endian (psp_prelude.h re4_wg), decoded here with the CPU position matrix, the TEV
+ * reduced to texture x one colour, drawn with the GE's 3D transform (VIEW, MODEL identity). Textures: the offline GE
+ * data only (tex_bind_pair / tex_bind_native); a texture without one is counted (imm: line) and the batch is not drawn.
+ */
+#define GE_IMM_NO_VTX /* gx.c has GeVtx */
 #include "ge_imm.h"
 #define IMM_CAP_LO (480 * 272 / 4)
 #define IMM_CAP_HI (480 * 272 * 3 / 5)
@@ -12,11 +13,15 @@ static u32 imm_folded, imm_capped;
 u32 imm_fill[3];
 static u32 imm_draws, imm_verts, imm_texmiss, imm_bad, imm_us, imm_copyskip;
 
-/* binds texture t (mask mk, alpha from the texture when tcc) for immediate draws: 1, or -1 (no GE texture: skip the draw) */
+/* binds texture t (mask mk, alpha from the texture when tcc) for immediate draws: 1, or -1 (no GE texture: skip the
+ * draw) */
 static int imm_bind(const TexObj *t, const TexObj *mk, int tcc)
 {
-    if (!t || !t->img) return -1;
-    if (t->img == cp_owner && st_frames - cp_frame < 2) {   /* the EFB copy made this (or the last) frame: the VRAM target */
+    if (!t || !t->img) {
+        return -1;
+    }
+    /* the EFB copy made this (or the last) frame: the VRAM target */
+    if (t->img == cp_owner && st_frames - cp_frame < 2) {
         sceGuEnable(GU_TEXTURE_2D);
         ge_tex_mode(GU_PSM_5650, 0, 0);
         tex_img(0, 256, 256, CP_STRIDE, (void *)(0x04000000u + cp_off));
@@ -26,18 +31,29 @@ static int imm_bind(const TexObj *t, const TexObj *mk, int tcc)
         sceGuTexWrap(GU_CLAMP, GU_CLAMP);
         sceGuTexScale((f32)CP_W / 256, (f32)CP_H / 256);
         sceGuTexOffset(0.0f, 0.0f);
-        imm_tex_ok = 0; ge_clut = 0;
+        imm_tex_ok = 0;
+        ge_clut = 0;
         return 1;
     }
-    for (int i = 0; i < 8 && copy_dst[i]; i++)   /* an EFB copy (never made): stale memory, the draw is skipped (screen blur / glow passes, 2026-11-20) */
-        if (copy_dst[i] == t->img && st_frames - copy_frame[i] < 4) { imm_copyskip++; return -1; }
-    static TexObj lt, lm; static int ltcc = -1;
-    if (imm_tex_ok && eqw(&lt, t, sizeof lt) && (mk ? eqw(&lm, mk, sizeof lm) : !lm.img) && ltcc == tcc) return 1;
-    vt_imm = 1;                                 /* VRAM: the immediate path's own ring (vram_imm) */
+    /* an EFB copy (never made): stale memory, the draw is skipped (screen blur / glow passes) */
+    for (int i = 0; i < 8 && copy_dst[i]; i++) {
+        if (copy_dst[i] == t->img && st_frames - copy_frame[i] < 4) {
+            imm_copyskip++;
+            return -1;
+        }
+    }
+    static TexObj lt, lm;
+    static int ltcc = -1;
+    if (imm_tex_ok && eqw(&lt, t, sizeof lt) && (mk ? eqw(&lm, mk, sizeof lm) : !lm.img) && ltcc == tcc) {
+        return 1;
+    }
+    vt_imm = 1; /* VRAM: the immediate path's own ring (vram_imm) */
     int okb = (mk && mk->img && tex_bind_pair(t, mk)) || tex_bind_native(t) || tex_bind_side(t);
     vt_imm = 0;
     if (!okb) {
-        if (imm_texmiss++ < 8) glue_log("imm: no GE texture: fmt %d %dx%d img %08x\n", t->fmt, t->w, t->h, (u32)t->img);
+        if (imm_texmiss++ < 8) {
+            glue_log("imm: no GE texture: fmt %d %dx%d img %08x\n", t->fmt, t->w, t->h, (u32)t->img);
+        }
         return -1;
     }
     sceGuEnable(GU_TEXTURE_2D);
@@ -46,179 +62,354 @@ static int imm_bind(const TexObj *t, const TexObj *mk, int tcc)
     sceGuTexWrap(t->ws == 0 ? GU_CLAMP : GU_REPEAT, t->wt == 0 ? GU_CLAMP : GU_REPEAT);
     sceGuTexScale((f32)t->w / pow2(t->w), (f32)t->h / pow2(t->h));
     sceGuTexOffset(0.0f, 0.0f);
-    lt = *t; if (mk) lm = *mk; else memset(&lm, 0, sizeof lm); ltcc = tcc; imm_tex_ok = 1;
+    lt = *t;
+    if (mk) {
+        lm = *mk;
+    } else {
+        memset(&lm, 0, sizeof lm);
+    }
+    ltcc = tcc;
+    imm_tex_ok = 1;
     return 1;
 }
-/* the first draw of a frame opens it (swap_now waits for the last frame): that wait is not immediate-path time (imm: us) */
+/* the first draw of a frame opens it (swap_now waits for the last frame): that wait is not immediate-path time (imm:
+ * us) */
 static void imm_frame_begin(void)
 {
     u32 t = !frame_open && imm_timing ? sceKernelGetSystemTimeLow() : 0;
-    clear_defer = 1; frame_begin(); clear_defer = 0;
-    if (t) imm_us -= sceKernelGetSystemTimeLow() - t;
+    clear_defer = 1;
+    frame_begin();
+    clear_defer = 0;
+    if (t) {
+        imm_us -= sceKernelGetSystemTimeLow() - t;
+    }
 }
 static void bat_flush(void);
-static void imm_forget(void)                    /* the native paths set their own state again */
+static void imm_forget(void) /* the native paths set their own state again */
 {
-    bat_flush();                                /* the open ge_imm batch is drawn before them */
-    mesh_forget(); model_shadow_ok = 0; mtx_epoch++;
+    bat_flush(); /* the open ge_imm batch is drawn before them */
+    mesh_forget();
+    model_shadow_ok = 0;
+    mtx_epoch++;
     imm_state_ok = imm_tex_ok = 0;
 }
 static GeMode ge_ml;
-static int ge_ml_ok;                            /* the GE holds ge_ml */
+static int ge_ml_ok; /* the GE holds ge_ml */
 static void imm_enter(void)
 {
-    if (nr_bbq_n) nr_bb_flush();
-    if (imm_state_ok) return;                   /* the first of a run of immediate draws: the native paths left their state */
-    ge_ml_ok = 0;                               /* their blend / depth / alpha test / mask too (ge_mode_set sends it all) */
+    if (nr_bbq_n) {
+        nr_bb_flush();
+    }
+    /* the first of a run of immediate draws: the native paths left their state */
+    if (imm_state_ok) {
+        return;
+    }
+    /* their blend / depth / alpha test / mask too (ge_mode_set sends it all) */
+    ge_ml_ok = 0;
     mesh_forget();
     ge_lit_off();
-    if (!ge_view_id) { ScePspFMatrix4 id; gumLoadIdentity(&id); sceGuSetMatrix(GU_VIEW, &id); ge_view_id = 1; }
-    ScePspFMatrix4 id; gumLoadIdentity(&id); sceGuSetMatrix(GU_MODEL, &id);
+    if (!ge_view_id) {
+        ScePspFMatrix4 id;
+        gumLoadIdentity(&id);
+        sceGuSetMatrix(GU_VIEW, &id);
+        ge_view_id = 1;
+    }
+    ScePspFMatrix4 id;
+    gumLoadIdentity(&id);
+    sceGuSetMatrix(GU_MODEL, &id);
     imm_state_ok = 1;
 }
-/* ------------------------------------------------------------------ GE-native immediate draws (ge_imm.h, 2026-11-26)
+/* ------------------------------------------------------------------ GE-native immediate draws (ge_imm.h)
  * Game code fills GE vertices; the state is the site's GeMode. Draws with the same mode and textures whose vertices
- * follow each other in the pool go out as one GE draw at the next other draw, GX call (GXC) or native draw (imm_forget). */
-#define GE_QMAX 256                             /* quads per draw (the index table) */
-#define GE_SCRATCH 4096                         /* vertices per call at most; a dropped draw is written here */
+ * follow each other in the pool go out as one GE draw at the next other draw, GX call (GXC) or native draw
+ * (imm_forget). */
+#define GE_QMAX 256 /* quads per draw (the index table) */
+/* vertices per call at most; a dropped draw is written here */
+#define GE_SCRATCH 4096
 static u16 ge_qidx[GE_QMAX * 6] __attribute__((aligned(16)));
 static GeVtx ge_scratch[GE_SCRATCH] __attribute__((aligned(16)));
-static struct { GeMode m; int prim, n, tex, mask; TexObj t, k; GeVtx *v; } bat;
+static struct {
+    GeMode m;
+    int prim, n, tex, mask;
+    TexObj t, k;
+    GeVtx *v;
+} bat;
 static void ge_mode_set(const GeMode *m)
-{ ge_ext_gen++;   /* nr_model_state: depth / fog / blend no longer known */
+{
+    ge_ext_gen++; /* nr_model_state: depth / fog / blend no longer known */
     if (!ge_ml_ok || m->op != ge_ml.op || m->src != ge_ml.src || m->dst != ge_ml.dst) {
         if (m->op) {
             static const u32 fix[2] = {0xFFFFFF, 0};
             int s = m->src >= GE_ONE ? GU_FIX : m->src, d = m->dst >= GE_ONE ? GU_FIX : m->dst;
             sceGuEnable(GU_BLEND);
-            sceGuBlendFunc(m->op - 1, s, d, m->src >= GE_ONE ? fix[m->src - GE_ONE] : 0, m->dst >= GE_ONE ? fix[m->dst - GE_ONE] : 0);
-        } else sceGuDisable(GU_BLEND);
+            sceGuBlendFunc(m->op - 1, s, d, m->src >= GE_ONE ? fix[m->src - GE_ONE] : 0,
+                           m->dst >= GE_ONE ? fix[m->dst - GE_ONE] : 0);
+        } else {
+            sceGuDisable(GU_BLEND);
+        }
     }
     if (!ge_ml_ok || m->zf != ge_ml.zf || (m->fl ^ ge_ml.fl) & GE_ZW) {
-        if (m->zf) { sceGuEnable(GU_DEPTH_TEST); sceGuDepthFunc(m->zf - 1); } else sceGuDisable(GU_DEPTH_TEST);
+        if (m->zf) {
+            sceGuEnable(GU_DEPTH_TEST);
+            sceGuDepthFunc(m->zf - 1);
+        } else {
+            sceGuDisable(GU_DEPTH_TEST);
+        }
         sceGuDepthMask(m->fl & GE_ZW ? GU_FALSE : GU_TRUE);
     }
     if (!ge_ml_ok || m->at != ge_ml.at || m->aref != ge_ml.aref) {
-        if (m->at) { sceGuEnable(GU_ALPHA_TEST); sceGuAlphaFunc(m->at - 1, m->aref, 0xFF); } else sceGuDisable(GU_ALPHA_TEST);
+        if (m->at) {
+            sceGuEnable(GU_ALPHA_TEST);
+            sceGuAlphaFunc(m->at - 1, m->aref, 0xFF);
+        } else {
+            sceGuDisable(GU_ALPHA_TEST);
+        }
     }
     if (!ge_ml_ok || (m->fl ^ ge_ml.fl) & (GE_CULL | GE_NOCOL | GE_AW)) {
-        if (m->fl & GE_CULL) { sceGuEnable(GU_CULL_FACE); sceGuFrontFace(cull_flip ? GU_CCW : GU_CW); } else sceGuDisable(GU_CULL_FACE);
-        sceGuPixelMask(m->fl & GE_NOCOL ? (m->fl & GE_AW ? 0x00FFFFFFu : 0xFFFFFFFFu) : m->fl & GE_AW ? 0 : 0xFF000000u);
+        if (m->fl & GE_CULL) {
+            sceGuEnable(GU_CULL_FACE);
+            sceGuFrontFace(cull_flip ? GU_CCW : GU_CW);
+        } else {
+            sceGuDisable(GU_CULL_FACE);
+        }
+        sceGuPixelMask(m->fl & GE_NOCOL ? (m->fl & GE_AW ? 0x00FFFFFFu : 0xFFFFFFFFu)
+                       : m->fl & GE_AW  ? 0
+                                        : 0xFF000000u);
     }
-    if (m->fl & GE_FOG && fog_on && proj_type == 0) {   /* the room's fog, every time (it moves with the camera) */
+    /* the room's fog, every time (it moves with the camera) */
+    if (m->fl & GE_FOG && fog_on && proj_type == 0) {
         int ramp = m->zf && m->fl & GE_ZW;
-        sceGuEnable(GU_FOG); sceGuFog(ramp ? fog_gs : fog_s, ramp ? fog_ge : fog_e, m->op == 1 && m->dst == GE_ONE ? 0 : fog_col);   /* additive: to black */
-    } else if (!ge_ml_ok || ge_ml.fl & GE_FOG) sceGuDisable(GU_FOG);
-    ge_ml = *m; ge_ml_ok = 1;
-    st_shadow_ok = 0;                           /* apply_state sends its whole state again */
+        /* additive: to black */
+        sceGuEnable(GU_FOG);
+        sceGuFog(ramp ? fog_gs : fog_s, ramp ? fog_ge : fog_e, m->op == 1 && m->dst == GE_ONE ? 0 : fog_col);
+    } else if (!ge_ml_ok || ge_ml.fl & GE_FOG) {
+        sceGuDisable(GU_FOG);
+    }
+    ge_ml = *m;
+    ge_ml_ok = 1;
+    st_shadow_ok = 0; /* apply_state sends its whole state again */
 }
 /* GE_CAP: a blended 3D quad over a quarter of the screen (smoke or fire at the camera) fades out by IMM_CAP_HI. The GE
  * fills ~1 pixel a clock; the GameCube had 4. Alpha blends fade by alpha, additive by colour. */
 static void ge_cap(GeVtx *v, int n, const GeMode *m)
 {
-    if (!band_now || proj_type != 0) return;    /* gameplay frames only (not codec, menus) */
+    if (!band_now || proj_type != 0) {
+        return; /* gameplay frames only (not codec, menus) */
+    }
     int alpha = m->src == GE_F_SA, add = m->src == GE_ONE && m->dst == GE_ONE;
     for (int q = 0; q + 3 < n; q += 4) {
         GeVtx *p = v + q;
         f32 x0 = 2, y0 = 2, x1 = -2, y1 = -2;
         for (int i = 0; i < 4; i++) {
             f32 w = -p[i].z;
-            if (w <= 0.01f) { x0 = y0 = -1; x1 = y1 = 1; break; }
-            f32 rw = 1.0f / w;   /* 2026-11-27: one divide per corner, not two */
-            f32 sx = (proj[0][0] * p[i].x + proj[0][2] * p[i].z + proj[0][3]) * rw, sy = (proj[1][1] * p[i].y + proj[1][2] * p[i].z + proj[1][3]) * rw;
-            if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
+            if (w <= 0.01f) {
+                x0 = y0 = -1;
+                x1 = y1 = 1;
+                break;
+            }
+            f32 rw = 1.0f / w; /* one divide per corner, not two */
+            f32 sx = (proj[0][0] * p[i].x + proj[0][2] * p[i].z + proj[0][3]) * rw,
+                sy = (proj[1][1] * p[i].y + proj[1][2] * p[i].z + proj[1][3]) * rw;
+            if (sx < x0) {
+                x0 = sx;
+            }
+            if (sx > x1) {
+                x1 = sx;
+            }
+            if (sy < y0) {
+                y0 = sy;
+            }
+            if (sy > y1) {
+                y1 = sy;
+            }
         }
-        if (x0 < -1) x0 = -1; if (y0 < -1) y0 = -1; if (x1 > 1) x1 = 1; if (y1 > 1) y1 = 1;
+        if (x0 < -1) {
+            x0 = -1;
+        }
+        if (y0 < -1) {
+            y0 = -1;
+        }
+        if (x1 > 1) {
+            x1 = 1;
+        }
+        if (y1 > 1) {
+            y1 = 1;
+        }
         u32 px = x1 > x0 && y1 > y0 ? (u32)((x1 - x0) * (y1 - y0) * 0.25f * 480 * 272) : 0;
         imm_fill[0] += px;
-        if ((gx_dbg & 0x20) && px > 480 * 272 / 16 && st_frames % 120 == 7) {   /* gxdbg 20: the big particle quads (fill work) */
+        /* gxdbg 20: the big particle quads (fill work) */
+        if ((gx_dbg & 0x20) && px > 480 * 272 / 16 && st_frames % 120 == 7) {
             f32 u0 = 9, v0 = 9, u1 = -9, v1 = -9;
-            for (int i = 0; i < 4; i++) { if (p[i].u < u0) u0 = p[i].u; if (p[i].u > u1) u1 = p[i].u; if (p[i].v < v0) v0 = p[i].v; if (p[i].v > v1) v1 = p[i].v; }
-            glue_log("bigq: px %u key %08x %ux%u fmt %u uv %.3f %.3f %.3f %.3f blend %d %d a %u\n", px, bat.tex ? bat.t.key : 0,
-                     bat.t.w, bat.t.h, bat.t.fmt, u0, v0, u1, v1, m->src, m->dst, p[0].c >> 24);
+            for (int i = 0; i < 4; i++) {
+                if (p[i].u < u0) {
+                    u0 = p[i].u;
+                }
+                if (p[i].u > u1) {
+                    u1 = p[i].u;
+                }
+                if (p[i].v < v0) {
+                    v0 = p[i].v;
+                }
+                if (p[i].v > v1) {
+                    v1 = p[i].v;
+                }
+            }
+            glue_log("bigq: px %u key %08x %ux%u fmt %u uv %.3f %.3f %.3f %.3f blend %d %d a %u\n", px,
+                     bat.tex ? bat.t.key : 0, bat.t.w, bat.t.h, bat.t.fmt, u0, v0, u1, v1, m->src, m->dst,
+                     p[0].c >> 24);
         }
-        if (px <= IMM_CAP_LO || !(alpha || add)) continue;
-        imm_fill[2]++; imm_capped++;
+        if (px <= IMM_CAP_LO || !(alpha || add)) {
+            continue;
+        }
+        imm_fill[2]++;
+        imm_capped++;
         f32 k = (f32)(IMM_CAP_HI - (s32)px) / (f32)(IMM_CAP_HI - IMM_CAP_LO);
-        if (k <= 0.0f) { for (int i = 1; i < 4; i++) p[i] = p[0]; imm_fill[0] -= px; continue; }   /* degenerate: no fill (not counted: 2026-11-27) */
+        /* degenerate: no fill (not counted) */
+        if (k <= 0.0f) {
+            for (int i = 1; i < 4; i++) {
+                p[i] = p[0];
+            }
+            imm_fill[0] -= px;
+            continue;
+        }
         for (int i = 0; i < 4; i++) {
             u32 c = p[i].c;
             p[i].c = alpha ? (c & 0xffffffu) | (u32)((c >> 24) * k) << 24
-                           : (c & 0xff000000u) | (u32)((c & 255) * k) | (u32)(((c >> 8) & 255) * k) << 8 | (u32)(((c >> 16) & 255) * k) << 16;
+                           : (c & 0xff000000u) | (u32)((c & 255) * k) | (u32)(((c >> 8) & 255) * k) << 8 |
+                                 (u32)(((c >> 16) & 255) * k) << 16;
         }
     }
 }
 static void bat_flush(void)
 {
-    if (!bat.n) return;
+    if (!bat.n) {
+        return;
+    }
     int n = bat.n;
     bat.n = 0;
     u32 t0 = imm_timing ? sceKernelGetSystemTimeLow() : 0;
-    if (bat.m.fl & GE_CAP) ge_cap(bat.v, n, &bat.m);
+    if (bat.m.fl & GE_CAP) {
+        ge_cap(bat.v, n, &bat.m);
+    }
     imm_enter();
-    if (proj_dirty | vp_dirty) apply_view_slow();
+    if (proj_dirty | vp_dirty) {
+        apply_view_slow();
+    }
     ge_mode_set(&bat.m);
     if (bat.tex) {
-        if (imm_bind(&bat.t, bat.mask ? &bat.k : 0, 1) < 0) return;
-        sceGuTexFunc(bat.m.tfx & 7, (bat.m.tfx >> 3 & 1) | (bat.m.tfx & GE_DBL) << 4);   /* bit 16 of the command: colour doubling */
-    } else { sceGuDisable(GU_TEXTURE_2D); imm_tex_ok = 0; }
+        if (imm_bind(&bat.t, bat.mask ? &bat.k : 0, 1) < 0) {
+            return;
+        }
+        /* bit 16 of the command: colour doubling */
+        sceGuTexFunc(bat.m.tfx & 7, (bat.m.tfx >> 3 & 1) | (bat.m.tfx & GE_DBL) << 4);
+    } else {
+        sceGuDisable(GU_TEXTURE_2D);
+        imm_tex_ok = 0;
+    }
     gsig_kind(4);
     const int vt = GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D;
-    if (bat.prim == GE_QUADS)
-        for (int i = 0; i < n / 4; i += GE_QMAX)   /* the index table covers GE_QMAX quads */
-            sceGuDrawArray(GU_TRIANGLES, vt | GU_INDEX_16BIT, (n / 4 - i < GE_QMAX ? n / 4 - i : GE_QMAX) * 6, ge_qidx, bat.v + i * 4);
-    else sceGuDrawArray(bat.prim, vt, n, 0, bat.v);
-    imm_draws++; imm_verts += n;
-    if (t0) imm_us += sceKernelGetSystemTimeLow() - t0;
+    if (bat.prim == GE_QUADS) {
+        for (int i = 0; i < n / 4; i += GE_QMAX) { /* the index table covers GE_QMAX quads */
+            sceGuDrawArray(GU_TRIANGLES, vt | GU_INDEX_16BIT, (n / 4 - i < GE_QMAX ? n / 4 - i : GE_QMAX) * 6, ge_qidx,
+                           bat.v + i * 4);
+        }
+    } else {
+        sceGuDrawArray(bat.prim, vt, n, 0, bat.v);
+    }
+    imm_draws++;
+    imm_verts += n;
+    if (t0) {
+        imm_us += sceKernelGetSystemTimeLow() - t0;
+    }
 }
 void ge_imm_flush(void) { bat_flush(); }
-void ge_imm_tlut(const void *t, int slot) { if (!eqw(&tluts[slot], t, sizeof(TlutObj))) GXLoadTlut((void *)t, slot); }
+void ge_imm_tlut(const void *t, int slot)
+{
+    if (!eqw(&tluts[slot], t, sizeof(TlutObj))) {
+        GXLoadTlut((void *)t, slot);
+    }
+}
 GeVtx *ge_imm(const GeMode *m, int prim, int n, const void *tex, const void *mask)
 {
-    if (n <= 0 || n > GE_SCRATCH || (gx_dbg & 0x10) || nr_idp_on) return ge_scratch;   /* gxdbg 10: no immediate draws */
-    u32 t0 = imm_timing ? sceKernelGetSystemTimeLow() : 0;
-    if (!ge_qidx[1]) for (int i = 0; i < GE_QMAX; i++) {
-        u16 *q = ge_qidx + i * 6, b = (u16)(i * 4);
-        q[0] = b; q[1] = b + 1; q[2] = b + 2; q[3] = b; q[4] = b + 2; q[5] = b + 3;
+    /* gxdbg 10: no immediate draws */
+    if (n <= 0 || n > GE_SCRATCH || (gx_dbg & 0x10) || nr_idp_on) {
+        return ge_scratch;
     }
-    if (m->fl & GE_NT) tex = mask = 0;
+    u32 t0 = imm_timing ? sceKernelGetSystemTimeLow() : 0;
+    if (!ge_qidx[1]) {
+        for (int i = 0; i < GE_QMAX; i++) {
+            u16 *q = ge_qidx + i * 6, b = (u16)(i * 4);
+            q[0] = b;
+            q[1] = b + 1;
+            q[2] = b + 2;
+            q[3] = b;
+            q[4] = b + 2;
+            q[5] = b + 3;
+        }
+    }
+    if (m->fl & GE_NT) {
+        tex = mask = 0;
+    }
     u32 sz = (u32)n * sizeof(GeVtx);
-    int same = bat.n && prim == bat.prim && (prim == GE_QUADS || prim == GE_TRIS || prim == GE_LINES || prim == GE_POINTS || prim == GE_SPRITES) &&
+    int same = bat.n && prim == bat.prim &&
+               (prim == GE_QUADS || prim == GE_TRIS || prim == GE_LINES || prim == GE_POINTS || prim == GE_SPRITES) &&
                eqw(m, &bat.m, sizeof *m) && !tex == !bat.tex && !mask == !bat.mask &&
                (!tex || eqw(tex, &bat.t, sizeof bat.t)) && (!mask || eqw(mask, &bat.k, sizeof bat.k)) &&
                (u8 *)(bat.v + bat.n) == vpool[cur_list] + vp_used && (prim != GE_QUADS || (bat.n + n) / 4 <= GE_QMAX) &&
-               (u32)sceGuCheckList() + 66 * 1024 <= sizeof gelist[0];   /* ge_room below cannot restart the list under the batch */
-    if (!same) bat_flush();
+               /* ge_room below cannot restart the list under the batch */
+               (u32)sceGuCheckList() + 66 * 1024 <= sizeof gelist[0];
+    if (!same) {
+        bat_flush();
+    }
     imm_frame_begin();
-    if (clear_pending) frame_clear();
+    if (clear_pending) {
+        frame_clear();
+    }
     if (!ge_room(1024) || vp_used + ((sz + 15) & ~15u) > VP_CAP) {
         static int w;
-        if (!w++) glue_log("imm: ge_imm: no room for %d vertices (pool %u)\n", n, vp_used);
+        if (!w++) {
+            glue_log("imm: ge_imm: no room for %d vertices (pool %u)\n", n, vp_used);
+        }
         return ge_scratch;
     }
     imm_enter();
     GeVtx *v = ge_vmem(sz);
-    if (same) bat.n += n;
-    else {
-        bat.m = *m; bat.prim = prim; bat.n = n; bat.v = v;
-        bat.tex = tex != 0; bat.mask = mask != 0;
-        if (tex) bat.t = *(const TexObj *)tex;
-        if (mask) bat.k = *(const TexObj *)mask;
+    if (same) {
+        bat.n += n;
+    } else {
+        bat.m = *m;
+        bat.prim = prim;
+        bat.n = n;
+        bat.v = v;
+        bat.tex = tex != 0;
+        bat.mask = mask != 0;
+        if (tex) {
+            bat.t = *(const TexObj *)tex;
+        }
+        if (mask) {
+            bat.k = *(const TexObj *)mask;
+        }
     }
-    imm_pend = 1;                               /* the next GX call draws it */
-    if (t0) imm_us += sceKernelGetSystemTimeLow() - t0;
+    imm_pend = 1; /* the next GX call draws it */
+    if (t0) {
+        imm_us += sceKernelGetSystemTimeLow() - t0;
+    }
     return v;
 }
-/* a full-screen untextured quad of colour c at view depth z (orthographic projection): before any other draw of the frame
- * it goes into the clear when the result is the same (the sky fill: fog colour added; the depth reset: z ALWAYS) */
+/* a full-screen untextured quad of colour c at view depth z (orthographic projection): before any other draw of the
+ * frame it goes into the clear when the result is the same (the sky fill: fog colour added; the depth reset: z ALWAYS)
+ */
 void ge_imm_fill(const GeMode *m, unsigned c, float z)
 {
-    if ((gx_dbg & 0x10) || nr_idp_on || proj_type != 1) return;
+    if ((gx_dbg & 0x10) || nr_idp_on || proj_type != 1) {
+        return;
+    }
     bat_flush();
     imm_frame_begin();
     if (clear_pending) {
-        int ok = band_prev;                     /* gameplay frames only: codec, manual and menus clear inside a scissor box */
-        /* 2026-12-16: the sky fill (fog colour added) on a clear that is the fog colour already adds nothing. With W1's
+        /* gameplay frames only: codec, manual and menus clear inside a scissor box */
+        int ok = band_prev;
+        /* the sky fill (fog colour added) on a clear that is the fog colour already adds nothing. With W1's
          * fog ramp the fold below summed them: the sky past the draw distance came out twice the fog colour (white). */
         int sky = (fog_ramp_on() || fog_cut_on()) && (c & 0xffffffu) == (fog_col_now() & 0xffffffu);
         u32 d = clr_col, dep = clr_dep;
@@ -226,42 +417,98 @@ void ge_imm_fill(const GeMode *m, unsigned c, float z)
             u32 o = 0;
             for (int sh = 0; sh < 24 && ok; sh += 8) {
                 u32 sc = (c >> sh) & 255, dc = (d >> sh) & 255, r = sc;
-                if (m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) r = sky ? dc : sc + dc;
-                else if (m->op) ok = 0;
+                if (m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) {
+                    r = sky ? dc : sc + dc;
+                } else if (m->op) {
+                    ok = 0;
+                }
                 o |= (r > 255 ? 255 : r) << sh;
             }
             d = (d & 0xff000000u) | o;
         }
         if (ok && m->fl & GE_ZW) {
-            if (m->zf != GE_Z_ALWAYS) ok = 0;   /* the clear's own depth would decide otherwise */
+            if (m->zf != GE_Z_ALWAYS) {
+                ok = 0; /* the clear's own depth would decide otherwise */
+            }
             f32 zc = 2 * proj[2][2] * z + 2 * proj[2][3] + proj[3][2] * z + proj[3][3], w = proj[3][3] + proj[3][2] * z;
-            if (w <= 0.0f) ok = 0;
-            else { f32 g = 32767.5f - 32767.5f * zc / w; dep = g < 0 ? 0 : g > 65535 ? 65535 : (u32)(g + 0.5f); }
+            if (w <= 0.0f) {
+                ok = 0;
+            } else {
+                f32 g = 32767.5f - 32767.5f * zc / w;
+                dep = g < 0 ? 0 : g > 65535 ? 65535 : (u32)(g + 0.5f);
+            }
         }
-        if (ok) { clr_col = d; clr_dep = dep; imm_folded++; return; }
+        if (ok) {
+            clr_col = d;
+            clr_dep = dep;
+            imm_folded++;
+            return;
+        }
         frame_clear();
     }
     /* the sky fill on top of a clear that is the fog colour already */
-    if ((fog_ramp_on() || fog_cut_on()) && (c & 0xffffffu) == (fog_col_now() & 0xffffffu) && m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) { imm_copyskip++; return; }
-    f32 x0 = (-1 - proj[0][3]) / proj[0][0], x1 = (1 - proj[0][3]) / proj[0][0], y0 = (-1 - proj[1][3]) / proj[1][1], y1 = (1 - proj[1][3]) / proj[1][1];
+    if ((fog_ramp_on() || fog_cut_on()) && (c & 0xffffffu) == (fog_col_now() & 0xffffffu) && m->op == 1 &&
+        m->src == GE_ONE && m->dst == GE_ONE) {
+        imm_copyskip++;
+        return;
+    }
+    f32 x0 = (-1 - proj[0][3]) / proj[0][0], x1 = (1 - proj[0][3]) / proj[0][0], y0 = (-1 - proj[1][3]) / proj[1][1],
+        y1 = (1 - proj[1][3]) / proj[1][1];
     GeVtx *v = ge_imm(m, GE_QUADS, 4, 0, 0);
-    ge_v(v, x0, y0, z, 0, 0, c); ge_v(v + 1, x1, y0, z, 0, 0, c); ge_v(v + 2, x1, y1, z, 0, 0, c); ge_v(v + 3, x0, y1, z, 0, 0, c);
+    ge_v(v, x0, y0, z, 0, 0, c);
+    ge_v(v + 1, x1, y0, z, 0, 0, c);
+    ge_v(v + 2, x1, y1, z, 0, 0, c);
+    ge_v(v + 3, x0, y1, z, 0, 0, c);
 }
-static void imm_flush(void) { imm_pend = 0; bat_flush(); }
+static void imm_flush(void)
+{
+    imm_pend = 0;
+    bat_flush();
+}
 /* the imm: line, every 120 frames (gx_frame_end) */
 static void imm_report(void)
 {
-
-    if (imm_draws || imm_texmiss || imm_bad)
-        glue_log("imm: per frame %u draws %u verts %u us, fill 3D %u px 2D %u px, %u over 1/4 screen, %u skipped (EFB copy, sky fill), %u folded into the clear, %u particles capped, EFB copies %u | no GE texture %u, bad state %u (120 frames)\n",
-                 imm_draws / 120, imm_verts / 120, imm_us / 120, imm_fill[0] / 120, imm_fill[1] / 120, imm_fill[2] / 120, imm_copyskip / 120, imm_folded / 120, imm_capped / 120, cp_made, imm_texmiss, imm_bad);
-    cp_made = 0; imm_folded = imm_capped = 0;
+    if (imm_draws || imm_texmiss || imm_bad) {
+        glue_log("imm: per frame %u draws %u verts %u us, fill 3D %u px 2D %u px, %u over 1/4 screen, %u skipped (EFB "
+                 "copy, sky fill), %u folded into the clear, %u particles capped, EFB copies %u | no GE texture %u, "
+                 "bad state %u (120 frames)\n",
+                 imm_draws / 120, imm_verts / 120, imm_us / 120, imm_fill[0] / 120, imm_fill[1] / 120,
+                 imm_fill[2] / 120, imm_copyskip / 120, imm_folded / 120, imm_capped / 120, cp_made, imm_texmiss,
+                 imm_bad);
+    }
+    cp_made = 0;
+    imm_folded = imm_capped = 0;
     imm_draws = imm_verts = imm_us = imm_bad = imm_copyskip = imm_fill[0] = imm_fill[1] = imm_fill[2] = 0;
 }
-/* GX-shaped draws are gone (2026-11-26): every live site emits GE vertices (ge_imm.h). The dead / debug users left
- * (dbmodule, sofdec, filter00/02/04) still compile: GXBegin drops their draw, their FIFO stores go to a sink (psp_prelude.h). */
-void GXBegin(int type, int fmt, u16 n) { GXC(); static int nl; if (n && nl++ < 4) glue_log("gx: GX-shaped draw dropped (type %x, %u vertices) from %08x\n", type, n, (unsigned)__builtin_return_address(0)); (void)fmt; }
-void GXBeginDisplayList(void *list, u32 size) { GXC(); (void)list; (void)size; }
-u32 GXEndDisplayList(void) { GXC(); return 0; }
+/* GX-shaped draws are gone: every live site emits GE vertices (ge_imm.h). The dead / debug users left
+ * (dbmodule, sofdec, filter00/02/04) still compile: GXBegin drops their draw, their FIFO stores go to a sink
+ * (psp_prelude.h). */
+void GXBegin(int type, int fmt, u16 n)
+{
+    GXC();
+    static int nl;
+    if (n && nl++ < 4) {
+        glue_log("gx: GX-shaped draw dropped (type %x, %u vertices) from %08x\n", type, n,
+                 (unsigned)__builtin_return_address(0));
+    }
+    (void)fmt;
+}
+void GXBeginDisplayList(void *list, u32 size)
+{
+    GXC();
+    (void)list;
+    (void)size;
+}
+u32 GXEndDisplayList(void)
+{
+    GXC();
+    return 0;
+}
 
-void GXCallDisplayList(void *list, u32 nbytes) { GXC(); (void)list; (void)nbytes; }   /* PSP: no GX renderer (models: nr.h) */
+/* PSP: no GX renderer (models: nr.h) */
+void GXCallDisplayList(void *list, u32 nbytes)
+{
+    GXC();
+    (void)list;
+    (void)nbytes;
+}

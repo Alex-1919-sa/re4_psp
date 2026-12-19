@@ -102,7 +102,7 @@ int cEsp::IsActive()
 // Allocates an effect of id `id`: runs its registered create (operator new picks a free slot),
 // marks it live (m_Be_flg bit0), stores the id and bumps ActiveEspNum. Returns 1 on success;
 // on a bad id or a full pool *out is the dummy esp (pDmyEsp) and 0 is returned.
-// PSP port (2026-11-19): sorted index list of the live slots, so EspDelete (est.cpp, called per enemy per frame) does
+// PSP port: sorted index list of the live slots, so EspDelete (est.cpp, called per enemy per frame) does
 // not touch every 0x150-byte slot of the pool. Kept by PullEsp / PushEsp; rebuilt when the pool pointer or size
 // changes. Entries are re-checked for the live bit, so a stale entry is harmless.
 #define ESP_LIVE_MAX 2048
@@ -281,7 +281,7 @@ static inline int esp_next_slot(cEspSystem* sys, int live, u32* i)
     if (!live) {
         return *i < sys->nEsp;
     }
-    // PSP port (2026-11-21, docs/profile.md P4): the walk is ascending, so the last position is the usual answer;
+    // PSP port (docs/profile.md P4): the walk is ascending, so the last position is the usual answer;
     // the binary search only when the list changed under it
     static int s_k;
     int k = s_k;
@@ -294,7 +294,7 @@ static inline int esp_next_slot(cEspSystem* sys, int live, u32* i)
     }
     *i = s_esp_live[k];
     if (!(re4_r2off & 0x400)) {
-        s_k = k + 1;   // 2026-11-27: the caller asks for *i + 1 next, which is at k + 1 (was k: a search per slot)
+        s_k = k + 1;   // the caller asks for *i + 1 next, which is at k + 1 (was k: a search per slot)
     }
     return 1;
 }
@@ -525,7 +525,7 @@ static const MeOtBatch* espQueueForView(cEspSystem* sys, CAMERA* camera)
 #endif
 
 #ifdef RE4_PSP
-// PSP port (2026-12-14, F1 effects budget): fxoff.txt (hex, read once from the game folder; set bit = old path).
+// PSP port (F1 effects budget): fxoff.txt (hex, read once from the game folder; set bit = old path).
 // Counters logged every 120 EspMove frames: sprites drawn (espEmit quads), sprites cut by the cap, creations skipped.
 extern "C" char glue_root[128];
 extern "C" int sceIoOpen(const char* file, int flags, int mode);
@@ -594,10 +594,10 @@ void fxHist(u32 key, int skip)   // skip 2: a live sprite at the snapshot frame,
 // quake, filter, est-spawner or ripple ids).
 //  fxoff 0x1: cosmetic ids of ambient owners not created (0x04 screen overlay, 0x05 leaves / ash, 0x14 light shaft,
 //             0x15 camera weather particle, 0x47 screen-wrap rain / dust).
-//  fxoff 0x10000: the film grain (2026-12-19, user): id 0x08, a noise texture tiled over the screen that jumps by
+//  fxoff 0x10000: the film grain (user): id 0x08, a noise texture tiled over the screen that jumps by
 //             0.1 of its size or more every frame (rooms place it: tex 0x72, 0.3 a frame). Slow ones (fog) stay.
 //  fxoff 0x2: id 0x05 (fluttering feathers / ash / leaves) of every owner at half density: every other emission of each
-//             emitter. 2026-12-19: ambient emitters are no longer halved: fires make a one-frame sprite every frame, so
+//             emitter. ambient emitters are no longer halved: fires make a one-frame sprite every frame, so
 //             they strobed (village fire: 31 % brightness change a frame, 2 % at full density).
 // fxoff 0x8: the sprites' own randomness (esp04 / 05 / 06 / 0B / 1A / 4B) from the game's global generator again.
 // New: an effect-private generator, so cutting or thinning sprites never changes the global Rnd sequence that the
@@ -655,7 +655,7 @@ int EspFxGate(const cEspSeqTbl* seq, const cEffectCore* core, const void* emitte
 // fxoff 0x4: the per-frame sprite cap (espPrep, EspCommonTrans sprites only): at most ESP_FX_CAP sprites a frame
 // (fxoff bits 8-15, if set, override the cap). Gameplay sprites (not EFF_SST) come first: ambient sprites
 // get only what the gameplay sprites of the previous frame left of the cap; gameplay sprites stop at the full cap.
-#define ESP_FX_CAP 160   // 2026-12-19: was 80; a cap that binds makes fires flicker, so only a safety limit
+#define ESP_FX_CAP 160   // was 80; a cap that binds makes fires flicker, so only a safety limit
 static u32 fx_cap_hi, fx_cap_lo, fx_hi_prev;
 static void fxCapFrame()   // EspTrans: once per frame, before the ordering tables are drawn
 {
@@ -881,7 +881,7 @@ int EspTrans()
         if (!ESP_IsActive(esp)) {
             continue;
         }
-        // PSP port (2026-11-28): m_Release_time (same line as m_pMod) before the model's be_flag (a model-line miss)
+        // PSP port: m_Release_time (same line as m_pMod) before the model's be_flag (a model-line miss)
         if (esp->m_pMod != NULL && esp->m_Release_time == 0xFF && !(esp->m_pMod->be_flag & 2)) {
             continue;
         }

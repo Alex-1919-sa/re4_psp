@@ -324,7 +324,7 @@ void InverseKinematics(cModel* pEm, int arm_flag)
         joint = p->pList;
         eff = joint->pList;
         PSMTXMultVec(pEm->mat, &eff->pos, &target);
-        // PSP port 2026-12-07: enemies skip the foot floor query (SatMgr.getFloor, collision world): the feet follow the
+        // PSP port: enemies skip the foot floor query (SatMgr.getFloor, collision world): the feet follow the
         // motion's targets. The solve below must still run: the leg angles exist only as IK output (skipping the whole IK
         // left enemy legs pointing up). Leon and the partner keep it. r2off 0x40000000: enemy floor queries back on.
         if (!em->checkStatus(EM_STATUS_IK_OFF) && !(IK_FLAGS(p) & 0x200) &&

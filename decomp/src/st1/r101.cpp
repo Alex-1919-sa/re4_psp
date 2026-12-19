@@ -171,7 +171,7 @@ void R101Init()
         rot.x = 0.0f;
         rot.y = -1.5707964f;
         rot.z = 0.0f;
-        // PSP port (PS2 room data, 2026-12-04): the PS2 archive has no obj00 model pair (st1_1.rel 0x3470 sets the
+        // PSP port (PS2 room data): the PS2 archive has no obj00 model pair (st1_1.rel 0x3470 sets the
         // position and calls only the sound); every later model index is 2 lower than on GC
         (void) rot;
         pos.y += 1500.0f;

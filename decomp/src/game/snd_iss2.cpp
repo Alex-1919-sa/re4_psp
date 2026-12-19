@@ -146,7 +146,7 @@ void seCtrlPauseOn_sub(SND_AXV* axv, SND_CTRL* ctrl)
         return;
     }
     if (axv->ax_voice->pb.addr.loopFlag == 0) {
-        // PSP port 2026-12-16: the Hi / Lo halves read one by one. The u32 read through the u16 pair sits at offset
+        // PSP port: the Hi / Lo halves read one by one. The u32 read through the u16 pair sits at offset
         // 0x1AE of the voice (not a multiple of 4): an address error on the PSP (crash on opening the inventory with
         // a one-shot effect playing), and on a little-endian CPU the halves would be swapped anyway.
         cur = (u32) axv->ax_voice->pb.addr.currentAddressHi << 16 | axv->ax_voice->pb.addr.currentAddressLo;

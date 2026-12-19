@@ -188,7 +188,8 @@ int ClothTexSetUp(void* tpl, GXTexObj* tex, GXTexObj* unusedTex, GXTlutObj* tlut
         GXLoadTlut(tlut, 0);
     } else {
         GXInitTexObj(tex, t->data, t->width, t->height, t->format, 0, 0, 0);
-        GXInitTexObjLOD(tex, (GXTexFilter) t->minFilter, (GXTexFilter) t->magFilter, 0.0f, 0.0f, t->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(tex, (GXTexFilter) t->minFilter, (GXTexFilter) t->magFilter, 0.0f, 0.0f, t->LODBias, 0, 0, 0);
     }
     return ret;
 }

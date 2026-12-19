@@ -1547,6 +1547,21 @@ Suggested changes (only suggested; snd.c and the music player belong to others):
 
 ## 2026-12-19 (evening): strips, saves, prompts, converter
 
+- **r202 (and any room with scaled-up models): stretched wall textures, ledges flattened next to the player.** Two faults in
+  `gemodel._decimate` / `build`. (1) `uv_ok` skipped corners that had moved before, so a texture could slide without limit. (2) The allowed
+  shape error was in model units (`1 << frac`) and ignored the scale the room places the model with; now `unit = limit / SPLIT`. r202: near
+  45,218 -> 48,323 triangles, far 23,088 -> 30,356; r205: 54,161 -> 55,663 and 24,139 -> 27,721. The smaller tolerance made the old sampled
+  distance test about 30 times slower; `near_ok` measures exact point-to-triangle distances and cheap tests run first. Seen in PPSSPP only
+  (with the first version of the test); PSP speed not measured yet.
+- **Freeze at a room change**: with `logsync.txt` the PSP froze twice (r315 -> r316, r31c -> r31d) right after `DVD: Read Ok` of the room's
+  .das, before the next frame's list was closed. The next step is the room copy in `Yz2DecodeExec`; it now logs its start and end.
+- **Code cleanup** (port/glue, port/src, port/pspsys, port/devtest): `port/tools/format.sh` runs clang-format with `port/.clang-format`; long
+  trailing comments moved above their line; dates and work-log notes removed from the port's comments, also in decomp/. The module was
+  byte-identical after that step except for the build time and one `__LINE__` in a log message. Then about 90 copies of the code that reads a
+  switch file became `glue_switch_open / _present / _text` (os.c, start-up only): r202 is pixel-identical in PPSSPP, defaults unchanged.
+- r205 is slow on the CPU: 43 ms, of which render setup 20, enemies 8, EspMove 6.4 (167 live effects, 12 created per frame).
+- The release zip builds everything from the PS2 image in 1 h 40 min; same file list and `ge.pak` size as the development data.
+
 - Scenery and skinned meshes as sequential separate strips, made offline (`strips.py`, called by `cliptab.py`): r208 43.9 -> 33.5 ms on the
   PSP. Numbers and format: docs/performance.md, last section.
 - Saves: PS2 `memcard.dat` has one entry, the message table. `card.cpp` took entry 0 as the icon TPL and entry 1 as the messages, so

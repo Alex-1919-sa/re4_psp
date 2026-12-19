@@ -116,9 +116,9 @@ void cAtariInfo::getPos(cModel* m, Vec* out)
 {
     Vec v;
 
-    // PSP port (2026-11-27): the rotated offset cached per body while angle and offset stay (a direct-mapped table: 785 calls
+    // PSP port: the rotated offset cached per body while angle and offset stay (a direct-mapped table: 785 calls
     // a frame, most for unmoved bodies; RotVector builds a full rotation matrix). r2off bit 0x2000: always rotate.
-    // 2026-11-28: one 64-byte line per entry (40-byte entries straddled two lines in half the slots: two misses)
+    // one 64-byte line per entry (40-byte entries straddled two lines in half the slots: two misses)
     struct __attribute__((aligned(64))) GetPosCache {
         const cAtariInfo* who;
         Vec ang, ofs, v;

@@ -74,7 +74,7 @@ void EfmDelete(int a, int b, void* c)
     g_Core_kind = b;
     g_Core_pEm = (cModel*) c;
 #ifdef __psp__
-    // PSP port (2026-11-19): ~2 calls a frame, each read the id of all ~309 ObjMgr slots (cache misses). The slots
+    // PSP port: ~2 calls a frame, each read the id of all ~309 ObjMgr slots (cache misses). The slots
     // whose id is 4 / 5 / 9 (live or not, as the full scan) are listed again only when a list link changed
     // (re4_unit_link_gen, cManager.h): ids are set right after create(), whose addListFront bumps it.
     static u16 slots[512];

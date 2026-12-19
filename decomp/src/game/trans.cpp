@@ -340,14 +340,14 @@ extern "C" u32 glue_bone_us;
 extern "C" u32 sceKernelGetSystemTimeLow(void);
 extern "C" int glue_tm_on;   // proftm.txt next to the EBOOT: the TEMP timers below (each a syscall)
 #define RE4_TM() (glue_tm_on ? sceKernelGetSystemTimeLow() : 0u)
-static int re4TimedMatSub(cModel* m, cModelInfo* info)   // TEMP 2026-11-12 (ME study): bone matrices per frame (gx.c prof line "anim")
+static int re4TimedMatSub(cModel* m, cModelInfo* info)   // TEMP (ME study): bone matrices per frame (gx.c prof line "anim")
 {
     u32 t0 = RE4_TM();
     int r = commonScreenMatSub(m, info);
     glue_bone_us += RE4_TM() - t0;
     return r;
 }
-// PSP port (2026-11-12): set by commonScreenMatSub for a GE-skinned model; the palette makers then write GE BONE
+// PSP port: set by commonScreenMatSub for a GE-skinned model; the palette makers then write GE BONE
 // words (gx.c sk_draw copies 12 per matrix) instead of the ROMtx in the locked cache
 u32* re4_bone_out;
 f32 re4_bone_kt;
@@ -434,7 +434,7 @@ const u8* LightBakedEnv();   // trans_lit.cpp: the cut's baked lights (PS2 rooms
 extern "C" u32 re4_r2off;
 void lightSetEm(cModel* m)
 {
-    // 2026-12-18: characters keep the per-model pick under baked lights: natLightBaked adds their point lights (torches).
+    // characters keep the per-model pick under baked lights: natLightBaked adds their point lights (torches).
     // r2off bit 0x20000000: off (baked light only, as before)
     if (LightBakedEnv() && (re4_r2off & 0x20000000)) {
         return;
@@ -637,7 +637,7 @@ void ModelTrans(cModel* m)
     }
 #endif
 #ifdef __psp__
-    // PSP port (2026-11-20, port/glue/occl.c): a character behind the room's occluders (GE depth map of the predicted
+    // PSP port (port/glue/occl.c): a character behind the room's occluders (GE depth map of the predicted
     // camera) gets no draw, skin palette or lights this frame (its logic and motion still run).
     if (m->kindid == 0 && !isBit(m->be_flag, 0x1000)) {
         Vec c;
@@ -650,7 +650,7 @@ void ModelTrans(cModel* m)
         } else {
             PSVECAdd(&m->pos, &li->Offset, &c);
         }
-        GEOM_SPHERE sph;   // 2026-11-27: off screen (the AddOt cull below drops it anyway): no bone walk, no depth-map test
+        GEOM_SPHERE sph;   // off screen (the AddOt cull below drops it anyway): no bone walk, no depth-map test
         sph.pos = c;
         sph.radius = radius;
         if (!(re4_r2off & 0x200) && !collision_sphere_hexahedron(&sph, CameraViewFrustumPtr(&pG->Camera))) {
@@ -1051,7 +1051,8 @@ int MakeWeightPaletteExt(cWeightExt* w0, int n)
             m[2][3] += *s++ * rate;
             cnt++;
         }
-        if (re4_bone_out) {   // PSP port: GE BONE words (float24, translation x 2^shift / 32768) straight into the glue's palette
+        // PSP port: GE BONE words (float24, translation x 2^shift / 32768) straight into the glue's palette
+        if (re4_bone_out) {
             re4BoneWords(m, re4_bone_out + i * 16, i);
         }
         if (!re4_bone_out || re4_bone_both) {
@@ -1090,7 +1091,7 @@ int MakeWeightPalette(cWeight* w0, int n)
         int j;
 
 #ifdef __psp__
-        // PSP port (2026-11-19): the blend on the VFPU (3 row loads, scale, accumulate per weight); the scalar loop
+        // PSP port: the blend on the VFPU (3 row loads, scale, accumulate per weight); the scalar loop
         // spilled the 12 sums to the stack per weight (~1.8 ms/frame in the village). Same order of operations.
         __asm__ volatile("vzero.q C200\n" "vzero.q C210\n" "vzero.q C220\n");
         total = 0.0f;
@@ -1140,7 +1141,8 @@ int MakeWeightPalette(cWeight* w0, int n)
             cnt++;
         }
 #endif
-        if (re4_bone_out) {   // PSP port: GE BONE words (float24, translation x 2^shift / 32768) straight into the glue's palette
+        // PSP port: GE BONE words (float24, translation x 2^shift / 32768) straight into the glue's palette
+        if (re4_bone_out) {
             re4BoneWords(m, re4_bone_out + i * 16, i);
         }
         if (!re4_bone_out || re4_bone_both) {
@@ -1165,7 +1167,7 @@ void Render()
     g_prev_add_tpl_addr = (void*) -1;
     re4_bone_wb_flush();   // PSP port: palettes made outside objTrans (me.c) reach RAM before the GE reads them
     GXSetCurrentGXThread();
-    // PSP port 2026-12-19: the 18 m draw distance (nr.h W1) was approved for the village. It hit every room with fog: r228's
+    // PSP port: the 18 m draw distance (nr.h W1) was approved for the village. It hit every room with fog: r228's
     // doorway ended in a fog wall (the game's fog ends at 207 m), r222's cutscene lost geometry. Stage 1 only, no cutscenes.
     re4_w1_on = (pG->room_id >> 8) == 1 && !StaFlagChk(pG, STA_EVENT);
     if (SysFlagChk(pG, SYS_SCISSOR_ON)) {
@@ -1243,7 +1245,7 @@ void ModelRender(cModel* m)
     glue_tm[0] += RE4_TM() - tm0;
 }
 
-// PSP native renderer (port/glue/nr.h, 2026-11-13): every model info is drawn by nr_draw from prebuilt per-part GE
+// PSP native renderer (port/glue/nr.h): every model info is drawn by nr_draw from prebuilt per-part GE
 // fragments (rigid) or per-part texture fragments + GE bone CALLs (skinned, the palette commonScreenMatSub wrote):
 // per info the matrices, the material colour, blend and cull; no shaderSetup, no GX vertex setup.
 extern "C" int nr_enabled(void);
@@ -1265,7 +1267,8 @@ static int NatModelRender(cModel* m)
     CameraCurrentProjection();
     int g = m->TevScaleGroup;
     int scale = (int) ((g == 0 || g == 1 ? re4_cs_fac[g] : g == 5 ? 1.0f : g == 6 ? 2.0f : 0.5f) * 4.0f);   // PS2 calc_src_col
-    nr_model_state(m->z_mode, DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0, -1);   // PSP: GE state, no GX setters
+    // PSP: GE state, no GX setters
+    nr_model_state(m->z_mode, DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0, -1);
     int drawn = 0, lit = 0, sk;
     nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
     nr_pvs_cur = 0;
@@ -1309,7 +1312,7 @@ static int NatModelRender(cModel* m)
             continue;
         }
         if (!lit) {
-            LightSetModel(m);   // only once something is visible (2026-11-13, ~4 % CPU); constant-colour models are lit too
+            LightSetModel(m);   // only once something is visible (~4 % CPU); constant-colour models are lit too
             lit = 1;
         }
         GXColor c = (info->be_flag & 0x20) ? *(GXColor*) info->color : *(GXColor*) m->pModelInfo->color;
@@ -1330,7 +1333,7 @@ static int NatModelRender(cModel* m)
     return drawn;
 }
 
-// Two-pass render (docs/profile.md P1.3, 2026-11-21): ExecOt hands a run of consecutive ModelRender entries to
+// Two-pass render (docs/profile.md P1.3): ExecOt hands a run of consecutive ModelRender entries to
 // ModelBatchAdd (pass A: per model the infos' nr_ready / matrices / nr_cull and the model's lights, kept in small records),
 // then ModelBatchDraw per entry in the same order (pass D: blend, lights sent, nr_draw). The per-model code no longer fits
 // the 16 KB I-cache as one loop; split in two, each pass runs a smaller working set ~150 times. Same draws, same order.
@@ -1576,7 +1579,7 @@ static __attribute__((noinline, cold)) void nb_verify(NbMod* r)
     if ((nchk & 4095) == 0) glue_log("tpv: %u models checked, %u mismatches\n", nchk, nbad);
 }
 
-// The lights of the batch's models, before the first draw (2026-11-27): LightModelCompute (natLightCompute, ~2.5 KB) for every
+// The lights of the batch's models, before the first draw: LightModelCompute (natLightCompute, ~2.5 KB) for every
 // model in one loop instead of between each model's info culling in pass A, so its code stays in the I-cache. Same results:
 // pass A changes no light state, and this runs before pass D's first draw. r2off bit 0x8000: computed in pass A (old).
 static void nb_lights_all()
@@ -3008,7 +3011,8 @@ void SpecularInit(TEXPalette* spec, TEXPalette* ind, TEXPalette* ind2, TEXPalett
         td = TEXGet(spec, i);
         h = td->textureHeader;
         GXInitTexObj(&Specular[i], h->data, h->width, h->height, h->format, h->wrapS, h->wrapT, 0);
-        GXInitTexObjLOD(&Specular[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(&Specular[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);
     }
     calcTplAddr(ind);
     n = ind->numDescriptors;
@@ -3016,7 +3020,8 @@ void SpecularInit(TEXPalette* spec, TEXPalette* ind, TEXPalette* ind2, TEXPalett
         td = TEXGet(ind, i);
         h = td->textureHeader;
         GXInitTexObj(&IndTex[i], h->data, h->width, h->height, h->format, 0, 0, 0);
-        GXInitTexObjLOD(&IndTex[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(&IndTex[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);
     }
     calcTplAddr(ind2);
     n2 = ind2->numDescriptors;
@@ -3024,7 +3029,8 @@ void SpecularInit(TEXPalette* spec, TEXPalette* ind, TEXPalette* ind2, TEXPalett
         td = TEXGet(ind2, i);
         h = td->textureHeader;
         GXInitTexObj(&IndTex[n + i], h->data, h->width, h->height, h->format, 0, 0, 0);
-        GXInitTexObjLOD(&IndTex[n + i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(&IndTex[n + i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);
     }
     CalcTplAddrC8(thermo);
     td = TEXGet(thermo, 0);
@@ -3044,7 +3050,8 @@ void GlobalIlmTexInit(TEXPalette* tpl)
         TEXDescriptor* td = TEXGet(tpl, i);
         TEXHeader* h = td->textureHeader;
         GXInitTexObj(&GlobalIlmTex[i], h->data, h->width, h->height, h->format, h->wrapS, h->wrapT, 0);
-        GXInitTexObjLOD(&GlobalIlmTex[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(&GlobalIlmTex[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);
     }
 }
 

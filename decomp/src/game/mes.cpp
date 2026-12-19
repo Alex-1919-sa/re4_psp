@@ -177,7 +177,8 @@ void MessageFont::create(int char_w, int char_h, TEXPalette* addr, u8* size)
             }
         } else {
             GXInitTexObj(&t->tex, th->data, th->width, th->height, th->format, 0, 0, 0);
-            GXInitTexObjLOD(&t->tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+            // PSP: the header's texture key for the glue (conv.py tex_stamp)
+            GXInitTexObjLOD(&t->tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);
         }
         PSMTXScale(t->mtx, 1.0f, 1.0f, 1.0f);
     }
@@ -1230,7 +1231,7 @@ int Message::code07()
 // Code 08 (wait for input): with choices, up/down (or left/right with attr 0x00100000) move the
 // cursor with sounds, A confirms (m_sel = choice + 1), B cancels (m_sel = -1 or the last choice
 // with 0x00200000); without choices A/B continues; the blinking next cursor is shown.
-#if RE4_PSP  // the PS2 texts stack their choices, the GameCube's stood side by side: up / left = previous, down / right = next (2026-12-19)
+#if RE4_PSP  // the PS2 texts stack their choices, the GameCube's stood side by side: up / left = previous, down / right = next
 #define SEL_PREV_V 0x09000000
 #define SEL_NEXT_V 0x06000000
 #define SEL_PREV_H 0x09000000
@@ -1388,7 +1389,7 @@ int Message::code0a()
         return 2;
     }
 #if RE4_PSP
-    d = digit ? m_number / digit : 0;   // a number message with no number set yet (r405, 2026-12-19): the compiled division traps, the GameCube's did not
+    d = digit ? m_number / digit : 0;   // a number message with no number set yet (r405): the compiled division traps, the GameCube's did not
 #else
     d = m_number / digit;
 #endif

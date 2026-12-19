@@ -226,7 +226,8 @@ int cTexSys::TexRegist(TEXPalette* tpl, TexAnm* anm, u8 id, u32 owner, int clamp
         }
         if (lod_enable) {
             TEXHeader* h = desc->textureHeader;
-            GXInitTexObjLOD(obj, (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, (f32) h->minLOD, (f32) h->maxLOD, h->LODBias, 0, h->edgeLODEnable, 0);   // PSP: the converter's GE stamp rides in the filter / bias words (conv.py tex_stamp)
+            // PSP: the converter's GE stamp rides in the filter / bias words (conv.py tex_stamp)
+            GXInitTexObjLOD(obj, (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, (f32) h->minLOD, (f32) h->maxLOD, h->LODBias, 0, h->edgeLODEnable, 0);
         } else {   // PSP: hand the stamp to the glue (GX filters / LOD are not used)
             GXInitTexObjLOD(obj, (GXTexFilter) desc->textureHeader->minFilter, (GXTexFilter) desc->textureHeader->magFilter, 0.0f, 0.0f,
                             desc->textureHeader->LODBias, 0, 0, 0);

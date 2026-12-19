@@ -30,7 +30,7 @@ static inline f32 shadowRate(Vec* pos, Vec* lpos, f32 range)
 // a shadow sprite (texture 0x13) per joint plus interpolated blobs between flagged joints; alpha
 // scales with the light's red component, Shd_color and the distance rate. Disp_flg 0x02000000 or
 // Shd_color 0xFF disables it.
-int re4_lite_no_foot_shadow = 0;   // PSP: foot shadows are back (2026-11-15: native quads, nr.h nr_shadow_quad)
+int re4_lite_no_foot_shadow = 0;   // PSP: foot shadows are back (native quads, nr.h nr_shadow_quad)
 
 extern "C" u32 re4_meoff;   // me.c: round 2 switches (docs/agent_meoff.md)
 void DrawFootShadow(cModel* pMod)
@@ -41,7 +41,7 @@ void DrawFootShadow(cModel* pMod)
     cLight* l;
     int cnt;
 
-    // RE4 Lite (PSP, 2026-11-13): no foot / body shadow blobs. Each blob is an immediate GX draw, ~80 us of CPU
+    // RE4 Lite (PSP): no foot / body shadow blobs. Each blob is an immediate GX draw, ~80 us of CPU
     // on the PSP (dev_25: 24 a frame, plus the projection work here); CUTS.md 17.
     if (re4_lite_no_foot_shadow) {
         return;

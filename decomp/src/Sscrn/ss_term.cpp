@@ -701,7 +701,8 @@ void termMotionCancel(void* data, int no)
 
     m = MapMgr.getWork(0);
 #if RE4_PSP
-    MotionSetCore(m, &m->Motion, SS_ARC_PTR(wk->pTermDat, 13), 0, (u8) no, 0x8004, 0);   // PSP port: PS2 ss_term.dat (no face TPL)
+    // PSP port: PS2 ss_term.dat (no face TPL)
+    MotionSetCore(m, &m->Motion, SS_ARC_PTR(wk->pTermDat, 13), 0, (u8) no, 0x8004, 0);
 #else
     MotionSetCore(m, &m->Motion, SS_ARC_PTR(wk->pTermDat, 14), 0, (u8) no, 0x8004, 0);
 #endif

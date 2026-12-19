@@ -86,7 +86,7 @@ void Esp0b_Trans(cEsp0b* esp)
 {
     Esp0b_TransWith(esp, EspCommonTrans);
 }
-// PSP port (fx2, 2026-12-15): Esp0b_Trans with the draw as a parameter, so ExecOt's sprite runs (esp_sub.cpp EspBatchAdd)
+// PSP port (fx2): Esp0b_Trans with the draw as a parameter, so ExecOt's sprite runs (esp_sub.cpp EspBatchAdd)
 // prepare jittered sprites with the jitter applied, like the per-sprite draw.
 void Esp0b_TransWith(cEsp0b* esp, void (*draw)(cEsp*))
 {

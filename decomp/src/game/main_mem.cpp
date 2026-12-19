@@ -262,7 +262,7 @@ u32 MemCheckHeapEnd(int heap_no)
 }
 
 // PSP port: MemCheckHeapEnd for the port's mem: report (glue gx.c): a load task can be allocating in this heap while
-// the report walks it (r207: a cell link of 0x7b030008, PPSSPP segfault / PSP bus error, 2026-12-17). Cells outside
+// the report walks it (r207: a cell link of 0x7b030008, PPSSPP segfault / PSP bus error). Cells outside
 // [start, end) or a list over 20000 cells: 0 (the report shows the heap as suspended / skips it).
 extern "C" u32 re4_mem_heap_end_safe(int heap_no)
 {

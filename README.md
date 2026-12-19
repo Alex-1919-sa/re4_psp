@@ -92,6 +92,8 @@ The full list with causes is [docs/bugs.md](docs/bugs.md). The ones you will not
 
 - **Progress:** not tested from start to end. Save often and in more than one slot. Separate Ways is not included (its rooms
   are there, its story code is not). The other extra modes are untested.
+- **Freezes:** now and then the PSP freezes completely while it loads the next room (seen four times in about 300 room changes). Hold
+  the power switch up for ten seconds, then start again from your last save.
 - **Speed:** below 30 fps in the heaviest rooms. With enemies: the castle hall with the water (r208) about 20, the tower
   (r227) 19 to 25, r205 about 23, the island's r31c about 25.
 - **Picture:** lower texture resolution than the PS2. Single rooms have wrong or missing pieces (r20b, r328, r333, r404).
@@ -134,6 +136,8 @@ port/tools/release.sh VERSION                                    # the zip for a
 
 PPSSPP is good for checking function and picture. It says nothing about speed on a PSP. Never commit game data, converted
 files or screenshots.
+
+Run `port/tools/format.sh` before you commit C or C++ in `port/` (needs `clang-format`).
 
 ## Credits
 

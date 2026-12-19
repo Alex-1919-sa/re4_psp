@@ -111,7 +111,7 @@ static void r100_mes_gaikotu_bgm_up();
 // Room init for the village approach where Leon leaves the police car. The room is built before or
 // after the officers' death depending on Room_flg bit 10. The Japanese version hides the hanging
 // corpses built from the Ganado module.
-// PSP port (PS2 room data, 2026-12-04): every ROOM_ARC_PTR index is 2 lower than on GC (the PS2 archive has no
+// PSP port (PS2 room data): every ROOM_ARC_PTR index is 2 lower than on GC (the PS2 archive has no
 // SHD/EVS head entries); checked against st1_0.rel (pRoom = pG+0x48)
 void R100Init()
 {

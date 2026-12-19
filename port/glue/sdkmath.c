@@ -6,10 +6,20 @@
 #endif
 #include <string.h>
 #include "glue.h"
-typedef f32 Mtx[3][4]; typedef f32 (*MtxPtr)[4]; typedef f32 Mtx44[4][4]; typedef f32 (*Mtx44Ptr)[4];
-typedef f32 ROMtx[4][3]; typedef f32 (*ROMtxPtr)[3];
-typedef struct { f32 x, y, z; } Vec, *VecPtr; typedef struct { f32 x, y, z, w; } Quaternion, *QuaternionPtr;
-typedef const Vec *CVecPtr; typedef Vec Point3d, *Point3dPtr;
+typedef f32 Mtx[3][4];
+typedef f32 (*MtxPtr)[4];
+typedef f32 Mtx44[4][4];
+typedef f32 (*Mtx44Ptr)[4];
+typedef f32 ROMtx[4][3];
+typedef f32 (*ROMtxPtr)[3];
+typedef struct {
+    f32 x, y, z;
+} Vec, *VecPtr;
+typedef struct {
+    f32 x, y, z, w;
+} Quaternion, *QuaternionPtr;
+typedef const Vec *CVecPtr;
+typedef Vec Point3d, *Point3dPtr;
 #define ASSERTMSGLINE(...) ((void)0)
 #define ASSERTLINE(...) ((void)0)
 #define ASSERTMSG(...) ((void)0)
@@ -28,31 +38,30 @@ void C_MTXTranspose(const Mtx src, Mtx xPose);
 u32 C_MTXInverse(const Mtx src, Mtx inv);
 void C_MTXRotRad(Mtx m, char axis, f32 rad);
 void C_MTXRotTrig(Mtx m, char axis, f32 sinA, f32 cosA);
-void C_MTXRotAxisRad(Mtx m, const Vec* axis, f32 rad);
+void C_MTXRotAxisRad(Mtx m, const Vec *axis, f32 rad);
 void C_MTXTrans(Mtx m, f32 xT, f32 yT, f32 zT);
 void C_MTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT);
 void C_MTXScale(Mtx m, f32 xS, f32 yS, f32 zS);
-void C_MTXQuat(Mtx m, const Quaternion* q);
-void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* target);
+void C_MTXQuat(Mtx m, const Quaternion *q);
+void C_MTXLookAt(Mtx m, const Point3d *camPos, const Vec *camUp, const Point3d *target);
 void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, f32 transS, f32 transT);
 void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f);
 void C_MTXOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f);
-void C_MTXMultVec(const Mtx m, const Vec* src, Vec* dst);
-void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count);
-void C_MTXMultVecSR(const Mtx m, const Vec* src, Vec* dst);
-void C_MTX44MultVec(const Mtx44 m, const Vec* src, Vec* dst);
-void C_VECNormalize(const Vec* src, Vec* unit);
-f32 C_VECMag(const Vec* v);
-void C_VECReflect(const Vec* src, const Vec* normal, Vec* dst);
-f32 C_VECDistance(const Vec* a, const Vec* b);
-void C_QUATMtx(Quaternion* r, const Mtx m);
-void C_QUATSlerp(const Quaternion* p, const Quaternion* q, Quaternion* r, f32 t);
+void C_MTXMultVec(const Mtx m, const Vec *src, Vec *dst);
+void C_MTXMultVecArray(const Mtx m, const Vec *srcBase, Vec *dstBase, u32 count);
+void C_MTXMultVecSR(const Mtx m, const Vec *src, Vec *dst);
+void C_MTX44MultVec(const Mtx44 m, const Vec *src, Vec *dst);
+void C_VECNormalize(const Vec *src, Vec *unit);
+f32 C_VECMag(const Vec *v);
+void C_VECReflect(const Vec *src, const Vec *normal, Vec *dst);
+f32 C_VECDistance(const Vec *a, const Vec *b);
+void C_QUATMtx(Quaternion *r, const Mtx m);
+void C_QUATSlerp(const Quaternion *p, const Quaternion *q, Quaternion *r, f32 t);
 /* the SDK's generic names (C_ or PS_ by build) used inside the C versions */
 #define VECNormalize C_VECNormalize
-static f32 C_VECDotProduct(const Vec* a, const Vec* b) {
-    return (a->z * b->z) + ((a->x * b->x) + (a->y * b->y));
-}
-static void C_VECCrossProduct(const Vec* a, const Vec* b, Vec* axb) {
+static f32 C_VECDotProduct(const Vec *a, const Vec *b) { return (a->z * b->z) + ((a->x * b->x) + (a->y * b->y)); }
+static void C_VECCrossProduct(const Vec *a, const Vec *b, Vec *axb)
+{
     Vec vTmp;
     vTmp.x = (a->y * b->z) - (a->z * b->y);
     vTmp.y = (a->z * b->x) - (a->x * b->z);
@@ -63,8 +72,14 @@ static void C_VECCrossProduct(const Vec* a, const Vec* b, Vec* axb) {
 }
 #define VECCrossProduct C_VECCrossProduct
 #define VECDotProduct C_VECDotProduct
-#define SWAP(a, b) do { f32 swap_tmp_ = (a); (a) = (b); (b) = swap_tmp_; } while (0)
-void C_MTXIdentity(Mtx m) {
+#define SWAP(a, b)           \
+    do {                     \
+        f32 swap_tmp_ = (a); \
+        (a) = (b);           \
+        (b) = swap_tmp_;     \
+    } while (0)
+void C_MTXIdentity(Mtx m)
+{
     ASSERTMSGLINE(189, m, "MtxIdentity():  NULL Mtx 'm' ");
     m[0][0] = 1;
     m[0][1] = 0;
@@ -80,7 +95,8 @@ void C_MTXIdentity(Mtx m) {
     m[2][3] = 0;
 }
 
-void C_MTXCopy(const Mtx src, Mtx dst) {
+void C_MTXCopy(const Mtx src, Mtx dst)
+{
     ASSERTMSGLINE(250, src, "MTXCopy():  NULL MtxPtr 'src' ");
     ASSERTMSGLINE(251, dst, "MTXCopy():  NULL MtxPtr 'dst' ");
     if (src != dst) {
@@ -99,50 +115,45 @@ void C_MTXCopy(const Mtx src, Mtx dst) {
     }
 }
 
-/* VFPU (2026-11-12): the rows of a 3x4 Mtx are the VFPU's columns (the transpose), so M2 = M1 x M0 is (a b)^T. The
+/* VFPU: the rows of a 3x4 Mtx are the VFPU's columns (the transpose), so M2 = M1 x M0 is (a b)^T. The
  * C version below stays for the self-check (mtx_vfpu_check, logged once at start). */
-#define MTX_CONCAT(load, store, a, b, out) \
-    load " C000, 0(" a ")\n" load " C010, 16(" a ")\n" load " C020, 32(" a ")\n" "vidt.q C030\n" \
-    load " C100, 0(" b ")\n" load " C110, 16(" b ")\n" load " C120, 32(" b ")\n" "vidt.q C130\n" \
-    "vmmul.q M200, M100, M000\n" \
-    store " C200, 0(" out ")\n" store " C210, 16(" out ")\n" store " C220, 32(" out ")\n"
+#define MTX_CONCAT(load, store, a, b, out)                                                                            \
+    load " C000, 0(" a ")\n" load " C010, 16(" a ")\n" load " C020, 32(" a ")\n"                                      \
+         "vidt.q C030\n" load " C100, 0(" b ")\n" load " C110, 16(" b ")\n" load " C120, 32(" b ")\n"                 \
+         "vidt.q C130\n"                                                                                              \
+         "vmmul.q M200, M100, M000\n" store " C200, 0(" out ")\n" store " C210, 16(" out ")\n" store " C220, 32(" out \
+         ")\n"
 
 #ifdef RE4_SCRATCH_CONCAT
 typedef void (*MtxConcat)(const Mtx, const Mtx, Mtx);
 extern void re4_concat_ram(const Mtx, const Mtx, Mtx);
 extern const u8 re4_concat_end[];
 
-__asm__(
-    ".pushsection .text.re4_concat_ram, \"ax\", @progbits\n"
-    ".p2align 6\n"
-    ".set push\n"
-    ".set noreorder\n"
-    ".global re4_concat_ram, re4_concat_end\n"
-    ".type re4_concat_ram, @function\n"
-    "re4_concat_ram:\n"
-    "or $v0, $a0, $a1\n"
-    "or $v0, $v0, $a2\n"
-    "andi $v0, $v0, 15\n"
-    "bnez $v0, 1f\n"
-    "nop\n"
-    MTX_CONCAT("lv.q", "sv.q", "$a0", "$a1", "$a2")
-    "jr $ra\n"
-    "nop\n"
-    "1:\n"
-    MTX_CONCAT("ulv.q", "usv.q", "$a0", "$a1", "$a2")
-    "jr $ra\n"
-    "nop\n"
-    "re4_concat_end:\n"
-    ".size re4_concat_ram, re4_concat_end - re4_concat_ram\n"
-    ".set pop\n"
-    ".popsection\n");
+__asm__(".pushsection .text.re4_concat_ram, \"ax\", @progbits\n"
+        ".p2align 6\n"
+        ".set push\n"
+        ".set noreorder\n"
+        ".global re4_concat_ram, re4_concat_end\n"
+        ".type re4_concat_ram, @function\n"
+        "re4_concat_ram:\n"
+        "or $v0, $a0, $a1\n"
+        "or $v0, $v0, $a2\n"
+        "andi $v0, $v0, 15\n"
+        "bnez $v0, 1f\n"
+        "nop\n" MTX_CONCAT("lv.q", "sv.q", "$a0", "$a1",
+                           "$a2") "jr $ra\n"
+                                  "nop\n"
+                                  "1:\n" MTX_CONCAT("ulv.q", "usv.q", "$a0", "$a1",
+                                                    "$a2") "jr $ra\n"
+                                                           "nop\n"
+                                                           "re4_concat_end:\n"
+                                                           ".size re4_concat_ram, re4_concat_end - re4_concat_ram\n"
+                                                           ".set pop\n"
+                                                           ".popsection\n");
 
 static MtxConcat concat_target = re4_concat_ram;
 
-void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab)
-{
-    concat_target(a, b, ab);
-}
+void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) { concat_target(a, b, ab); }
 
 int glue_mtx_concat_scratch(void)
 {
@@ -150,7 +161,9 @@ int glue_mtx_concat_scratch(void)
     // independent and remain at the end of the scratchpad.
     void *scratch = (void *)0x00011000;
     const size_t size = (uintptr_t)re4_concat_end - (uintptr_t)re4_concat_ram;
-    if (!size || size > 256) return 0;
+    if (!size || size > 256) {
+        return 0;
+    }
     memcpy(scratch, (const void *)re4_concat_ram, size);
     sceKernelDcacheWritebackRange(scratch, size);
     sceKernelIcacheInvalidateRange(scratch, size);
@@ -159,29 +172,34 @@ int glue_mtx_concat_scratch(void)
     const Mtx b __attribute__((aligned(16))) = {{3, -4, 2, 0}, {0, 2, 1, 40}, {3, 0, 2, 0}};
     Mtx ram __attribute__((aligned(16)));
     Mtx aligned __attribute__((aligned(16)));
-    struct { u32 pad; Mtx m; } unaligned __attribute__((aligned(16)));
+    struct {
+        u32 pad;
+        Mtx m;
+    } unaligned __attribute__((aligned(16)));
     MtxConcat candidate = (MtxConcat)scratch;
     re4_concat_ram(a, b, ram);
     candidate(a, b, aligned);
     memcpy(unaligned.m, b, sizeof b);
     candidate(a, unaligned.m, unaligned.m);
-    if (memcmp(ram, aligned, sizeof ram) || memcmp(ram, unaligned.m, sizeof ram)) return 0;
+    if (memcmp(ram, aligned, sizeof ram) || memcmp(ram, unaligned.m, sizeof ram)) {
+        return 0;
+    }
     concat_target = candidate;
     return 1;
 }
 #else
-void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab) {
+void C_MTXConcat(const Mtx a, const Mtx b, Mtx ab)
+{
     if (!(((u32)a | (u32)b | (u32)ab) & 15)) {
-        __asm__ volatile(MTX_CONCAT("lv.q", "sv.q", "%1", "%2", "%0")
-                         :: "r"(ab), "r"(a), "r"(b) : "memory");
+        __asm__ volatile(MTX_CONCAT("lv.q", "sv.q", "%1", "%2", "%0")::"r"(ab), "r"(a), "r"(b) : "memory");
         return;
     }
-    __asm__ volatile(MTX_CONCAT("ulv.q", "usv.q", "%1", "%2", "%0")
-                     :: "r"(ab), "r"(a), "r"(b) : "memory");
+    __asm__ volatile(MTX_CONCAT("ulv.q", "usv.q", "%1", "%2", "%0")::"r"(ab), "r"(a), "r"(b) : "memory");
 }
 #endif
 #undef MTX_CONCAT
-static void C_MTXConcat_ref(const Mtx a, const Mtx b, Mtx ab) {
+static void C_MTXConcat_ref(const Mtx a, const Mtx b, Mtx ab)
+{
     Mtx mTmp;
     MtxPtr m;
 
@@ -195,28 +213,28 @@ static void C_MTXConcat_ref(const Mtx a, const Mtx b, Mtx ab) {
         m = ab;
     }
 
-    m[0][0] =       0 +  a[0][2] * b[2][0] + ((a[0][0] * b[0][0]) + (a[0][1] * b[1][0]));
-    m[0][1] =       0 +  a[0][2] * b[2][1] + ((a[0][0] * b[0][1]) + (a[0][1] * b[1][1]));
-    m[0][2] =       0 +  a[0][2] * b[2][2] + ((a[0][0] * b[0][2]) + (a[0][1] * b[1][2]));
-    m[0][3] = a[0][3] + (a[0][2] * b[2][3] +  (a[0][0] * b[0][3]  + (a[0][1] * b[1][3])));
+    m[0][0] = 0 + a[0][2] * b[2][0] + ((a[0][0] * b[0][0]) + (a[0][1] * b[1][0]));
+    m[0][1] = 0 + a[0][2] * b[2][1] + ((a[0][0] * b[0][1]) + (a[0][1] * b[1][1]));
+    m[0][2] = 0 + a[0][2] * b[2][2] + ((a[0][0] * b[0][2]) + (a[0][1] * b[1][2]));
+    m[0][3] = a[0][3] + (a[0][2] * b[2][3] + (a[0][0] * b[0][3] + (a[0][1] * b[1][3])));
 
-    m[1][0] =       0 +  a[1][2] * b[2][0] + ((a[1][0] * b[0][0]) + (a[1][1] * b[1][0]));
-    m[1][1] =       0 +  a[1][2] * b[2][1] + ((a[1][0] * b[0][1]) + (a[1][1] * b[1][1]));
-    m[1][2] =       0 +  a[1][2] * b[2][2] + ((a[1][0] * b[0][2]) + (a[1][1] * b[1][2]));
-    m[1][3] = a[1][3] + (a[1][2] * b[2][3] +  (a[1][0] * b[0][3]  + (a[1][1] * b[1][3])));
+    m[1][0] = 0 + a[1][2] * b[2][0] + ((a[1][0] * b[0][0]) + (a[1][1] * b[1][0]));
+    m[1][1] = 0 + a[1][2] * b[2][1] + ((a[1][0] * b[0][1]) + (a[1][1] * b[1][1]));
+    m[1][2] = 0 + a[1][2] * b[2][2] + ((a[1][0] * b[0][2]) + (a[1][1] * b[1][2]));
+    m[1][3] = a[1][3] + (a[1][2] * b[2][3] + (a[1][0] * b[0][3] + (a[1][1] * b[1][3])));
 
-    m[2][0] =       0 +  a[2][2] * b[2][0] + ((a[2][0] * b[0][0]) + (a[2][1] * b[1][0]));
-    m[2][1] =       0 +  a[2][2] * b[2][1] + ((a[2][0] * b[0][1]) + (a[2][1] * b[1][1]));
-    m[2][2] =       0 +  a[2][2] * b[2][2] + ((a[2][0] * b[0][2]) + (a[2][1] * b[1][2]));
-    m[2][3] = a[2][3] + (a[2][2] * b[2][3] +  (a[2][0] * b[0][3]  + (a[2][1] * b[1][3])));
+    m[2][0] = 0 + a[2][2] * b[2][0] + ((a[2][0] * b[0][0]) + (a[2][1] * b[1][0]));
+    m[2][1] = 0 + a[2][2] * b[2][1] + ((a[2][0] * b[0][1]) + (a[2][1] * b[1][1]));
+    m[2][2] = 0 + a[2][2] * b[2][2] + ((a[2][0] * b[0][2]) + (a[2][1] * b[1][2]));
+    m[2][3] = a[2][3] + (a[2][2] * b[2][3] + (a[2][0] * b[0][3] + (a[2][1] * b[1][3])));
 
     if (m == mTmp) {
         C_MTXCopy(mTmp, ab);
     }
 }
 
-
-void C_MTXTranspose(const Mtx src, Mtx xPose) {
+void C_MTXTranspose(const Mtx src, Mtx xPose)
+{
     Mtx mTmp;
     MtxPtr m;
 
@@ -246,30 +264,44 @@ void C_MTXTranspose(const Mtx src, Mtx xPose) {
     }
 }
 
-/* VFPU (2026-11-20): src rows are the VFPU columns C000..C020, so the translation is row R003. The inverse 3x3 has the
- * cofactor vectors r1 x r2, r2 x r0, r0 x r1 as columns (over det); its rows R100..R102 are inv's rows. Results go to an
- * aligned local first: det 0 leaves inv untouched, like the C version (C_MTXInverse_ref, checked in mtx_vfpu_check). */
-u32 C_MTXInverse(const Mtx src, Mtx inv) {
+/* VFPU: src rows are the VFPU columns C000..C020, so the translation is row R003. The inverse 3x3 has the
+ * cofactor vectors r1 x r2, r2 x r0, r0 x r1 as columns (over det); its rows R100..R102 are inv's rows. Results go to
+ * an aligned local first: det 0 leaves inv untouched, like the C version (C_MTXInverse_ref, checked in mtx_vfpu_check).
+ */
+u32 C_MTXInverse(const Mtx src, Mtx inv)
+{
     f32 out[12] __attribute__((aligned(16)));
     u32 detb;
-    __asm__ volatile(
-        "ulv.q C000, 0(%1)\n" "ulv.q C010, 16(%1)\n" "ulv.q C020, 32(%1)\n"
-        "vcrsp.t C100, C010, C020\n" "vcrsp.t C110, C020, C000\n" "vcrsp.t C120, C000, C010\n"
-        "vdot.t S200, C000, C100\n"
-        "vrcp.s S201, S200\n"
-        "vmscl.t M100, M100, S201\n"
-        "vdot.t S130, R100, R003\n" "vdot.t S131, R101, R003\n" "vdot.t S132, R102, R003\n"
-        "vneg.t C130, C130\n"
-        "sv.q R100, 0(%2)\n" "sv.q R101, 16(%2)\n" "sv.q R102, 32(%2)\n"
-        "mfv %0, S200\n"
-        : "=r"(detb) : "r"(src), "r"(out) : "memory");
+    __asm__ volatile("ulv.q C000, 0(%1)\n"
+                     "ulv.q C010, 16(%1)\n"
+                     "ulv.q C020, 32(%1)\n"
+                     "vcrsp.t C100, C010, C020\n"
+                     "vcrsp.t C110, C020, C000\n"
+                     "vcrsp.t C120, C000, C010\n"
+                     "vdot.t S200, C000, C100\n"
+                     "vrcp.s S201, S200\n"
+                     "vmscl.t M100, M100, S201\n"
+                     "vdot.t S130, R100, R003\n"
+                     "vdot.t S131, R101, R003\n"
+                     "vdot.t S132, R102, R003\n"
+                     "vneg.t C130, C130\n"
+                     "sv.q R100, 0(%2)\n"
+                     "sv.q R101, 16(%2)\n"
+                     "sv.q R102, 32(%2)\n"
+                     "mfv %0, S200\n"
+                     : "=r"(detb)
+                     : "r"(src), "r"(out)
+                     : "memory");
     f32 det;
     memcpy(&det, &detb, 4);
-    if (det == 0.0f) return 0;
+    if (det == 0.0f) {
+        return 0;
+    }
     memcpy(inv, out, sizeof out);
     return 1;
 }
-static u32 C_MTXInverse_ref(const Mtx src, Mtx inv) {
+static u32 C_MTXInverse_ref(const Mtx src, Mtx inv)
+{
     Mtx mTmp;
     MtxPtr m;
     f32 det;
@@ -282,12 +314,11 @@ static u32 C_MTXInverse_ref(const Mtx src, Mtx inv) {
     } else {
         m = inv;
     }
-    det = ((((src[2][1] * (src[0][2] * src[1][0])) 
-          + ((src[2][2] * (src[0][0] * src[1][1])) 
-           + (src[2][0] * (src[0][1] * src[1][2])))) 
-           - (src[0][2] * (src[2][0] * src[1][1]))) 
-           - (src[2][2] * (src[1][0] * src[0][1]))) 
-           - (src[1][2] * (src[0][0] * src[2][1]));
+    det = ((((src[2][1] * (src[0][2] * src[1][0])) +
+             ((src[2][2] * (src[0][0] * src[1][1])) + (src[2][0] * (src[0][1] * src[1][2])))) -
+            (src[0][2] * (src[2][0] * src[1][1]))) -
+           (src[2][2] * (src[1][0] * src[0][1]))) -
+          (src[1][2] * (src[0][0] * src[2][1]));
     if (0 == det) {
         return 0;
     }
@@ -314,8 +345,8 @@ static u32 C_MTXInverse_ref(const Mtx src, Mtx inv) {
     return 1;
 }
 
-
-void C_MTXRotRad(Mtx m, char axis, f32 rad) {
+void C_MTXRotRad(Mtx m, char axis, f32 rad)
+{
     f32 sinA;
     f32 cosA;
 
@@ -325,61 +356,61 @@ void C_MTXRotRad(Mtx m, char axis, f32 rad) {
     C_MTXRotTrig(m, axis, sinA, cosA);
 }
 
-void C_MTXRotTrig(Mtx m, char axis, f32 sinA, f32 cosA) {
+void C_MTXRotTrig(Mtx m, char axis, f32 sinA, f32 cosA)
+{
     ASSERTMSGLINE(1502, m, "MTXRotTrig():  NULL MtxPtr 'm' ");
-    switch(axis) {
-        case 'x':
-        case 'X':
-            m[0][0] = 1;
-            m[0][1] = 0;
-            m[0][2] = 0;
-            m[0][3] = 0;
-            m[1][0] = 0;
-            m[1][1] = cosA;
-            m[1][2] = -sinA;
-            m[1][3] = 0;
-            m[2][0] = 0;
-            m[2][1] = sinA;
-            m[2][2] = cosA;
-            m[2][3] = 0;
-            break;
-        case 'y':
-        case 'Y':
-            m[0][0] = cosA;
-            m[0][1] = 0;
-            m[0][2] = sinA;
-            m[0][3] = 0;
-            m[1][0] = 0;
-            m[1][1] = 1;
-            m[1][2] = 0;
-            m[1][3] = 0;
-            m[2][0] = -sinA;
-            m[2][1] = 0;
-            m[2][2] = cosA;
-            m[2][3] = 0;
-            break;
-        case 'z':
-        case 'Z':
-            m[0][0] = cosA;
-            m[0][1] = -sinA;
-            m[0][2] = 0;
-            m[0][3] = 0;
-            m[1][0] = sinA;
-            m[1][1] = cosA;
-            m[1][2] = 0;
-            m[1][3] = 0;
-            m[2][0] = 0;
-            m[2][1] = 0;
-            m[2][2] = 1;
-            m[2][3] = 0;
-            break;
-        default:
-            ASSERTMSGLINE(1529, FALSE, "MTXRotTrig():  invalid 'axis' value ");
-            break;
+    switch (axis) {
+    case 'x':
+    case 'X':
+        m[0][0] = 1;
+        m[0][1] = 0;
+        m[0][2] = 0;
+        m[0][3] = 0;
+        m[1][0] = 0;
+        m[1][1] = cosA;
+        m[1][2] = -sinA;
+        m[1][3] = 0;
+        m[2][0] = 0;
+        m[2][1] = sinA;
+        m[2][2] = cosA;
+        m[2][3] = 0;
+        break;
+    case 'y':
+    case 'Y':
+        m[0][0] = cosA;
+        m[0][1] = 0;
+        m[0][2] = sinA;
+        m[0][3] = 0;
+        m[1][0] = 0;
+        m[1][1] = 1;
+        m[1][2] = 0;
+        m[1][3] = 0;
+        m[2][0] = -sinA;
+        m[2][1] = 0;
+        m[2][2] = cosA;
+        m[2][3] = 0;
+        break;
+    case 'z':
+    case 'Z':
+        m[0][0] = cosA;
+        m[0][1] = -sinA;
+        m[0][2] = 0;
+        m[0][3] = 0;
+        m[1][0] = sinA;
+        m[1][1] = cosA;
+        m[1][2] = 0;
+        m[1][3] = 0;
+        m[2][0] = 0;
+        m[2][1] = 0;
+        m[2][2] = 1;
+        m[2][3] = 0;
+        break;
+    default: ASSERTMSGLINE(1529, FALSE, "MTXRotTrig():  invalid 'axis' value "); break;
     }
 }
 
-void C_MTXRotAxisRad(Mtx m, const Vec* axis, f32 rad) {
+void C_MTXRotAxisRad(Mtx m, const Vec *axis, f32 rad)
+{
     Vec vN;
     f32 s;
     f32 c;
@@ -418,7 +449,8 @@ void C_MTXRotAxisRad(Mtx m, const Vec* axis, f32 rad) {
     m[2][3] = 0;
 }
 
-void C_MTXTrans(Mtx m, f32 xT, f32 yT, f32 zT) {
+void C_MTXTrans(Mtx m, f32 xT, f32 yT, f32 zT)
+{
     ASSERTMSGLINE(1866, m, "MTXTrans():  NULL MtxPtr 'm' ");
     m[0][0] = 1;
     m[0][1] = 0;
@@ -434,9 +466,10 @@ void C_MTXTrans(Mtx m, f32 xT, f32 yT, f32 zT) {
     m[2][3] = zT;
 }
 
-void C_MTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT) {
+void C_MTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT)
+{
     ASSERTMSGLINE(1933, src, "MTXTransApply(): NULL MtxPtr 'src' ");
-    ASSERTMSGLINE(1934, dst, "MTXTransApply(): NULL MtxPtr 'src' "); //! wrong assert string
+    ASSERTMSGLINE(1934, dst, "MTXTransApply(): NULL MtxPtr 'src' ");  //! wrong assert string
 
     if (src != dst) {
         dst[0][0] = src[0][0];
@@ -455,7 +488,8 @@ void C_MTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT) {
     dst[2][3] = (src[2][3] + zT);
 }
 
-void C_MTXScale(Mtx m, f32 xS, f32 yS, f32 zS) {
+void C_MTXScale(Mtx m, f32 xS, f32 yS, f32 zS)
+{
     ASSERTMSGLINE(2008, m, "MTXScale():  NULL MtxPtr 'm' ");
     m[0][0] = xS;
     m[0][1] = 0;
@@ -471,8 +505,8 @@ void C_MTXScale(Mtx m, f32 xS, f32 yS, f32 zS) {
     m[2][3] = 0;
 }
 
-
-void C_MTXQuat(Mtx m, const Quaternion* q) {
+void C_MTXQuat(Mtx m, const Quaternion *q)
+{
     f32 s;
     f32 xs;
     f32 ys;
@@ -517,8 +551,8 @@ void C_MTXQuat(Mtx m, const Quaternion* q) {
     m[2][3] = 0;
 }
 
-
-void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* target) {
+void C_MTXLookAt(Mtx m, const Point3d *camPos, const Vec *camUp, const Point3d *target)
+{
     Vec vLook;
     Vec vRight;
     Vec vUp;
@@ -549,8 +583,8 @@ void C_MTXLookAt(Mtx m, const Point3d* camPos, const Vec* camUp, const Point3d* 
     m[2][3] = -((camPos->z * vLook.z) + ((camPos->x * vLook.x) + (camPos->y * vLook.y)));
 }
 
-
-void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, f32 transS, f32 transT) {
+void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, f32 transS, f32 transT)
+{
     f32 angle;
     f32 cot;
 
@@ -575,9 +609,8 @@ void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, 
     m[2][3] = 0;
 }
 
-
-
-void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f) {
+void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f)
+{
     f32 angle;
     f32 cot;
     f32 tmp;
@@ -608,7 +641,8 @@ void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f) {
     m[3][3] = 0;
 }
 
-void C_MTXOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f) {
+void C_MTXOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f)
+{
     f32 tmp;
 
     ASSERTMSGLINE(254, m, "MTXOrtho():  NULL Mtx44Ptr 'm' ");
@@ -636,19 +670,8 @@ void C_MTXOrtho(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f) {
     m[3][3] = 1;
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-static void C_MTXMultVec_ref(const Mtx m, const Vec* src, Vec* dst) {
+static void C_MTXMultVec_ref(const Mtx m, const Vec *src, Vec *dst)
+{
     Vec vTmp;
 
     ASSERTMSGLINE(66, m, "MTXMultVec():  NULL MtxPtr 'm' ");
@@ -665,21 +688,32 @@ static void C_MTXMultVec_ref(const Mtx m, const Vec* src, Vec* dst) {
 
 /* VFPU row dots. Load rows with ulv.q so a 4-byte-aligned Mtx is valid; copy src first so src == dst is safe,
  * and never read a fourth Vec component past its 12-byte extent. */
-void C_MTXMultVec(const Mtx m, const Vec* src, Vec* dst) {
+void C_MTXMultVec(const Mtx m, const Vec *src, Vec *dst)
+{
     ASSERTMSGLINE(66, m, "MTXMultVec():  NULL MtxPtr 'm' ");
     ASSERTMSGLINE(67, src, "MTXMultVec():  NULL VecPtr 'src' ");
     ASSERTMSGLINE(68, dst, "MTXMultVec():  NULL VecPtr 'dst' ");
     /* Vec has three words. Load them directly and supply the homogeneous
      * component in the VFPU. Keep the dot products and their order unchanged. */
-    __asm__ volatile(
-        "lv.s S100, 0(%1)\n" "lv.s S101, 4(%1)\n" "lv.s S102, 8(%1)\n" "vone.s S103\n"
-        "ulv.q C000, 0(%0)\n" "ulv.q C010, 16(%0)\n" "ulv.q C020, 32(%0)\n"
-        "vdot.q S200, C000, C100\n" "vdot.q S201, C010, C100\n" "vdot.q S202, C020, C100\n"
-        "sv.s S200, 0(%2)\n" "sv.s S201, 4(%2)\n" "sv.s S202, 8(%2)\n"
-        :: "r"(m), "r"(src), "r"(dst) : "memory");
+    __asm__ volatile("lv.s S100, 0(%1)\n"
+                     "lv.s S101, 4(%1)\n"
+                     "lv.s S102, 8(%1)\n"
+                     "vone.s S103\n"
+                     "ulv.q C000, 0(%0)\n"
+                     "ulv.q C010, 16(%0)\n"
+                     "ulv.q C020, 32(%0)\n"
+                     "vdot.q S200, C000, C100\n"
+                     "vdot.q S201, C010, C100\n"
+                     "vdot.q S202, C020, C100\n"
+                     "sv.s S200, 0(%2)\n"
+                     "sv.s S201, 4(%2)\n"
+                     "sv.s S202, 8(%2)\n" ::"r"(m),
+                     "r"(src), "r"(dst)
+                     : "memory");
 }
 
-void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count) {
+void C_MTXMultVecArray(const Mtx m, const Vec *srcBase, Vec *dstBase, u32 count)
+{
     u32 i;
     Vec vTmp;
 
@@ -688,7 +722,7 @@ void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count)
     ASSERTMSGLINE(170, dstBase, "MTXMultVecArray():  NULL VecPtr 'dstBase' ");
     ASSERTMSGLINE(171, count > 1, "MTXMultVecArray():  count must be greater than 1.");
 
-    for(i = 0; i < count; i++) {
+    for (i = 0; i < count; i++) {
         vTmp.x = m[0][3] + ((m[0][2] * srcBase->z) + ((m[0][0] * srcBase->x) + (m[0][1] * srcBase->y)));
         vTmp.y = m[1][3] + ((m[1][2] * srcBase->z) + ((m[1][0] * srcBase->x) + (m[1][1] * srcBase->y)));
         vTmp.z = m[2][3] + ((m[2][2] * srcBase->z) + ((m[2][0] * srcBase->x) + (m[2][1] * srcBase->y)));
@@ -700,7 +734,8 @@ void C_MTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count)
     }
 }
 
-void C_MTXMultVecSR(const Mtx m, const Vec* src, Vec* dst) {
+void C_MTXMultVecSR(const Mtx m, const Vec *src, Vec *dst)
+{
     Vec vTmp;
 
     ASSERTMSGLINE(313, m, "MTXMultVecSR():  NULL MtxPtr 'm' ");
@@ -715,8 +750,8 @@ void C_MTXMultVecSR(const Mtx m, const Vec* src, Vec* dst) {
     dst->z = vTmp.z;
 }
 
-
-void C_MTX44MultVec(const Mtx44 m, const Vec* src, Vec* dst) {
+void C_MTX44MultVec(const Mtx44 m, const Vec *src, Vec *dst)
+{
     Vec vTmp;
     f32 w;
 
@@ -735,13 +770,8 @@ void C_MTX44MultVec(const Mtx44 m, const Vec* src, Vec* dst) {
     dst->z = vTmp.z * w;
 }
 
-
-
-
-
-
-
-void C_VECNormalize(const Vec* src, Vec* unit) {
+void C_VECNormalize(const Vec *src, Vec *unit)
+{
     f32 mag;
 
     ASSERTMSGLINE(315, src, "VECNormalize():  NULL VecPtr 'src' ");
@@ -750,21 +780,16 @@ void C_VECNormalize(const Vec* src, Vec* unit) {
     mag = (src->z * src->z) + ((src->x * src->x) + (src->y * src->y));
     ASSERTMSGLINE(321, 0.0f != mag, "VECNormalize():  zero magnitude vector ");
 
-    mag = 1.0f/ sqrtf(mag);
+    mag = 1.0f / sqrtf(mag);
     unit->x = src->x * mag;
     unit->y = src->y * mag;
     unit->z = src->z * mag;
 }
 
+f32 C_VECMag(const Vec *v) { return sqrtf((v->z * v->z) + ((v->x * v->x) + (v->y * v->y))); }
 
-f32 C_VECMag(const Vec* v) {
-    return sqrtf((v->z * v->z) + ((v->x * v->x) + (v->y * v->y)));
-}
-
-
-
-
-void C_VECReflect(const Vec* src, const Vec* normal, Vec* dst) {
+void C_VECReflect(const Vec *src, const Vec *normal, Vec *dst)
+{
     f32 cosA;
     Vec uI;
     Vec uN;
@@ -787,26 +812,15 @@ void C_VECReflect(const Vec* src, const Vec* normal, Vec* dst) {
     VECNormalize(dst, dst);
 }
 
-
-f32 C_VECDistance(const Vec* a, const Vec* b) {
+f32 C_VECDistance(const Vec *a, const Vec *b)
+{
     f32 x = a->x - b->x, y = a->y - b->y, z = a->z - b->z;
     return sqrtf((z * z) + ((x * x) + (y * y)));
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
-void C_QUATMtx(Quaternion* r, const Mtx m) {
-    f32 tr,s;
+void C_QUATMtx(Quaternion *r, const Mtx m)
+{
+    f32 tr, s;
     s32 i, j, k;
     s32 nxt[3] = {1, 2, 0};
     f32 q[3];
@@ -823,7 +837,7 @@ void C_QUATMtx(Quaternion* r, const Mtx m) {
         r->x = (m[2][1] - m[1][2]) * s;
         r->y = (m[0][2] - m[2][0]) * s;
         r->z = (m[1][0] - m[0][1]) * s;
-    } else  {
+    } else {
         i = 0;
         if (m[1][1] > m[0][0]) {
             i = 1;
@@ -838,11 +852,11 @@ void C_QUATMtx(Quaternion* r, const Mtx m) {
 
         s = sqrtf((m[i][i] - (m[j][j] + m[k][k])) + 1.0f);
         q[i] = s * 0.5f;
-        
+
         if (s != 0.0f) {
             s = 0.5f / s;
         }
-        
+
         r->w = (m[k][j] - m[j][k]) * s;
         q[j] = (m[i][j] + m[j][i]) * s;
         q[k] = (m[i][k] + m[k][i]) * s;
@@ -853,15 +867,15 @@ void C_QUATMtx(Quaternion* r, const Mtx m) {
     }
 }
 
-
-void C_QUATSlerp(const Quaternion* p, const Quaternion* q, Quaternion* r, f32 t) {
+void C_QUATSlerp(const Quaternion *p, const Quaternion *q, Quaternion *r, f32 t)
+{
     f32 theta, sin_th, cos_th;
     f32 tp, tq;
 
     ASSERTMSGLINE(869, p, "QUATSlerp():  NULL QuaternionPtr 'p' ");
     ASSERTMSGLINE(870, q, "QUATSlerp():  NULL QuaternionPtr 'q' ");
     ASSERTMSGLINE(871, r, "QUATSlerp():  NULL QuaternionPtr 'r' ");
-    
+
     cos_th = p->x * q->x + p->y * q->y + p->z * q->z + p->w * q->w;
     tq = 1.0f;
 
@@ -887,43 +901,49 @@ void C_QUATSlerp(const Quaternion* p, const Quaternion* q, Quaternion* r, f32 t)
     r->w = (tp * p->w) + (tq * q->w);
 }
 
-
-
-
 /* the paired-single entry points -> the C versions */
-void PSMTX44MultVec(const Mtx44 m, const Vec* src, Vec* dst) __attribute__((alias("C_MTX44MultVec")));
+void PSMTX44MultVec(const Mtx44 m, const Vec *src, Vec *dst) __attribute__((alias("C_MTX44MultVec")));
 void PSMTXConcat(const Mtx a, const Mtx b, Mtx ab) __attribute__((alias("C_MTXConcat")));
 void PSMTXCopy(const Mtx src, Mtx dst) __attribute__((alias("C_MTXCopy")));
 void PSMTXIdentity(Mtx m) __attribute__((alias("C_MTXIdentity")));
 u32 PSMTXInverse(const Mtx src, Mtx inv) __attribute__((alias("C_MTXInverse")));
-void PSMTXMultVec(const Mtx m, const Vec* src, Vec* dst) __attribute__((alias("C_MTXMultVec")));
-void PSMTXMultVecArray(const Mtx m, const Vec* srcBase, Vec* dstBase, u32 count) __attribute__((alias("C_MTXMultVecArray")));
-void PSMTXMultVecSR(const Mtx m, const Vec* src, Vec* dst) __attribute__((alias("C_MTXMultVecSR")));
-void PSMTXQuat(Mtx m, const Quaternion* q) __attribute__((alias("C_MTXQuat")));
-void PSMTXRotAxisRad(Mtx m, const Vec* axis, f32 rad) __attribute__((alias("C_MTXRotAxisRad")));
+void PSMTXMultVec(const Mtx m, const Vec *src, Vec *dst) __attribute__((alias("C_MTXMultVec")));
+void PSMTXMultVecArray(const Mtx m, const Vec *srcBase, Vec *dstBase, u32 count)
+    __attribute__((alias("C_MTXMultVecArray")));
+void PSMTXMultVecSR(const Mtx m, const Vec *src, Vec *dst) __attribute__((alias("C_MTXMultVecSR")));
+void PSMTXQuat(Mtx m, const Quaternion *q) __attribute__((alias("C_MTXQuat")));
+void PSMTXRotAxisRad(Mtx m, const Vec *axis, f32 rad) __attribute__((alias("C_MTXRotAxisRad")));
 void PSMTXRotRad(Mtx m, char axis, f32 rad) __attribute__((alias("C_MTXRotRad")));
 void PSMTXScale(Mtx m, f32 xS, f32 yS, f32 zS) __attribute__((alias("C_MTXScale")));
 void PSMTXTrans(Mtx m, f32 xT, f32 yT, f32 zT) __attribute__((alias("C_MTXTrans")));
 void PSMTXTransApply(const Mtx src, Mtx dst, f32 xT, f32 yT, f32 zT) __attribute__((alias("C_MTXTransApply")));
 void PSMTXTranspose(const Mtx src, Mtx xPose) __attribute__((alias("C_MTXTranspose")));
-f32 PSVECDistance(const Vec* a, const Vec* b) __attribute__((alias("C_VECDistance")));
-f32 PSVECMag(const Vec* v) __attribute__((alias("C_VECMag")));
-void PSVECNormalize(const Vec* src, Vec* unit) __attribute__((alias("C_VECNormalize")));
+f32 PSVECDistance(const Vec *a, const Vec *b) __attribute__((alias("C_VECDistance")));
+f32 PSVECMag(const Vec *v) __attribute__((alias("C_VECMag")));
+void PSVECNormalize(const Vec *src, Vec *unit) __attribute__((alias("C_VECNormalize")));
 void PSMTXReorder(const Mtx src, ROMtx dest)
 {
-    for (int c = 0; c < 4; c++)
-        for (int r = 0; r < 3; r++) dest[c][r] = src[r][c];   /* columns: x axis, y axis, z axis, translation */
+    for (int c = 0; c < 4; c++) {
+        /* columns: x axis, y axis, z axis, translation */
+        for (int r = 0; r < 3; r++) {
+            dest[c][r] = src[r][c];
+        }
+    }
 }
 
-/* VFPU sin/cos of three angles in radians (2026-11-19, RotMatrix: 6 libm calls per enemy part). s and c take 4 floats. */
+/* VFPU sin/cos of three angles in radians (RotMatrix: 6 libm calls per enemy part). s and c take 4 floats. */
 void glue_sincos3(const float *ang, float *s, float *c)
 {
     float in[4] = {ang[0], ang[1], ang[2], 0.0f};
-    __asm__ volatile(
-        "ulv.q C000, 0(%2)\n" "vcst.s S010, VFPU_2_PI\n" "vscl.t C000, C000, S010\n"
-        "vsin.t C100, C000\n" "vcos.t C110, C000\n"
-        "usv.q C100, 0(%0)\n" "usv.q C110, 0(%1)\n"
-        :: "r"(s), "r"(c), "r"(in) : "memory");
+    __asm__ volatile("ulv.q C000, 0(%2)\n"
+                     "vcst.s S010, VFPU_2_PI\n"
+                     "vscl.t C000, C000, S010\n"
+                     "vsin.t C100, C000\n"
+                     "vcos.t C110, C000\n"
+                     "usv.q C100, 0(%0)\n"
+                     "usv.q C110, 0(%1)\n" ::"r"(s),
+                     "r"(c), "r"(in)
+                     : "memory");
 }
 
 /* the VFPU concat against the C one on a few matrices: max difference (logged by the glue once) */
@@ -932,66 +952,171 @@ float mtx_vfpu_check(void)
     Mtx a, b, r1, r2, rot, trans;
     float md = 0;
     for (int t = 0; t < 4; t++) {
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) { a[i][j] = (float)((i * 7 + j * 3 + t * 5) % 11) - 5.0f; b[i][j] = (float)((i * 5 + j * 2 + t * 3) % 13) * 0.5f - 3.0f; }
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 4; j++) {
+                a[i][j] = (float)((i * 7 + j * 3 + t * 5) % 11) - 5.0f;
+                b[i][j] = (float)((i * 5 + j * 2 + t * 3) % 13) * 0.5f - 3.0f;
+            }
+        }
         C_MTXConcat(a, b, r1);
         C_MTXConcat_ref(a, b, r2);
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) { float d = r1[i][j] - r2[i][j]; if (d < 0) d = -d; if (d > md) md = d; }
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 4; j++) {
+                float d = r1[i][j] - r2[i][j];
+                if (d < 0) {
+                    d = -d;
+                }
+                if (d > md) {
+                    md = d;
+                }
+            }
+        }
     }
     C_MTXIdentity(trans);
-    trans[0][3] = 3.5f; trans[1][3] = -7.0f; trans[2][3] = 2.25f;
+    trans[0][3] = 3.5f;
+    trans[1][3] = -7.0f;
+    trans[2][3] = 2.25f;
     C_MTXIdentity(rot);
-    rot[0][0] = 0.0f; rot[0][1] = -3.0f; rot[0][3] = 1.1f;
-    rot[1][0] = 2.0f; rot[1][1] = 0.0f; rot[1][3] = -0.3f;
-    rot[2][2] = 0.5f; rot[2][3] = 9.0f;
+    rot[0][0] = 0.0f;
+    rot[0][1] = -3.0f;
+    rot[0][3] = 1.1f;
+    rot[1][0] = 2.0f;
+    rot[1][1] = 0.0f;
+    rot[1][3] = -0.3f;
+    rot[2][2] = 0.5f;
+    rot[2][3] = 9.0f;
     {
         Vec src = {1.25f, -2.5f, 4.0f}, got, ref, in_place, in_place_ref;
-        const f32 (*tests[2])[4] = {trans, rot};
+        const f32(*tests[2])[4] = {trans, rot};
         for (int t = 0; t < 2; t++) {
             C_MTXMultVec(tests[t], &src, &got);
             C_MTXMultVec_ref(tests[t], &src, &ref);
-            for (int k = 0; k < 3; k++) { float d = ((f32 *)&got)[k] - ((f32 *)&ref)[k]; if (d < 0) d = -d; if (d > md) md = d; }
+            for (int k = 0; k < 3; k++) {
+                float d = ((f32 *)&got)[k] - ((f32 *)&ref)[k];
+                if (d < 0) {
+                    d = -d;
+                }
+                if (d > md) {
+                    md = d;
+                }
+            }
             in_place = in_place_ref = src;
             C_MTXMultVec(tests[t], &in_place, &in_place);
             C_MTXMultVec_ref(tests[t], &in_place_ref, &in_place_ref);
-            for (int k = 0; k < 3; k++) { float d = ((f32 *)&in_place)[k] - ((f32 *)&in_place_ref)[k]; if (d < 0) d = -d; if (d > md) md = d; }
+            for (int k = 0; k < 3; k++) {
+                float d = ((f32 *)&in_place)[k] - ((f32 *)&in_place_ref)[k];
+                if (d < 0) {
+                    d = -d;
+                }
+                if (d > md) {
+                    md = d;
+                }
+            }
         }
     }
     {
         u8 mbuf[sizeof(Mtx) + 16], sbuf[sizeof(Vec) + 16], dbuf[sizeof(Vec) + 16];
-        f32 (*um)[4] = (f32 (*)[4])(mbuf + ((4 - ((u32)mbuf & 15)) & 15));
+        f32(*um)[4] = (f32(*)[4])(mbuf + ((4 - ((u32)mbuf & 15)) & 15));
         Vec *us = (Vec *)(sbuf + ((4 - ((u32)sbuf & 15)) & 15));
         Vec *ud = (Vec *)(dbuf + ((4 - ((u32)dbuf & 15)) & 15));
         Vec ref;
         C_MTXCopy(rot, um);
-        us->x = -3.0f; us->y = 0.75f; us->z = 5.5f;
+        us->x = -3.0f;
+        us->y = 0.75f;
+        us->z = 5.5f;
         C_MTXMultVec(um, us, ud);
         C_MTXMultVec_ref(rot, us, &ref);
-        for (int k = 0; k < 3; k++) { float d = ((f32 *)ud)[k] - ((f32 *)&ref)[k]; if (d < 0) d = -d; if (d > md) md = d; }
-    }
-    {   /* inverse: VFPU against C on rot (and src == dst), plus the singular case */
-        Mtx i1, i2, sing;
-        C_MTXInverse(rot, i1); C_MTXInverse_ref(rot, i2);
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) { float d = i1[i][j] - i2[i][j]; if (d < 0) d = -d; if (d > md) md = d; }
-        C_MTXCopy(rot, i1); C_MTXInverse(i1, i1);
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) { float d = i1[i][j] - i2[i][j]; if (d < 0) d = -d; if (d > md) md = d; }
-        for (int t = 0; t < 4; t++) {
-            for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) a[i][j] = (float)((i * 7 + j * 3 + t * 5) % 11) - 5.0f + (i == j ? 9.0f : 0.0f);
-            if (C_MTXInverse(a, i1) != C_MTXInverse_ref(a, i2)) md += 100.0f;
-            for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) { float d = i1[i][j] - i2[i][j]; if (d < 0) d = -d; if (d > md) md = d; }
+        for (int k = 0; k < 3; k++) {
+            float d = ((f32 *)ud)[k] - ((f32 *)&ref)[k];
+            if (d < 0) {
+                d = -d;
+            }
+            if (d > md) {
+                md = d;
+            }
         }
-        C_MTXIdentity(sing); sing[1][1] = 0.0f; sing[1][0] = 0.0f; sing[1][2] = 0.0f;
-        C_MTXIdentity(i1);
-        if (C_MTXInverse(sing, i1) != 0 || i1[0][0] != 1.0f) md += 100.0f;
     }
-    for (int t = -60; t <= 60; t++) {   /* glue_sincos3 against libm over -12..12 rad */
+    { /* inverse: VFPU against C on rot (and src == dst), plus the singular case */
+        Mtx i1, i2, sing;
+        C_MTXInverse(rot, i1);
+        C_MTXInverse_ref(rot, i2);
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 4; j++) {
+                float d = i1[i][j] - i2[i][j];
+                if (d < 0) {
+                    d = -d;
+                }
+                if (d > md) {
+                    md = d;
+                }
+            }
+        }
+        C_MTXCopy(rot, i1);
+        C_MTXInverse(i1, i1);
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 4; j++) {
+                float d = i1[i][j] - i2[i][j];
+                if (d < 0) {
+                    d = -d;
+                }
+                if (d > md) {
+                    md = d;
+                }
+            }
+        }
+        for (int t = 0; t < 4; t++) {
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 4; j++) {
+                    a[i][j] = (float)((i * 7 + j * 3 + t * 5) % 11) - 5.0f + (i == j ? 9.0f : 0.0f);
+                }
+            }
+            if (C_MTXInverse(a, i1) != C_MTXInverse_ref(a, i2)) {
+                md += 100.0f;
+            }
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 4; j++) {
+                    float d = i1[i][j] - i2[i][j];
+                    if (d < 0) {
+                        d = -d;
+                    }
+                    if (d > md) {
+                        md = d;
+                    }
+                }
+            }
+        }
+        C_MTXIdentity(sing);
+        sing[1][1] = 0.0f;
+        sing[1][0] = 0.0f;
+        sing[1][2] = 0.0f;
+        C_MTXIdentity(i1);
+        if (C_MTXInverse(sing, i1) != 0 || i1[0][0] != 1.0f) {
+            md += 100.0f;
+        }
+    }
+    for (int t = -60; t <= 60; t++) { /* glue_sincos3 against libm over -12..12 rad */
         float a[3] = {t * 0.2f, t * 0.2f + 0.05f, -t * 0.13f}, sv[4], cv[4];
         glue_sincos3(a, sv, cv);
-        for (int k = 0; k < 3; k++) { float d1 = sv[k] - sinf(a[k]), d2 = cv[k] - cosf(a[k]); if (d1 < 0) d1 = -d1; if (d2 < 0) d2 = -d2; if (d1 > md) md = d1; if (d2 > md) md = d2; }
+        for (int k = 0; k < 3; k++) {
+            float d1 = sv[k] - sinf(a[k]), d2 = cv[k] - cosf(a[k]);
+            if (d1 < 0) {
+                d1 = -d1;
+            }
+            if (d2 < 0) {
+                d2 = -d2;
+            }
+            if (d1 > md) {
+                md = d1;
+            }
+            if (d2 > md) {
+                md = d2;
+            }
+        }
     }
     return md;
 }
 
-/* Hardware square root (2026-11-19): newlib's __ieee754_sqrtf is a bit-by-bit loop (~385 samples a device window,
+/* Hardware square root: newlib's __ieee754_sqrtf is a bit-by-bit loop (~385 samples a device window,
  * also inside acosf / asinf). sqrt.s is correctly rounded like it, so results are bit-identical. */
 float __ieee754_sqrtf(float x)
 {
@@ -1006,20 +1131,41 @@ float sqrtf(float x)
     return r;
 }
 
-/* VFPU sinf / cosf (2026-11-19): newlib's are software (__kernel_sinf / cosf + rem_pio2f, ~0.4 ms a frame).
+/* VFPU sinf / cosf: newlib's are software (__kernel_sinf / cosf + rem_pio2f, ~0.4 ms a frame).
  * Past +-32 rad the angle is wrapped in float first (the VFPU loses precision on big inputs). */
-static inline float vfpu_sin_q(float q)   /* sin(q * pi / 2) */
+static inline float vfpu_sin_q(float q) /* sin(q * pi / 2) */
 {
-    union { float f; unsigned u; } a, b;
+    union {
+        float f;
+        unsigned u;
+    } a, b;
     a.f = q;
-    __asm__ volatile("mtv %1, S000\n" "vsin.s S000, S000\n" "mfv %0, S000\n" : "=r"(b.u) : "r"(a.u));
+    __asm__ volatile("mtv %1, S000\n"
+                     "vsin.s S000, S000\n"
+                     "mfv %0, S000\n"
+                     : "=r"(b.u)
+                     : "r"(a.u));
     return b.f;
 }
 static inline float vfpu_quarters(float x)
 {
-    if (!__builtin_isfinite(x)) return __builtin_nanf("");
-    if (x > 32.0f || x < -32.0f) { float k = __builtin_rintf(x * 0.159154943092f); x = (x - k * 6.28125f) - k * 0.00193530717958647692f; }   /* 2 pi in two parts */
+    if (!__builtin_isfinite(x)) {
+        return __builtin_nanf("");
+    }
+    /* 2 pi in two parts */
+    if (x > 32.0f || x < -32.0f) {
+        float k = __builtin_rintf(x * 0.159154943092f);
+        x = (x - k * 6.28125f) - k * 0.00193530717958647692f;
+    }
     return x * 0.636619772368f;
 }
-float sinf(float x) { float q = vfpu_quarters(x); return q != q ? q : vfpu_sin_q(q); }
-float cosf(float x) { float q = vfpu_quarters(x); return q != q ? q : vfpu_sin_q(q + 1.0f); }
+float sinf(float x)
+{
+    float q = vfpu_quarters(x);
+    return q != q ? q : vfpu_sin_q(q);
+}
+float cosf(float x)
+{
+    float q = vfpu_quarters(x);
+    return q != q ? q : vfpu_sin_q(q + 1.0f);
+}

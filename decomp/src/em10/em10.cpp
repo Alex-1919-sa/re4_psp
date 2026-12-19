@@ -2573,7 +2573,7 @@ void cEm10::move()
             if ((Motion.Seq_old.Free & 0x40) || (w->Be_flg & 0x11000)) {
                 atari.m_flag &= ~0x100;
             }
-            // PSP port 2026-12-14 (frame plan A2): a Ganado beyond 12 m that is not attacking, on the ground and
+            // PSP port (frame plan A2): a Ganado beyond 12 m that is not attacking, on the ground and
             // in no special move runs its body push (EmAtCheck) and the SAT wall / floor check every other frame, staggered
             // by id (both ~30 % of EmMgr.move on the device). r2off 0x1000000: every frame (old).
             int half = !(re4_r2off & 0x1000000) && l_pl > 12000.0f * 12000.0f && !checkStatus(EM_STATUS_ATTACKING) &&
@@ -17113,7 +17113,7 @@ int em10AtkRtnCk(cEm10* em, int a)
 extern "C" u32 re4_enemyoff;
 int em10CatchPLRtnCk(cEm10* em)
 {
-    if (re4_enemyoff & 4) return 0;   /* enemyoff.txt bit2 (measurement only, 2026-12-15): no grab, so device A/B windows stay grab-free */
+    if (re4_enemyoff & 4) return 0;   /* enemyoff.txt bit2 (measurement only): no grab, so device A/B windows stay grab-free */
     FREE_EM10* w = EM10_WK(em);
     Vec a;
     Vec b;
@@ -21518,7 +21518,7 @@ static int em10FindFloorCk(cEm10* em)
 
 // 1 when another active Ganado nearby (within 3000 units, or 10000 in front) is in its damage or
 // die-lost routine: the others notice the fight (em10FindCk).
-// PSP port (2026-11-27): every Ganado scanned the whole EmMgr array (n^2, a cache miss per cEm). The work slots holding
+// PSP port: every Ganado scanned the whole EmMgr array (n^2, a cache miss per cEm). The work slots holding
 // a Ganado id (0x10..0x20) are listed once per frame; every other check stays live, as before. Over 256 such slots:
 // the full scan.
 int em10SomebodyDamageNowCk(cEm10* em)

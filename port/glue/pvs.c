@@ -1,4 +1,4 @@
-/* Occlusion culling (2026-11-20): the offline bake port/tools/pvs.py -> disc/pvs/rNNN.pvs, one room in memory.
+/* Occlusion culling: the offline bake port/tools/pvs.py -> disc/pvs/rNNN.pvs, one room in memory.
  * trans.cpp ModelTrans asks re4_pvs_hidden for characters; a hidden one gets no draw, skin palette or lights.
  * Conservative: unbaked room or camera cell, camera height outside the baked range, a box that leaves its floor
  * columns' height band, or any column not a target -> visible. nopvs.txt in the game folder turns it off;
@@ -9,14 +9,23 @@
 #include <string.h>
 #include "glue.h"
 
-typedef struct { s16 bit, set; f32 y0, y1, cy0, cy1; } PvsCell;
-typedef struct { u32 magic; u16 nx, nz; f32 x0, z0, cell; u16 nbits, nsets; u32 pad[2]; } PvsHead;
+typedef struct {
+    s16 bit, set;
+    f32 y0, y1, cy0, cy1;
+} PvsCell;
+typedef struct {
+    u32 magic;
+    u16 nx, nz;
+    f32 x0, z0, cell;
+    u16 nbits, nsets;
+    u32 pad[2];
+} PvsHead;
 
 static u8 *pvs_buf;
 static PvsHead *pvs_h;
 static PvsCell *pvs_cells;
 static u32 *pvs_sets;
-static int pvs_room = -1, pvs_mode = -1;   /* mode: 0 off, 1 on, 2 dry */
+static int pvs_room = -1, pvs_mode = -1; /* mode: 0 off, 1 on, 2 dry */
 int re4_pvs_dry;
 u32 re4_pvs_hidden_n, re4_pvs_tested_n;
 
@@ -29,7 +38,9 @@ static void pvs_load(int room)
     char p[192];
     snprintf(p, sizeof p, "%sdisc/pvs/r%03x.pvs", glue_root, room & 0xFFF);
     SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
-    if (f < 0) return;
+    if (f < 0) {
+        return;
+    }
     int n = (int)sceIoLseek(f, 0, PSP_SEEK_END);
     sceIoLseek(f, 0, PSP_SEEK_SET);
     u8 *b = n > (int)sizeof(PvsHead) ? malloc(n) : 0;
@@ -38,7 +49,8 @@ static void pvs_load(int room)
         pvs_h = (PvsHead *)b;
         pvs_cells = (PvsCell *)(b + sizeof(PvsHead));
         pvs_sets = (u32 *)(pvs_cells + pvs_h->nx * pvs_h->nz);
-        glue_log("pvs: r%03x %ux%u cells, %u targets, %u sets, %d KB\n", room & 0xFFF, pvs_h->nx, pvs_h->nz, pvs_h->nbits, pvs_h->nsets, n >> 10);
+        glue_log("pvs: r%03x %ux%u cells, %u targets, %u sets, %d KB\n", room & 0xFFF, pvs_h->nx, pvs_h->nz,
+                 pvs_h->nbits, pvs_h->nsets, n >> 10);
     } else {
         free(b);
         glue_log("pvs: r%03x: no bake (%s)\n", room & 0xFFF, b ? "bad file" : "missing or out of memory");
@@ -49,7 +61,9 @@ static void pvs_load(int room)
 static PvsCell *pvs_at(f32 x, f32 z)
 {
     int i = (int)((x - pvs_h->x0) / pvs_h->cell), k = (int)((z - pvs_h->z0) / pvs_h->cell);
-    if (x < pvs_h->x0 || z < pvs_h->z0 || i >= pvs_h->nx || k >= pvs_h->nz) return 0;
+    if (x < pvs_h->x0 || z < pvs_h->z0 || i >= pvs_h->nx || k >= pvs_h->nz) {
+        return 0;
+    }
     return &pvs_cells[k * pvs_h->nx + i];
 }
 
@@ -61,30 +75,55 @@ int re4_pvs_hidden(int room, const f32 cam[3], const f32 c[3], f32 r)
         SceUID f;
         snprintf(p, sizeof p, "%snopvs.txt", glue_root);
         pvs_mode = (f = sceIoOpen(p, PSP_O_RDONLY, 0)) >= 0 ? 0 : 1;
-        if (f >= 0) sceIoClose(f);
+        if (f >= 0) {
+            sceIoClose(f);
+        }
         snprintf(p, sizeof p, "%spvsdry.txt", glue_root);
-        if (pvs_mode && (f = sceIoOpen(p, PSP_O_RDONLY, 0)) >= 0) { pvs_mode = 2; sceIoClose(f); }
+        if (pvs_mode && (f = sceIoOpen(p, PSP_O_RDONLY, 0)) >= 0) {
+            pvs_mode = 2;
+            sceIoClose(f);
+        }
         re4_pvs_dry = pvs_mode == 2;
         glue_log("pvs: %s\n", pvs_mode == 0 ? "off (nopvs.txt)" : pvs_mode == 2 ? "dry run (pvsdry.txt)" : "on");
     }
-    if (!pvs_mode) return 0;
-    if (room != pvs_room) pvs_load(room);
-    if (!pvs_h) return 0;
+    if (!pvs_mode) {
+        return 0;
+    }
+    if (room != pvs_room) {
+        pvs_load(room);
+    }
+    if (!pvs_h) {
+        return 0;
+    }
     re4_pvs_tested_n++;
     PvsCell *v = pvs_at(cam[0], cam[2]);
-    if (!v || v->set < 0 || cam[1] < v->cy0 || cam[1] > v->cy1) return 0;
+    if (!v || v->set < 0 || cam[1] < v->cy0 || cam[1] > v->cy1) {
+        return 0;
+    }
     const u32 *vis = pvs_sets + v->set * ((pvs_h->nbits + 31) >> 5);
     f32 cs = pvs_h->cell;
     for (f32 z = c[2] - r;; z += cs) {
-        if (z > c[2] + r) z = c[2] + r;
-        for (f32 x = c[0] - r;; x += cs) {
-            if (x > c[0] + r) x = c[0] + r;
-            PvsCell *t = pvs_at(x, z);
-            if (!t || t->bit < 0 || c[1] - r < t->y0 || c[1] + r > t->y1) return 0;
-            if (vis[t->bit >> 5] & 1u << (t->bit & 31)) return 0;
-            if (x >= c[0] + r) break;
+        if (z > c[2] + r) {
+            z = c[2] + r;
         }
-        if (z >= c[2] + r) break;
+        for (f32 x = c[0] - r;; x += cs) {
+            if (x > c[0] + r) {
+                x = c[0] + r;
+            }
+            PvsCell *t = pvs_at(x, z);
+            if (!t || t->bit < 0 || c[1] - r < t->y0 || c[1] + r > t->y1) {
+                return 0;
+            }
+            if (vis[t->bit >> 5] & 1u << (t->bit & 31)) {
+                return 0;
+            }
+            if (x >= c[0] + r) {
+                break;
+            }
+        }
+        if (z >= c[2] + r) {
+            break;
+        }
     }
     re4_pvs_hidden_n++;
     return 1;

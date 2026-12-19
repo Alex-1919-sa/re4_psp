@@ -366,7 +366,7 @@ void EmListWaitDelete()
     }
 }
 
-// PSP port 2026-12-14 (psp-plan E1): cap of active Ganados. Every spawn path creates enemies as before; this
+// PSP port (psp-plan E1): cap of active Ganados. Every spawn path creates enemies as before; this
 // rebalancer parks the extras: a parked Ganado is alive (scripts, kill counts, SceCountEmAlive unchanged) but
 // skips emMove, is not drawn (be_flag 0x2) and has no body / hit volume (atari 0x200). Park only off-screen,
 // farther than 10 m, not attacking / damaged, never event (0x400 / 0x800) enemies; unpark when a slot frees,
@@ -537,7 +537,8 @@ void EmCapMove()
         glue_log("em: cap %d active %u parked %u /120f, attacks %u hits %u deaths %u parks %u unparks %u life lost %u rsf %08x\n",
                  (re4_enemyoff & 1) ? 0 : EMCAP_N, emcap_active, emcap_parked, emcap_attacks, emcap_hits, emcap_deaths,
                  emcap_parks, emcap_unparks, emcap_lost,
-                 RoomData.getRoomSavePtr(G_ROOM_ID) ? RsfFlags(G_ROOM_ID)[0] : 0);   // r120 has no save record (crash on the PSP, 2026-12-19)
+                 // r120 has no save record (crash on the PSP)
+                 RoomData.getRoomSavePtr(G_ROOM_ID) ? RsfFlags(G_ROOM_ID)[0] : 0);
         emcap_active = emcap_parked = emcap_attacks = emcap_hits = emcap_deaths = emcap_parks = emcap_unparks = emcap_lost = 0;
         emcap_frames = 0;
     }

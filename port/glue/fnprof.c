@@ -1,4 +1,4 @@
-/* Per-function hardware profiler (2026-11-21). Only active in a build made with RE4_FNPROF=1 (build.py / link.py add
+/* Per-function hardware profiler. Only active in a build made with RE4_FNPROF=1 (build.py / link.py add
  * -finstrument-functions -DRE4_FNPROF=1); in normal builds this file is just two empty frame hooks.
  *
  * GCC calls __cyg_profile_func_enter / _exit around every function (inlined ones too). Each hook reads the Allegrex
@@ -6,7 +6,8 @@
  * to scratchpad 0x00013FF8 when done). In thread-profile mode the counters follow the running thread, so they count
  * only the game thread's own work. The counter delta between two hook events is charged to the function on top of
  * the call stack (exclusive); the hooks' own cost is excluded by re-reading the counters on the way out. Inclusive
- * cycles subtract the hook time spent inside. Every thread that runs instrumented code gets its own call stack (found by stack range; thread table at the end of the file).
+ * cycles subtract the hook time spent inside. Every thread that runs instrumented code gets its own call stack (found
+ * by stack range; thread table at the end of the file).
  *
  * Switch file fnprof.txt in the game folder: "F0 F1" = record presented frames F0..F1, then write fnprof.bin there.
  * Read it with port/tools/fnprof.py. Without the counters (PPSSPP) only call counts are recorded. */
@@ -23,22 +24,39 @@
 volatile u32 glue_prf_flag;
 
 #ifdef RE4_FNPROF
-#define NC 12         /* profiler words, order as measured on a PSP-2000 (calibration below, 2026-11-21): from word 3 on the
-                       * layout is yapspd 8.4's list shifted by one row */
-#define CPUI 0        /* index in ci[] of the CPU cycle counter (word 2, = COP0 Count) */
-#define NF 4096       /* function slots (power of 2) */
-#define NE 4096       /* caller -> callee edges */
+/* profiler words, order as measured on a PSP-2000 (calibration below): from word 3 on the layout is yapspd 8.4's list
+ * shifted by one row */
+#define NC 12
+#define CPUI 0  /* index in ci[] of the CPU cycle counter (word 2, = COP0 Count) */
+#define NF 4096 /* function slots (power of 2) */
+#define NE 4096 /* caller -> callee edges */
 #define DEPTH 512
-#define NCTX 12       /* threads recorded: ctx 0 = the thread that started the window (root fn id 1), the others root 2.. */
+/* threads recorded: ctx 0 = the thread that started the window (root fn id 1), the others root 2.. */
+#define NCTX 12
 #define CDEPTH 192
 
-typedef struct { u32 fn, calls, incl, inclhi; u32 ex[NC]; } FnSlot;      /* incl/inclhi = 64-bit inclusive cycles (one u32 wrapped at 30 ms/frame over 360 frames) */
-typedef struct { u32 fn, caller, calls, incl, inclhi; } Edge;
-typedef struct { u32 fn, cpu0, hook0; } Frame;
+/* incl/inclhi = 64-bit inclusive cycles (one u32 wrapped at 30 ms/frame over 360 frames) */
+typedef struct {
+    u32 fn, calls, incl, inclhi;
+    u32 ex[NC];
+} FnSlot;
+typedef struct {
+    u32 fn, caller, calls, incl, inclhi;
+} Edge;
+typedef struct {
+    u32 fn, cpu0, hook0;
+} Frame;
 
 static FnSlot fns[NF];
 static Edge edges[NE];
-typedef struct { u32 lo, hi, root; int depth; char name[28]; u32 last[NC], hook_cyc; Frame stk[CDEPTH]; } Ctx;   /* last / hook_cyc: this thread's own counter snapshot and hook time (deltas across threads were garbage) */
+/* last / hook_cyc: this thread's own counter snapshot and hook time (deltas across threads were garbage) */
+typedef struct {
+    u32 lo, hi, root;
+    int depth;
+    char name[28];
+    u32 last[NC], hook_cyc;
+    Frame stk[CDEPTH];
+} Ctx;
 static Ctx ctxs[NCTX];
 static int nctx, active, have_hw, lost, calls_only;
 static u32 hook_cyc_total, f0 = 0xFFFFFFFF, f1, nframes;
@@ -50,9 +68,14 @@ static const u8 ci[NC] = {2, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15};
 
 static inline NOI void rd(u32 *c)
 {
-    if (!have_hw) { memset(c, 0, NC * 4); return; }
+    if (!have_hw) {
+        memset(c, 0, NC * 4);
+        return;
+    }
     volatile u32 *p = (volatile u32 *)0x5C400000;
-    for (int i = 0; i < NC; i++) c[i] = p[ci[i]];
+    for (int i = 0; i < NC; i++) {
+        c[i] = p[ci[i]];
+    }
 }
 
 static NOI FnSlot *slot(u32 fn)
@@ -60,8 +83,13 @@ static NOI FnSlot *slot(u32 fn)
     u32 h = (fn >> 2) * 2654435761u >> 20;
     for (int n = 0; n < NF; n++, h++) {
         FnSlot *s = &fns[h & (NF - 1)];
-        if (s->fn == fn) return s;
-        if (!s->fn) { s->fn = fn; return s; }
+        if (s->fn == fn) {
+            return s;
+        }
+        if (!s->fn) {
+            s->fn = fn;
+            return s;
+        }
     }
     lost++;
     return &fns[0];
@@ -72,29 +100,60 @@ static NOI void edge(u32 fn, u32 caller, u32 incl)
     u32 h = ((fn >> 2) * 2654435761u ^ (caller >> 2) * 40503u) >> 20;
     for (int n = 0; n < NE; n++, h++) {
         Edge *e = &edges[h & (NE - 1)];
-        if (e->fn == fn && e->caller == caller) { e->calls++; e->incl += incl; if (e->incl < incl) e->inclhi++; return; }
-        if (!e->fn) { e->fn = fn; e->caller = caller; e->calls = 1; e->incl = incl; e->inclhi = 0; return; }
+        if (e->fn == fn && e->caller == caller) {
+            e->calls++;
+            e->incl += incl;
+            if (e->incl < incl) {
+                e->inclhi++;
+            }
+            return;
+        }
+        if (!e->fn) {
+            e->fn = fn;
+            e->caller = caller;
+            e->calls = 1;
+            e->incl = incl;
+            e->inclhi = 0;
+            return;
+        }
     }
     lost++;
 }
 
-/* 2026-11-27: every thread that runs instrumented code gets its own call stack (the game logic runs in task threads, the
- * render in the main thread, audio in its own); a thread is found by its stack range and registered on its first hook */
+/* every thread that runs instrumented code gets its own call stack (the game logic runs in task threads, the
+ * render in the main thread, audio in its own); a thread is found by its stack range and registered on its first hook
+ */
 static NOI Ctx *ctx_find(void)
 {
     u32 sp;
     __asm__ volatile("move %0, $sp" : "=r"(sp));
-    if (!active) return 0;
-    for (int i = 0; i < nctx; i++) if (sp >= ctxs[i].lo && sp < ctxs[i].hi) return &ctxs[i];
-    if (nctx >= NCTX) return 0;
+    if (!active) {
+        return 0;
+    }
+    for (int i = 0; i < nctx; i++) {
+        if (sp >= ctxs[i].lo && sp < ctxs[i].hi) {
+            return &ctxs[i];
+        }
+    }
+    if (nctx >= NCTX) {
+        return 0;
+    }
     SceKernelThreadInfo ti;
     memset(&ti, 0, sizeof ti);
     ti.size = sizeof ti;
-    if (sceKernelReferThreadStatus(0, &ti) < 0) return 0;
+    if (sceKernelReferThreadStatus(0, &ti) < 0) {
+        return 0;
+    }
     u32 lo = (u32)ti.stack, hi = lo + (u32)ti.stackSize;
-    if (sp < lo || sp >= hi) return 0;
+    if (sp < lo || sp >= hi) {
+        return 0;
+    }
     Ctx *c = &ctxs[nctx];
-    c->lo = lo; c->hi = hi; c->root = nctx ? 1 + nctx : 1; c->depth = 0; c->hook_cyc = 0;
+    c->lo = lo;
+    c->hi = hi;
+    c->root = nctx ? 1 + nctx : 1;
+    c->depth = 0;
+    c->hook_cyc = 0;
     rd(c->last);
     strncpy(c->name, ti.name, sizeof c->name - 1);
     nctx++;
@@ -103,15 +162,20 @@ static NOI Ctx *ctx_find(void)
 
 static inline NOI void charge(Ctx *c, const u32 *now)
 {
-    FnSlot *s = slot(c->depth ? c->stk[(c->depth < CDEPTH ? c->depth : CDEPTH) - 1].fn : c->root);   /* time outside any recorded function: the root id */
-    for (int i = 0; i < NC; i++) s->ex[i] += now[i] - c->last[i];
+    /* time outside any recorded function: the root id */
+    FnSlot *s = slot(c->depth ? c->stk[(c->depth < CDEPTH ? c->depth : CDEPTH) - 1].fn : c->root);
+    for (int i = 0; i < NC; i++) {
+        s->ex[i] += now[i] - c->last[i];
+    }
 }
 
 NOI void __cyg_profile_func_enter(void *fn, void *site)
 {
     (void)site;
     Ctx *c = ctx_find();
-    if (!c) return;
+    if (!c) {
+        return;
+    }
     u32 now[NC];
     rd(now);
     charge(c, now);
@@ -131,7 +195,9 @@ NOI void __cyg_profile_func_exit(void *fn, void *site)
 {
     (void)site;
     Ctx *c = ctx_find();
-    if (!c) return;
+    if (!c) {
+        return;
+    }
     u32 now[NC];
     rd(now);
     charge(c, now);
@@ -140,7 +206,13 @@ NOI void __cyg_profile_func_exit(void *fn, void *site)
         if (c->depth < CDEPTH) {
             Frame *f = &c->stk[c->depth];
             u32 incl = (now[CPUI] - f->cpu0) - (c->hook_cyc - f->hook0);
-            { FnSlot *sl = slot((u32)fn); sl->incl += incl; if (sl->incl < incl) sl->inclhi++; }
+            {
+                FnSlot *sl = slot((u32)fn);
+                sl->incl += incl;
+                if (sl->incl < incl) {
+                    sl->inclhi++;
+                }
+            }
             edge((u32)fn, c->depth ? c->stk[c->depth - 1].fn : c->root, incl);
         }
     }
@@ -151,17 +223,22 @@ NOI void __cyg_profile_func_exit(void *fn, void *site)
 
 /* calibration (instrumented on purpose), once per recorded frame: known cost, to check the counters.
  * spin: 10000 dependent adds, no data access (measured 6.2 cycles per loop pass, ~0 D-misses).
- * miss: one load per 64-byte line over 64 KB (> 16 KB D-cache) = 1024 lines (expect ~1024 D-misses, high memory stall). */
+ * miss: one load per 64-byte line over 64 KB (> 16 KB D-cache) = 1024 lines (expect ~1024 D-misses, high memory stall).
+ */
 static u8 calib_buf[64 * 1024] __attribute__((aligned(64)));
 __attribute__((noinline)) u32 fnprof_calib_spin(u32 x)
 {
-    for (int i = 0; i < 10000; i++) __asm__ volatile("addu %0, %0, %1" : "+r"(x) : "r"(i));
+    for (int i = 0; i < 10000; i++) {
+        __asm__ volatile("addu %0, %0, %1" : "+r"(x) : "r"(i));
+    }
     return x;
 }
 __attribute__((noinline)) u32 fnprof_calib_miss(void)
 {
     u32 s = 0;
-    for (int i = 0; i < (int)sizeof calib_buf; i += 64) s += *(volatile u8 *)&calib_buf[i];
+    for (int i = 0; i < (int)sizeof calib_buf; i += 64) {
+        s += *(volatile u8 *)&calib_buf[i];
+    }
     return s;
 }
 
@@ -171,24 +248,32 @@ __attribute__((noinline)) u32 fnprof_calib_load(void)
 {
     volatile u32 *b = (volatile u32 *)calib_buf;
     u32 s = 0;
-    for (int i = 0; i < 16384; i++) s += b[i & 255];
+    for (int i = 0; i < 16384; i++) {
+        s += b[i & 255];
+    }
     return s;
 }
 __attribute__((noinline)) void fnprof_calib_store(u32 x)
 {
     volatile u32 *b = (volatile u32 *)calib_buf;
-    for (int i = 0; i < 16384; i++) b[i & 255] = x;
+    for (int i = 0; i < 16384; i++) {
+        b[i & 255] = x;
+    }
 }
 __attribute__((noinline)) u32 fnprof_calib_unc(void)
 {
     volatile u32 *b = (volatile u32 *)((u32)calib_buf | 0x40000000);
     u32 s = 0;
-    for (int i = 0; i < 4096; i++) s += b[i & 255];
+    for (int i = 0; i < 4096; i++) {
+        s += b[i & 255];
+    }
     return s;
 }
 __attribute__((noinline)) float fnprof_calib_fpu(float f)
 {
-    for (int i = 0; i < 16384; i++) __asm__ volatile("add.s %0, %0, %0" : "+f"(f));
+    for (int i = 0; i < 16384; i++) {
+        __asm__ volatile("add.s %0, %0, %0" : "+f"(f));
+    }
     return f;
 }
 
@@ -198,7 +283,9 @@ __attribute__((noinline)) void fnprof_calib_empty(void) { __asm__ volatile(""); 
 /* vfpu: 4096 dependent vmul.q (expect VFPU stall cycles in w6) */
 __attribute__((noinline)) void fnprof_calib_vfpu(void)
 {
-    for (int i = 0; i < 4096; i++) __asm__ volatile("vmul.q C000, C000, C000");
+    for (int i = 0; i < 4096; i++) {
+        __asm__ volatile("vmul.q C000, C000, C000");
+    }
 }
 
 static NOI void fnprof_write(void)
@@ -206,18 +293,25 @@ static NOI void fnprof_write(void)
     char path[160];
     snprintf(path, sizeof path, "%sfnprof.bin", glue_root);
     SceUID f = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0644);
-    if (f < 0) { glue_log("fnprof: cannot write %s (%08x)\n", path, f); return; }
+    if (f < 0) {
+        glue_log("fnprof: cannot write %s (%08x)\n", path, f);
+        return;
+    }
     u32 hdr[8] = {0x33504E46, NF, NE, NC, nframes, have_hw, lost, hook_cyc_total};
-    u32 anchor[8] = {(u32)&glue_fnprof_init};   /* the tool finds the load address from this */
+    u32 anchor[8] = {(u32)&glue_fnprof_init}; /* the tool finds the load address from this */
     sceIoWrite(f, hdr, sizeof hdr);
     sceIoWrite(f, anchor, sizeof anchor);
     sceIoWrite(f, fns, sizeof fns);
     sceIoWrite(f, edges, sizeof edges);
-    u32 tn = (u32)nctx;   /* tail: thread table {root id, name[28]} */
+    u32 tn = (u32)nctx; /* tail: thread table {root id, name[28]} */
     sceIoWrite(f, &tn, 4);
-    for (int i = 0; i < nctx; i++) { sceIoWrite(f, &ctxs[i].root, 4); sceIoWrite(f, ctxs[i].name, 28); }
+    for (int i = 0; i < nctx; i++) {
+        sceIoWrite(f, &ctxs[i].root, 4);
+        sceIoWrite(f, ctxs[i].name, 28);
+    }
     sceIoClose(f);
-    glue_log("fnprof: wrote %s: %u frames, hw counters %d, lost %d, hook cycles %u\n", path, nframes, have_hw, lost, hook_cyc_total);
+    glue_log("fnprof: wrote %s: %u frames, hw counters %d, lost %d, hook cycles %u\n", path, nframes, have_hw, lost,
+             hook_cyc_total);
 }
 #endif
 
@@ -226,9 +320,11 @@ NOI void glue_fnprof_init(void)
 {
 #ifdef RE4_FNPROF
     char path[160], t[32] = {0};
-    snprintf(path, sizeof path, "%sfnprof.txt", glue_root);
-    SceUID f = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (f < 0) { glue_log("fnprof: instrumented build, no fnprof.txt: off\n"); return; }
+    SceUID f = glue_switch_open("fnprof.txt");
+    if (f < 0) {
+        glue_log("fnprof: instrumented build, no fnprof.txt: off\n");
+        return;
+    }
     sceIoRead(f, t, sizeof t - 1);
     sceIoClose(f);
     unsigned a = 0, b = 0;
@@ -257,8 +353,9 @@ NOI void glue_fnprof_frame(u32 frame)
         have_hw = !calls_only && flag == 0x31465250;
         nctx = 0;
         active = 1;
-        ctx_find();   /* ctx 0 = this (main) thread */
-        glue_log("fnprof: start at frame %u, threads recorded by stack range, hw counters %d (flag %08x)\n", frame, have_hw, flag);
+        ctx_find(); /* ctx 0 = this (main) thread */
+        glue_log("fnprof: start at frame %u, threads recorded by stack range, hw counters %d (flag %08x)\n", frame,
+                 have_hw, flag);
     } else if (active && frame >= f1) {
         active = 0;
         fnprof_write();
@@ -268,7 +365,9 @@ NOI void glue_fnprof_frame(u32 frame)
         sink += fnprof_calib_spin(frame) + fnprof_calib_miss() + fnprof_calib_load() + fnprof_calib_unc();
         fnprof_calib_store(frame);
         fnprof_calib_vfpu();
-        for (int i = 0; i < 64; i++) fnprof_calib_empty();
+        for (int i = 0; i < 64; i++) {
+            fnprof_calib_empty();
+        }
         sink += (u32)fnprof_calib_fpu((float)frame);
     }
 #else

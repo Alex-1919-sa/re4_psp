@@ -13,8 +13,11 @@ static u32 bswap(u32 v) { return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0
 
 static const Re4RelEntry *find(u32 id)
 {
-    for (const Re4RelEntry *e = re4_rel_table; e->name; e++)
-        if (e->id == id) return e;
+    for (const Re4RelEntry *e = re4_rel_table; e->name; e++) {
+        if (e->id == id) {
+            return e;
+        }
+    }
     return 0;
 }
 
@@ -23,7 +26,9 @@ extern "C" int re4_rel_link(OSModuleHeader *m, void *bss)
     (void)bss;
     u32 id = m->info.id;
     const Re4RelEntry *e = find(id);
-    if (!e) e = find(bswap(id));
+    if (!e) {
+        e = find(bswap(id));
+    }
     if (!e) {
         OSReport("re4_rel_link: unknown module id %u (0x%08x)\n", (unsigned)id, (unsigned)id);
         return 0;
@@ -32,7 +37,7 @@ extern "C" int re4_rel_link(OSModuleHeader *m, void *bss)
     m->prolog = (u32)e->prolog;
     m->epilog = (u32)e->epilog;
     m->unresolved = (u32)e->unresolved;
-    m->bssSize = 0;                                       // the module's bss lives in the program
+    m->bssSize = 0;  // the module's bss lives in the program
     OSReport("re4_rel_link: %s (id %u)\n", e->name, (unsigned)e->id);
     return 1;
 }

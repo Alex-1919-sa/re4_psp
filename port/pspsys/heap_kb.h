@@ -1,2 +1,3 @@
-/* the C heap size (psp_main.c PSP_HEAP_SIZE_KB, link.py stub budget, memmap.c) */
-#define RE4_HEAP_KB 12800   /* 2026-12-06: +256 KB, the 19:01 PS2 reconvert put 4 sidecar reads (2.6-9 KB) out of memory on device (dev_sc) and in PPSSPP, and nr.h part boxes (pbox) need ~16 B a part; 2026-11-27: +512 KB, the stamp reconvert (newer gemodel: r101 entries +390 KB, r100 +820 KB) put 3 sidecar reads out of memory again; 2026-11-26: +768 KB, rapid route village: 5 sidecar reads (61-134 KB) out of memory at heap 11068/11255 KB on device too (models not drawn); partition largest free was 1891 KB; 2026-11-20: +1 MB, village peak hit 10225 KB (sidecar reads out of memory, billboards); 2026-11-19: full meshes + nr.h dl_trim (plain entries keep only their streams): village peak 9.2 MB; 12800 before the trim */
+/* The C heap size in KB (psp_main.c PSP_HEAP_SIZE_KB, link.py's memory budget, memmap.c). The largest village scene
+ * peaks at about 11 MB; with less, model streams no longer fit and those models are not drawn. */
+#define RE4_HEAP_KB 12800

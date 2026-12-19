@@ -140,7 +140,7 @@ u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m)
         g *= 2.0f;
         b *= 2.0f;
     }
-    // PSP, 2026-12-05: the effect data is the PS2's (BIO4DAT EFF), its colours GS values (128 = 1.0, GS MODULATE):
+    // PSP: the effect data is the PS2's (BIO4DAT EFF), its colours GS values (128 = 1.0, GS MODULATE):
     // x 2 by the GE's colour doubling. Without it r208's torch flames (record colour c8c3ff) drew pink and dim
     m->tfx |= GE_DBL;
     if (esp->m_Tool_flg & 0x20000) {
@@ -199,7 +199,8 @@ GXTexObj* EspGeMask(cEsp* esp, GXTexObj* tex)
         ge_imm_tlut(&tlut, 1);
     } else {
         GXInitTexObj(tex, th->data, th->width, th->height, th->format, 0, 0, 0);
-        GXInitTexObjLOD(tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        // PSP: the header's texture key for the glue (conv.py tex_stamp)
+        GXInitTexObjLOD(tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);
     }
     return tex;
 }
@@ -207,7 +208,7 @@ GXTexObj* EspGeMask(cEsp* esp, GXTexObj* tex)
 // Default Trans (draw) entry shared by the sprite effects: dispatches to the shimmer / nega variants,
 // otherwise draws the sprite quad (the GameCube's g_EspCommonDisplayList: unit square, uv through the texture
 // matrix) with the effect's texture, an optional mask texture and the colour from ChannelSet. PSP: GE vertices.
-// PSP port (2026-11-27, perf-steps round 2 item 7): m_Mat is diag(sx, sy, 1) plus a translation in x, y; R x m_Mat in
+// PSP port (perf-steps round 2 item 7): m_Mat is diag(sx, sy, 1) plus a translation in x, y; R x m_Mat in
 // closed form instead of a full PSMTXConcat (r2off.txt bit 0x40: the concat).
 static inline void espRotDiag(Mtx r, Mtx m)
 {
@@ -220,7 +221,7 @@ static inline void espRotDiag(Mtx r, Mtx m)
     }
 }
 
-// PSP port (2026-11-27): EspCommonTrans in two parts. espPrep: the CPU work (colour, matrix, texture lookup, GE mode / colour)
+// PSP port: EspCommonTrans in two parts. espPrep: the CPU work (colour, matrix, texture lookup, GE mode / colour)
 // with no GE effect; espEmit: the projection and the texture slot state, the TLUT, the GE draw. EspCommonTrans runs both per
 // sprite; ExecOt's sprite runs (EspBatchAdd / EspBatchDraw) run espPrep for the whole run first, then espEmit per entry in the
 // same order (the model batch's idea: each part's code stays in the I-cache). r2off bit 0x100000: per sprite (old).
@@ -479,7 +480,7 @@ static int espProlog(cEsp* esp)   // the projection and the texture animation sl
     }
     return 1;
 }
-// fx2 statistics (2026-12-15): per sprite run, how many GE state changes the sprites cause now (key = mode, texture,
+// fx2 statistics: per sprite run, how many GE state changes the sprites cause now (key = mode, texture,
 // mask, TLUT differs from the last sprite) and how many they would cause if each maximal stretch of additive sprites
 // (order-independent: dst factor ONE, no depth write) were grouped by key. spr_st: sprites, changes now, changes grouped,
 // additive sprites (esp.cpp fxLog prints them).
@@ -629,7 +630,7 @@ int EspBatchAdd(void* p)   // 0: the run is full
     esp_inb = 0;
     return 1;
 }
-// fx2 (2026-12-15): the whole run is drawn at its first EspBatchDraw (ExecOt draws nothing else between the entries of a
+// fx2: the whole run is drawn at its first EspBatchDraw (ExecOt draws nothing else between the entries of a
 // run), grouped by GE state: one ge_imm (one state / texture bind, one GE draw) per group instead of one per sprite.
 // Exact: a sprite only moves past others when all of them are additive (blend dst ONE, no depth write: the sum does not
 // depend on the order); every other sprite keeps its place, and consecutive equal states merge as before. Shimmer /
@@ -1230,7 +1231,7 @@ int cEsp::ChannelCol(GXColor* out)
         dir.x = cam->param.Target.x - cam->param.Campos.x;
         dir.y = cam->param.Target.y - cam->param.Campos.y;
         dir.z = cam->param.Target.z - cam->param.Campos.z;
-        // PSP port (2026-11-27, PS2 ColorSet reads a ready direction): normalized once per camera; r2off bit 0x10: every sprite
+        // PSP port (PS2 ColorSet reads a ready direction): normalized once per camera; r2off bit 0x10: every sprite
         static Vec s_raw, s_dir;
         if ((re4_r2off & 0x10) || dir.x != s_raw.x || dir.y != s_raw.y || dir.z != s_raw.z) {
             s_raw = dir;
@@ -1722,7 +1723,8 @@ void Esp1b_SpTrans(cEsp* esp, const GeMode* m, GXTexObj* tex, GXTexObj* mask, u3
     static Vec p2;
     static Vec p3;
     static Vec ret;
-    Esp1bSpWork* w = (Esp1bSpWork*) ((u8*)esp + sizeof(cEsp));   // PSP port: cEsp1b::m_Free follows cEsp (0xF8); pad_EC[0xC] is 0xFC under gcc (div read from Vec0.x: hang / overrun, r214, 2026-11-20)
+    // PSP port: cEsp1b::m_Free follows cEsp (0xF8); pad_EC[0xC] is 0xFC under gcc (div read from Vec0.x: hang / overrun, r214)
+    Esp1bSpWork* w = (Esp1bSpWork*) ((u8*)esp + sizeof(cEsp));
     u32 div;
     u32 i;
     u32 j;

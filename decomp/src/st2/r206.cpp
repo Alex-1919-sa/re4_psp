@@ -1057,7 +1057,7 @@ void luis_set()
     cObj* obj;
     int lit = 4;
 
-    // PSP port (PS2 room data, 2026-12-04): the PS2 archive ends at 0x34; its luis_set (st2_1.rel 0xb4c0) sets only
+    // PSP port (PS2 room data): the PS2 archive ends at 0x34; its luis_set (st2_1.rel 0xb4c0) sets only
     // the body model, no extra parts, motions, shape or blood object
     obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x32), ROOM_ARC_PTR(pG->pRoom, 0x33), &pos, &rot, 0x10, 1);
     obj->be_flag |= 0x1000;

@@ -483,7 +483,7 @@ void SubScreenExec()
 #if RE4_PSP
             // PSP port: the PS2 order (SLUS_211.34 0x751d8): the codec (open_flag 0x20) sets none of these four. GC sets
             // and hides them; with the PS2 menu data (ss_term UWF 78 units, GC 46) that overflows the codec's 0x80-unit
-            // pool ("IDSystem::set() work full") and the codec crashed (2026-12-17).
+            // pool ("IDSystem::set() work full") and the codec crashed.
             if (wk->open_flag != 0x20)
 #endif
             {

@@ -2,7 +2,7 @@
 // room script follows its scripted route through the ck* queries.
 #include "atari.h"
 
-// PSP port (PS2 room data, 2026-12-04): r30f's PS2 archive puts the models and motions first (CAM at 0x29): the
+// PSP port (PS2 room data): r30f's PS2 archive puts the models and motions first (CAM at 0x29): the
 // collision table 5 is 0x2A, motions are GC - 0x1B (PS2 main ELF 0x141048-0x142638)
 #include "atari_init.h"
 #include "light.h"

@@ -42,7 +42,7 @@ void catchOn();
 int getFallPos(cSubChar* pl, Vec* pos, Vec* rot);
 void waterProc(cSubChar* pl);
 
-// Motion data `no` (GC numbering) of the partner's motion archive. 2026-12-05: the partner
+// Motion data `no` (GC numbering) of the partner's motion archive. the partner
 // archives come from the PS2 (plNN.dat), which has 3 more model slots before the motions; the PS2
 // cSubChar reads every GC slot + 3 (init: 21 / 113 for GC 0x12 / 0x6E).
 #define SUB_MOT_PS2 3

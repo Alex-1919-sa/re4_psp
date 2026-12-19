@@ -311,7 +311,7 @@ static void rotMatrixReference(Mtx m, Vec* vec)
     f32 szsx;
     f32 czcx;
 
-    {   // PSP port (2026-11-19): one VFPU sin/cos of all three angles instead of six libm calls
+    {   // PSP port: one VFPU sin/cos of all three angles instead of six libm calls
         f32 sv[4];
         f32 cv[4];
         glue_sincos3(&vec->x, sv, cv);
@@ -391,7 +391,7 @@ void low_RotMatrix(Mtx m, Vec* vec)
     f32 szcx;
     f32 czsx;
 
-    // PSP port (2026-11-27): one VFPU sin/cos triple (rotMatrixVfpu, same Rz Ry Rx) instead of up to 3 SINF + 3 COSF;
+    // PSP port: one VFPU sin/cos triple (rotMatrixVfpu, same Rz Ry Rx) instead of up to 3 SINF + 3 COSF;
     // the VFPU sine needs no wrap within 12 rad (r2off.txt bit 0x20: the scalar path)
     if (!(re4_r2off & 0x20) && vec->x < 12.0f && vec->x > -12.0f && vec->y < 12.0f && vec->y > -12.0f && vec->z < 12.0f &&
         vec->z > -12.0f) {
@@ -511,7 +511,7 @@ int de_Boor_Cox(int n, f32* p, f32 t, int order, f32* B)
     f32* q;
     int i;
     int j;
-    // PSP port (2026-11-27, PS2 de_Boor_Cox: 1360-byte stack frame): small sizes on the stack, no heap calls; r2off bit 2: the heap
+    // PSP port (PS2 de_Boor_Cox: 1360-byte stack frame): small sizes on the stack, no heap calls; r2off bit 2: the heap
     f32 stk_B[72][4];
     f32* stk_row[72];
     f32 stk_q[72];

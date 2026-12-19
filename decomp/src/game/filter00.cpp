@@ -106,7 +106,8 @@ void Filter00Render()
         return;
     }
 #ifdef __psp__
-    {   // PSP port: no frame copies; the GE applies the glow (blur type 2 / 3) and the contrast to the frame (glue_filter, 2026-11-20)
+    // PSP port: no frame copies; the GE applies the glow (blur type 2 / 3) and the contrast to the frame (glue_filter)
+    {
         int glow = StaFlagChk(pG, STA_BLUR) && blur_rate ? (blur_type == 2 ? 1 : blur_type == 3 ? -1 : 0) : 0;
         glue_filter(glow, blur_rate, blur_power, g_cont_level, g_cont_pow, g_cont_bias);
         is_eff_spread_on = 0;

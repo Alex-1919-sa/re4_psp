@@ -322,7 +322,8 @@ void Esp18_Trans(cEsp18* esp)
                     ge_imm_tlut(pTlut, tlutName);
                 } else {
                     GXInitTexObj(pTex, th->data, th->width, th->height, th->format, 0, 0, 0);
-                    GXInitTexObjLOD(pTex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
+                    // PSP: the header's texture key for the glue (conv.py tex_stamp)
+                    GXInitTexObjLOD(pTex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);
                 }
                 mask = pTex;   // PSP: shares the copy's uvs (TODO: its own uvs (s0..t1 through tw->_Mtx) are lost)
                 if (esp->m_Tool_flg & 0x20000) {

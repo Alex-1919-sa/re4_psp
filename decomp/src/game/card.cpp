@@ -1803,7 +1803,7 @@ int cCard::initSub()
         return 0;
     }
     pSubData = (CardArc*) SndMem.sub_adr;
-#if !RE4_PSP  // the PS2 memcard.dat holds only the message table, as ofs[0] (2026-12-19: every save / load screen hung)
+#if !RE4_PSP  // the PS2 memcard.dat holds only the message table, as ofs[0] (every save / load screen hung)
     calcTplAddr((TEXPalette*) (pSubData->ofs[0] + (u32) pSubData));
 #endif
     if (!(pG->CardStatus & 0x80)) {
