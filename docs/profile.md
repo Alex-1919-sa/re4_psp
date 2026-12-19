@@ -3,7 +3,7 @@
 > Historical (2026-11-21). Current numbers and plan: [bugs.md](bugs.md).
 
 Device: PSP-2000, 333 MHz. Scene: the village with enemies (input_village.txt), presented frames 2400-2520.
-Tool: fnprof (README 2026-11-21: `RE4_FNPROF=1` build, `FNPROF=1 devrun.sh`, `port/tools/fnprof.py`).
+Tool: fnprof (README 2026-11-21: `RE4_FNPROF=1` build, `FNPROF=1 devrun.sh`, `port/tools/debug/fnprof.py`).
 Raw outputs: `build/run/dev_170_{excl,dmiss,imiss,mstall}.txt`, `build/run/dev_170_callers.txt` (not committed).
 
 ## 1. Is the instrument right?

@@ -8,7 +8,7 @@ import struct
 import subprocess
 import sys
 
-D = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "..", "build", "refsweep")
+D = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "..", "..", "build", "refsweep")
 
 
 def luma(png):

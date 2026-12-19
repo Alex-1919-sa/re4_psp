@@ -78,7 +78,7 @@ if [[ -n ${FNPROF:-} ]]; then
     wait_for "$timeout" test -s "$D/fnprof.bin"
     # The file appears before the PSP finishes writing it.
     wait_for 10 grep -aq 'fnprof: wrote ' "$D/log.txt"
-    python3 port/tools/fnprof.py "$D/fnprof.bin" --elf "$D/re4.elf" --top 60 --callers 25
+    python3 port/tools/debug/fnprof.py "$D/fnprof.bin" --elf "$D/re4.elf" --top 60 --callers 25
     exit 0
 fi
 
@@ -98,7 +98,7 @@ if [[ "$profmod" == cpusamp ]]; then
     echo "uid $U text $base"
     cp build/cpusamp.bin "build/run/${R}_cpusamp.bin"
     cp build/cpuperf.txt "build/run/${R}_cpuperf.txt"
-    python3 port/tools/cpusamp.py "$base" --bin "build/run/${R}_cpusamp.bin" --elf "$D/re4.elf" --tags --top 40
+    python3 port/tools/debug/cpusamp.py "$base" --bin "build/run/${R}_cpusamp.bin" --elf "$D/re4.elf" --tags --top 40
 fi
 echo "devrun: measured frame $end after ${SECONDS}s"
 awk -v start="$start" -v end="$end" '

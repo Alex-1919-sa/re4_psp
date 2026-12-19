@@ -1,5 +1,5 @@
-/* io.c - VI (vblank), PAD (PSP controls), ARAM (a RAM buffer), memory card (card.c), audio / movies (silent), debugger
- * host files (none). GX is in gx.c. */
+/* io.c - VI (vblank), PAD (PSP controls), ARAM (a RAM buffer), scripted input (input.txt), title and debug
+ * switches. */
 #include <pspkernel.h>
 #include <pspsuspend.h>
 #include <pspiofilemgr.h>

@@ -405,7 +405,7 @@ SAMP0=2640 SAMP1=3240 port/tools/device/devrun.sh build/link/dev_NEXT
 - Match `cachedlist.txt` / `gxdbg.txt` to the control build.
 - Runner resets psplink before and after; one run at a time. **Never edit devrun.sh during a run.**
 - Snapshots read `build/disc_act` (PS2 assets, link in `build/run/snap_tpl`; GC disc_snd deleted 2026-12-11). The frozen `build/disc_perf_*` sets were deleted 2026-11-20.
-- Tools: `unindex_rigid.py` (needs explicit GESC key selectors), `cpusamp.py`. Test: `python3 -m unittest port.tools.test_unindex_rigid`.
+- Tools: `unindex_rigid.py` (needs explicit GESC key selectors), `cpusamp.py`. Test: `python3 -m unittest port.tools.checks.test_unindex_rigid`.
 
 Sources: [optimisation guide](https://themriron2.github.io/psp-survival-guide/optimisation.html),
 [GE performance](https://www.ppsspp.org/docs/development/psp-internals/ge-performance/),

@@ -9,7 +9,7 @@ usage: refsweep.py port [--from r20a] [--stage 2]   PPSSPP tour, spawn shot per 
 PS2 door jump (sce_at.cpp sceAtFunc_door, PS2 GLOBAL_WK found 2026-12-17 with PINE on r100/r20b): pG = *(u32*)0x325308;
 +0x18 u8 Rno0..3 (3 in game; 4 = room jump), +0x20 u16 RoomNo_next (stage << 8 | room), +0x22 Part_next,
 +0x30 NextPos (3 f32 + pad), +0x40 NextY, +0x7EB8 u16 room_id. pPL = *(u32*)0x4203d0 (pos at +0x40).
-Shots: macOS screencapture of the PCSX2 window (build/pcsx2/winid from pcsx2/winid.swift), the picture cropped
+Shots: macOS screencapture of the PCSX2 window (build/pcsx2/winid from from pcsx2_winid.swift, the picture cropped
 (window 1050x694 pt, 16:9 picture at 198,214 1704x962 px of the 2x capture) and scaled to 480x272."""
 import argparse
 import glob
@@ -20,10 +20,10 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path[:0] = [os.path.dirname(__file__), os.path.join(os.path.dirname(__file__), "..")]
 import tour
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 OUT = os.path.join(ROOT, "build", "refsweep")
 PG_PTR, PL_PTR = 0x325308, 0x4203d0
 CROP = (198, 214, 1704, 962)           # x, y, w, h in the window capture
@@ -34,7 +34,7 @@ PS2_SETTLE = 4.0                       # s after the load (Rno0 = 3); the port s
 def winid():
     exe = os.path.join(ROOT, "build", "pcsx2", "winid")
     if not os.path.exists(exe):
-        subprocess.run(["swiftc", "-O", os.path.join(ROOT, "port/tools/pcsx2/winid.swift"), "-o", exe], check=True)
+        subprocess.run(["swiftc", "-O", os.path.join(ROOT, "port/tools/debug/pcsx2_winid.swift"), "-o", exe], check=True)
     for line in subprocess.run([exe], capture_output=True, text=True).stdout.splitlines():
         f = line.split(None, 5)
         if len(f) >= 6 and int(f[3]) == 1050 and int(f[4]) == 694:

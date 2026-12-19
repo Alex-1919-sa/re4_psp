@@ -92,8 +92,8 @@ The full list with causes is [docs/bugs.md](docs/bugs.md). The ones you will not
 
 - **Progress:** not tested from start to end. Save often and in more than one slot. Separate Ways is not included (its rooms
   are there, its story code is not). The other extra modes are untested.
-- **Freezes:** now and then the PSP freezes completely while it loads the next room (seen four times in about 300 room changes). Hold
-  the power switch up for ten seconds, then start again from your last save.
+- **Freezes:** now and then the PSP freezes completely while it loads the next room (seen four times in about 300 room changes).
+  Hold the power switch up for ten seconds, then start again from your last save.
 - **Speed:** below 30 fps in the heaviest rooms. With enemies: the castle hall with the water (r208) about 20, the tower
   (r227) 19 to 25, r205 about 23, the island's r31c about 25.
 - **Picture:** lower texture resolution than the PS2. Single rooms have wrong or missing pieces (r20b, r328, r333, r404).
@@ -122,22 +122,94 @@ is only useful with the room number.
 
 An empty file named `noosd.txt` in the game's folder hides the text.
 
-## For developers
+## About the project
 
-```sh
-python3 port/tools/build.py -j 8 && python3 port/tools/link.py   # code only, after the first ./build.sh
-port/tools/setup.sh && port/tools/run.sh -l 120 smoke            # run it in PPSSPP (macOS)
-port/tools/release.sh VERSION                                    # the zip for a release, code only
+The game code is the complete [decompilation](https://github.com/adonis-singh/re4) of a GameCube debug build: C and C++ that
+compiles back to the original program. This project compiles that code for the PSP and replaces everything the GameCube
+provided: graphics, sound, threads, disc and memory card. Models, textures, rooms, sound and movies come from the PS2
+version, so one disc is all you need.
+
+The PSP has a 333 MHz CPU and, in practice, about 50 MB for the program and its data. So three rules apply:
+
+- **Convert early.** A script prepares all data on the computer in the exact form the PSP needs. The PSP only loads it.
+- **Draw natively.** 3D models do not go through an emulation of the GameCube's graphics calls. They are prepared lists of
+  commands for the PSP's graphics chip.
+- **Measure on a PSP.** The target is 30 frames per second, which is 33.3 ms of CPU time per frame. An emulator cannot tell you that.
+
+```
+ decomp/  (game code)          your PS2 disc image
+     |                              |
+ prep.py: PSP changes           ps2build.sh: convert models, textures,
+     |                          sound, movies, rooms
+ build.py: compile                  |
+     |                              |
+ link.py: + port/glue               |
+     |                              |
+ EBOOT.PBP, re4.prx             disc/
+     +--------------+---------------+
+                package.sh
+                    |
+         build/psp/PSP  ->  memory stick
 ```
 
-- [docs/devlog.md](docs/devlog.md): technical reference, map of the repository, index of the tools, dated log of causes and fixes
-- [docs/bugs.md](docs/bugs.md): open defects; [docs/performance.md](docs/performance.md): measurements on the PSP
-- `decomp/`: the decompilation (git subtree) with the PSP changes; `port/`: everything else
+## Find your way around
 
-PPSSPP is good for checking function and picture. It says nothing about speed on a PSP. Never commit game data, converted
-files or screenshots.
+| Folder | What | More |
+|---|---|---|
+| `decomp/` | the game: rules, enemies, rooms, menus. A git subtree with the PSP changes made in place | [README](decomp/README.md) |
+| `port/glue/` | the PSP side: graphics, sound, threads, files | [README](port/glue/README.md) |
+| `port/tools/` | build, data conversion, tests, analysis | [README](port/tools/README.md) |
+| `port/src/`, `port/include/` | PSP versions of single game files; the header every game file gets first (`psp_prelude.h`) | |
+| `port/pspsys/` | program entry and the small boot program | |
+| `port/devtest/` | small PSP programs that measure the hardware | |
+| `port/third_party/` | Media Engine libraries | |
+| `docs/` | known bugs, measurements, file formats, development log | [below](#documents) |
+| `build/` | everything generated. Never in git | |
 
-Run `port/tools/format.sh` before you commit C or C++ in `port/` (needs `clang-format`).
+Where to look for a change:
+
+| You want to change | Start in |
+|---|---|
+| how the game plays | `decomp/src/game/`; enemies `decomp/src/em*`, weapons `decomp/src/wep*`, the player `pl*.cpp` |
+| one room, for example r205 | `decomp/src/st2/r205.cpp`: the first digit is the stage |
+| inventory, map, codec | `decomp/src/Sscrn/` |
+| how a 3D model is drawn | `port/glue/nr.h` |
+| text, HUD, effects on the screen | `port/glue/ge_imm.h`, `port/glue/gx_imm.h` |
+| the shape or texture of a converted model | `port/tools/gemodel.py`, `port/tools/texconv.py` |
+| buttons | `port/glue/io.c` |
+| sound, music | `port/glue/snd.c`, `port/glue/mus.c` |
+
+Names: `rSNN` is room NN of stage S (stage 1 village, 2 castle, 3 island). `GX` is the GameCube's graphics interface, `GE` the
+PSP's graphics chip, `ME` its second CPU (Media Engine). `RE4_PSP` and "PSP port" mark changes in the game code.
+
+## Contribute
+
+1. Build the game once as described [above](#build). You need the pspdev toolchain.
+2. Pick something from [docs/bugs.md](docs/bugs.md), or a room that looks wrong.
+3. Change the code, then compile it. This takes about a minute:
+
+   ```sh
+   python3 port/tools/build.py -j 8 && python3 port/tools/link.py
+   ```
+
+4. Try it. On a Mac, PPSSPP: `port/tools/setup.sh` once, then `port/tools/run.sh -l 120 NAME`. On a PSP: copy
+   `build/link/stub/EBOOT.PBP` and `build/link/stub/re4.prx` over the installed ones. PPSSPP shows whether the picture and the
+   game work. It says nothing about speed.
+5. Run `port/tools/format.sh` (needs `clang-format`) and open a pull request. Say what you changed, how you tested it, and on
+   which device.
+
+After a change to a converter, convert again into a new folder: `port/tools/ps2build.sh build/disc_new`.
+
+**Never commit game data:** no disc images, converted files or screenshots of the game. `build/` is ignored by git for that reason.
+
+### Documents
+
+- [docs/bugs.md](docs/bugs.md): all open defects
+- [docs/performance.md](docs/performance.md): measurements on the PSP, what helped and what did not. Read it before you optimise.
+  [docs/profile.md](docs/profile.md) and [docs/perf-steps.md](docs/perf-steps.md) list where the CPU time goes
+- [docs/me.md](docs/me.md): rules for code on the Media Engine
+- [docs/ps2_assets.md](docs/ps2_assets.md): the file formats on the PS2 disc
+- [docs/devlog.md](docs/devlog.md): technical reference and the dated history of causes and fixes. Long; search it for a file or room
 
 ## Credits
 

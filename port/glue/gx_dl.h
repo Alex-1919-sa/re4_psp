@@ -1,4 +1,4 @@
-/* gx_dl.h: part of gx.c (#included there; shares its statics). Split to keep gx.c readable. */
+/* gx_dl.h: finds and checks the converted geometry of a model part. Part of gx.c (included there, uses its statics). */
 /* ------------------------------------------------------------------ model display lists: GE geometry, offline
  * A model part's display list (trans.cpp commonModelTrans) is drawn from GE-ready geometry the converter made
  * (port/tools/gemodel.py, the <file>.ge sidecars, dvd.c glue_ge_find): one indexed triangle list over a GE vertex

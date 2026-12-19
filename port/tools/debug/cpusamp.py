@@ -6,7 +6,7 @@ BASE = the re4 module's TextAddr from `pspsh -n -e "modinfo <uid>"`."""
 import argparse, collections, os, struct, subprocess
 
 A2L = os.path.expanduser("~/pspdev/bin/psp-addr2line")
-R = os.path.join(os.path.dirname(__file__), "../..")
+R = os.path.join(os.path.dirname(__file__), "../../..")
 ap = argparse.ArgumentParser()
 ap.add_argument("base")
 ap.add_argument("--bin", default=os.path.join(R, "build/cpusamp.bin"))

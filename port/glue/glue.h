@@ -1,4 +1,4 @@
-/* glue.h - the PSP port's minimal SDK glue (temporary until the user's glue layer replaces it piece by piece).
+/* glue.h - declarations shared by the files in port/glue (the GameCube SDK on the PSP).
  * Built with the PSP SDK headers, not the decomp's: the few SDK structures the glue touches are declared here with
  * the layouts of include/dolphin (offsets checked against those headers). */
 #ifndef RE4_GLUE_H

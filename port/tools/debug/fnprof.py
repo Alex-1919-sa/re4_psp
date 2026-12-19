@@ -15,7 +15,7 @@ import struct
 import subprocess
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 NM = os.path.expanduser("~/pspdev/bin/psp-nm")
 MHZ = 333.0
 # counter order written by fnprof.c (profiler words 2,3,4,5,6,8,9,11,12,13,14,15; layout measured on a PSP-2000)

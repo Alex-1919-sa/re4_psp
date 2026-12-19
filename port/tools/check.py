@@ -245,7 +245,7 @@ def run(name, keep_save=False):
             open(files[n], "w").write(c)
         s = t["shots"]
         slow = float(os.environ.get("CHECK_SLOW", "1"))     # wall-clock factor for a slower host run (seconds and first shot)
-        subprocess.run([os.path.join(ROOT, "port/tools/multishot.sh"), "check_" + name, str(int(t["seconds"] * slow)),
+        subprocess.run([os.path.join(ROOT, "port/tools/debug/multishot.sh"), "check_" + name, str(int(t["seconds"] * slow)),
                         str(int(s["first"] * slow)), str(s["every"])], cwd=ROOT)
     finally:
         if t.get("wipe_save") and not keep_save:

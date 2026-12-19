@@ -23,44 +23,8 @@ python3 port/tools/build.py -j 10 && python3 port/tools/link.py
 port/tools/run.sh -l 120 smoke
 ```
 
-### Repository map
-
-| Path | What |
-|---|---|
-| `docs/bugs.md` | open defects |
-| `docs/performance.md` | perf experiment log, device-run recipe, rejected ideas with evidence |
-| `docs/profile.md` | device CPU profiles (fnprof, cpusamp) |
-| `docs/perf-steps.md` | CPU reduction step lists (PS2 vs GC hot functions) |
-| `docs/me.md` | Media Engine worker, ME/GE safety rules |
-| `docs/ps2_assets.md` | PS2 disc formats as an asset source (PS2 rooms plan, section 7) |
-| `decomp/` | the GameCube decompilation (git subtree of adonis-singh/re4, PSP edits committed in place) |
-| `port/glue/` | SDK replacement: OS, threads, DVD, pad, audio (`snd.c`, `mus.c`), movies (`mov.c`), ME (`me*.c`), GX on the GE (`gx.c` + `gx_*.h`), native renderer (`nr.h`) |
-| `port/third_party/` | Media Engine libraries by mcidclan (MIT) |
-| `port/src/psp/` | port-side game code: static REL loader, OSAlloc, compat |
-| `port/pspsys/` | PSP entry point, boot stub, heap size |
-| `port/include/` | headers forced into every game unit (`psp_prelude.h`) |
-| `port/devtest/` | standalone device programs: `cpusamp` (PC sampler), `edram4` (4 MB eDRAM), `gebench`, `posebench`, `occlprobe` |
-| `port/tools/` | build, conversion, test and device tools (index below) |
-| `build/` | generated, never committed |
-
-### Tools index (`port/tools/`)
-
-- **Build:** `prep.py` (decomp to build/tree, `PATCHES`), `func_patches.py` (whole-function replacements), `manifest.py`,
-  `build.py`, `link.py` (+ `hot_order.txt` from `hotorder.py`), `cgx.sh` (compile gx.c alone), `setup.sh`.
-- **Run and test (PPSSPP):** `run.sh`, `multishot.sh`, `rec.sh`, `check.py` + `checks/` (pad-script gates), `suite.py`,
-  `tour.py`, `sweep.py`, `compare.py` (port vs Dolphin), `rooms.py` / `doors.py` (generate room and door tests),
-  `ppdbg.py` (PPSSPP debugger: threads, watchpoints), `mac/` (Dolphin automation,
-  `tile` / `sheet` / `sbs` contact sheets, `winid`, `hidkey`).
-- **Data conversion (offline):** `conv.py` (entry point), `gemodel.py` (GE sidecars), `texconv.py` + `quant.py` (GE
-  textures, CLUT), `gedup.py` (sidecar dedup into ge.pak; run `cliptab.py` after it: clip cells), `sndconv.py` + `sndconv.c` (VAG), `avconv.py` + `mvconv.c`
-  (movies), `asset_index.py` (disc file index).
-- **LOD, billboards, culling:** `viewpaths.py`, `bbbake.py`, `billboards.py`, `hybrid.py`, `bake.py`, `meshview.py` + `meshview.html`,
-  `lod_export.py`, `occl.py`, `pvs.py` + `pvsrast.c`, `tdmap.py`.
-- **PS2 assets:** `ps2build.sh` (whole disc), `ps2swap.py`, `ps2body.py`, `ps2snd.py`, `ps2bgm.py`, `ps2iso.py`, `ps2roominfo.py`, `vudis.py`.
-- **Profiling and device:** `cpusamp.py`, `fnprof.py`, `fnprof_tree.py`, `device/` (`snap.sh`, `devrun.sh`, `devpair.sh`,
-  `pppair.sh`, pad scripts `input_*.txt`, analysis scripts), `package.sh` (memory-stick package).
-- **Tests:** `python3 -m unittest port.tools.test_pair_t8 port.tools.test_unindex_rigid`,
-  `checks/check_*.py`.
+The map of the repository is in the [README](../README.md#find-your-way-around). File lists: [port/glue](../port/glue/README.md),
+[port/tools](../port/tools/README.md). Older entries below name scripts that were moved to `port/tools/debug/` or removed.
 
 ## Current target and state (2026-11-14)
 
@@ -112,8 +76,8 @@ historical cuts are outstanding work, not completion exemptions. Older dated not
   scrambled every big texture with bit 1 clear (r100-r102: 219 of 2121; fonts, codec faces; em / pl / r30b / r500
   samples all decode clean linear). ps2swap.ps2_textures: swizzled only if >= 1 page AND bit 1. Whole disc, lod_ps2
   and billboards rebuilt (build/run/ps2rebuild.sh). Hunnigan not visible in the codec: fixed 2026-12-19.
-- 2026-12-17 (reference sweep vs PS2). `port/tools/refsweep.py`: the tour's room spawns shot on the port (PPSSPP)
-  and on the PS2 original (PCSX2 over PINE, `port/tools/pine.py`: load savestate slot 1 in r100, door jump by memory
+- 2026-12-17 (reference sweep vs PS2). `port/tools/debug/refsweep.py`: the tour's room spawns shot on the port (PPSSPP)
+  and on the PS2 original (PCSX2 over PINE, `port/tools/debug/pine.py`: load savestate slot 1 in r100, door jump by memory
   writes, window capture). PS2 GLOBAL_WK (found with PINE): pG = *(u32*)0x325308, Rno0..3 +0x18, RoomNo_next +0x20,
   Part_next +0x22, NextPos +0x30, NextY +0x3C, room_id +0x7EB8; pPL = *(u32*)0x4203d0 (pos +0x40). Needs
   EnablePINE = true in PCSX2.ini (restored to false after the run; backup build/pcsx2/PCSX2.ini.orig).
@@ -345,7 +309,7 @@ historical cuts are outstanding work, not completion exemptions. Older dated not
   r219 in a letterbox with black bars. Leon torn in r204 r20c r212 r214 r216 r218 r21a r307 r30b r40b r50f (near-camera fix).
   r314 halts in model.cpp(1907) "SmdSet() OLD version 00" (ROOM_ARC_PTR 0xffffffff); r313 stalls after the room line; r330
   stalled in pass 1, shot in pass 2. r51e..r534: at the origin, test rooms by the look, not judged.
-- 2026-12-17 (GS dump r202 / PS2 colour scale). `port/tools/gsdump.py` now keeps per-vertex ST/UV. PS2 dumps
+- 2026-12-17 (GS dump r202 / PS2 colour scale). `port/tools/debug/gsdump.py` now keeps per-vertex ST/UV. PS2 dumps
   build/pcsx2/r202.gs.zst, r101.gs.zst (single frame, Tools > Save Single Frame GS Dump). The SLUS has a name table at
   file 0x2925c0 (entries hash, name ptr, address; 974 names). Findings:
   1. PS2 calc_src_col (0x25c490) turns the cut's tev_scale into a colour factor: groups 0 / 1 take gxCsScale
@@ -632,7 +596,7 @@ historical cuts are outstanding work, not completion exemptions. Older dated not
 - 2026-12-04 (Leon's arm missing, ammo HUD cycling, r10a grey; PS2 room data): r101's PS2 archive has no obj00 model
   pair, so R101Init's SetObj00 got a non-model and gameRoomInit spun in notBinData (arm never posed, HUD never set up).
   Fix: room code indices from the PS2 rels (r101, r100, r30c, r206, r30f, objBull.cpp; STATE.md has the list),
-  `port/tools/arccheck.py` finds sites whose PS2 entry tag does not fit. r10a grey = NaN camera: PS2 CAM keys are Vec4,
+  `port/tools/debug/arccheck.py` finds sites whose PS2 entry tag does not fit. r10a grey = NaN camera: PS2 CAM keys are Vec4,
   repacked to Vec3 in ps2body.cam_vec3. ITM converted (ps2body.itm_be).
 - 2026-12-04 (PS2 actor alpha parts refused, nrbad why 27): `ps2body.body_be` built TPLs without the alpha_tex mask set, so
   masks stayed CMPR and nr's colour + mask pair failed. body_be now collects masks from its BINs like `ps2swap.build_body`.
@@ -847,7 +811,7 @@ historical cuts are outstanding work, not completion exemptions. Older dated not
 - The ME queue now honors clip fences behind independent occlusion jobs.
   Publishing clip inputs at their producers saved 0.15 ms in render CPU
   in one matched PSP A/B. The switch and offload graph are documented in
-  [Media Engine notes](docs/me.md).
+  [Media Engine notes](me.md).
 - Fast village input reaches the same combat teleport sooner. Recorded device frame time to the
   closing benchmark boundary fell from 164.6 s (dev_178, frame 3240) to 100.6 s (cpu_control,
   frame 1920). Sample windows differ from the long route; use the short route for paired runs.
@@ -969,7 +933,7 @@ or noise; needs the control again).
 -finstrument-functions), put `fnprof.txt` ("F0 F1") and `nosound.txt` into build/link/dev_N, run
 `FNPROF=1 port/tools/device/devrun.sh build/link/dev_N` (cpusamp.prx loads at boot, enables the Allegrex counters
 with 0xBC000030 bits 8-9 = 3 and writes 'PRF1' into the game's flag word whose address the game keeps at scratchpad
-0x13FF8; devrun stops once fnprof.bin exists and prints `port/tools/fnprof.py`). Calibration loops with exact counts
+0x13FF8; devrun stops once fnprof.bin exists and prints `port/tools/debug/fnprof.py`). Calibration loops with exact counts
 (fnprof_calib_* rows in every profile) showed the PSP-2000's counter layout is yapspd 8.4's list shifted by one row from
 word 3: w2 cpu, w3 stall internal, w4 stall memory, w5 COPz, w6 VFPU, w8 bus, w9 uncached load, w11 cached load,
 w12 cached store, w13 I-miss, w14 D-miss, w15 D-writeback (D-miss costs ~53 cycles of memory stall, an uncached load
@@ -978,7 +942,7 @@ the hooks force inlined helpers out of line and their tables evict cache lines, 
 inflated; use ratios and miss-per-call patterns, confirm sizes with uninstrumented cpusamp runs. SAMP0/SAMP1 in normal
 devrun runs must be multiples of 120.
 2026-11-27, fnprof now records every thread (own call stack and counter snapshot per thread, thread table at the end of fnprof.bin, 64-bit inclusive
-cycles; the game logic runs in task threads and was invisible before). `port/tools/fnprof_tree.py` prints inclusive trees. The instrumented frame takes ~900 ms
+cycles; the game logic runs in task threads and was invisible before). `port/tools/debug/fnprof_tree.py` prints inclusive trees. The instrumented frame takes ~900 ms
 (2000 cycles per hook), so use shares and call counts, scale to the prof marks (docs/profile_2026-11-27.md). The fnprof image is 3 MB bigger than the boot stub's
 memory check allows (need 56024 KB, free 55954): patch the REQUIRED_KB `ori` at stub offset 0x784 in the snapshot's re4stub.prx (see the doc).
 Full results and plan: docs/profile.md. dev_170 (village, frames 2400-2520): memory stall 45 % of the game thread's cycles. Render path is memory/I-cache
@@ -1046,7 +1010,7 @@ game folder switches it on, `occldry.txt` computes without skipping, `occldump.t
   lights, ModelRender +6 ms).
 - r101 ID frame (trisdump, `tvis`): 132 of 166 draws (25.4k of 53k tris) have no visible pixel: occluded.
 - Probes: `trisdump.txt` (frame number) logs every draw (`tdump`: key, position, tris, skinned, billboard, LOD parts)
-  and culled instance (`tcull`); `port/tools/tdmap.py LOG rNNN OUT.svg` draws them over the room. r101 after the codec
+  and culled instance (`tcull`); `port/tools/debug/tdmap.py LOG rNNN OUT.svg` draws them over the room. r101 after the codec
   (53k tris): skinned 25.6k (6 villagers 40-64 m away at full detail, Leon 8k), far2 13.5k, near 12.6k.
 - OSD line 2: player x y z, camera yaw / pitch.
 - Enemies never grabbed (they stopped in front of Leon, pointed and shouted): `EmRoutineSetW` (include/em.h) wrote the
@@ -1294,7 +1258,7 @@ both resulting packages pass the real PSP reader. Game integration/performance r
 with no detected allocation/draw faults; the older partial-native dev_93 measured21.08fps. CPU/GE costs
 increased with migration and remain optimization work;
 the older dev_90 baseline was 23.12 fps with different assets/targets. Selective image prefetch removed
-heap exhaustion and reduced peak heap to 9,542 KiB. [docs/performance.md](docs/performance.md)
+heap exhaustion and reduced peak heap to 9,542 KiB. [docs/performance.md](performance.md)
 records exact experiments. Runtime GX FIFO capture is removed, but legacy model/TPL metadata and hashed
 sidecar lookup remain and must be replaced. Native model/material/texture packages and a bounded C reader exist. The standalone reader passed
 on real PSP for 278 models, 191 texture sets and 661 images; 34 host tests pass. Archive-scoped model IDs are embedded in all three sample CPU files. Game model infos now acquire shared
@@ -1365,7 +1329,7 @@ Needs the pspdev toolchain in `~/pspdev` (GCC 15), PPSSPPSDL.app, Xcode command 
 - For the glue: OSGetArenaLo/Hi return the bounds of `re4_m_main`; the game itself puts heap 0 at RE4_GC(0x80974000)..
   RE4_GC(0x817F4000) and expects OSInitFont to write the font at RE4_GC(0x816D3100) (or 0x817D3EE0).
 
-## Minimal glue (port/glue, until the real glue layer replaces it)
+## How port/glue was first built (2026-11; today: port/glue/README.md)
 
 `link.py` builds `port/glue/*.c` into the program unless `--glue DIR` is given. OS (lock = recursive LwMutex for
 OSDisableInterrupts, reports, arena, time at the 40.5 MHz GameCube timebase, stopwatches, caches), threads (OSThread on
@@ -1391,7 +1355,7 @@ props take their textures from them) but not its effect scripts (est / sst / pat
 cutscenes are cut: r100's opening call is skipped, cDataCtrl refuses .evd files.
 
 Three decomp functions had no return statement (GCC 15 turns that into endless loops): dvd.cpp ReadCheck,
-cItemMgr::available, cEmWindow::SetBreakEsp - patched. `port/tools/ppdbg.py` = PPSSPP debugger thread dump (the
+cItemMgr::available, cEmWindow::SetBreakEsp - patched. `port/tools/debug/ppdbg.py` = PPSSPP debugger thread dump (the
 debugger: run it outside a sandboxed shell, PPSSPP cannot open its port inside one; `--samples N` repeats the running
 threads' backtraces with registers).
 

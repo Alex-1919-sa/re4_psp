@@ -1,4 +1,3 @@
-#include <stddef.h>
 /* me_task.c - code that runs on the Media Engine (and, for the same results, on the main CPU): the MIST task and the
  * job kernels. Rules for everything here (the ME has no libc, no VFPU, no syscalls, and the firmware's $gp):
  *   - no calls out of this file except the me-core-mapper inline cache ops in me_task;
@@ -8,6 +7,7 @@
  * The ME's cache is not coherent with the main CPU's: me_task invalidates what it reads (job, mesh data) and writes
  * back what it writes (outputs, sublist, done counter). Mesh data is written back by the CPU when it is built (the GE
  * reads it too); the arena and sublists are never touched by the main CPU's cache. */
+#include <stddef.h>
 #pragma GCC optimize("no-tree-loop-distribute-patterns", "no-jump-tables")
 #include <pspgu.h>
 #include <me-mist/me-mist-easy.h>

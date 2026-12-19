@@ -1,6 +1,6 @@
 #!/bin/bash
 # record a village run (input_village.txt) of the PPSSPP window: frames ~2400 on, SECS seconds -> $1
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 OUT=$1; SECS=${2:-75}
 G=~/.config/ppsspp/PSP/GAME/RE4PSP
 cp build/link/EBOOT.PBP $G/; cp port/tools/device/input_village.txt $G/input.txt

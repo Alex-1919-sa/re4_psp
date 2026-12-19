@@ -6,10 +6,10 @@ site whose PS2 entry does not fit: a (no, no+1) pair that is not BIN, TPL; an in
 PS2 data only. Fix a flagged room from its stN_M.rel (psp-objdump; pRoom = pG+0x48, index = lw offset / 4).
 usage: arccheck.py [rNNN ...]"""
 import glob, os, re, sys
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import ps2swap
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 SITE = re.compile(r"ROOM_ARC_PTR\(\s*pG->pRoom\s*,\s*(0x[0-9a-fA-F]+|\d+)\s*\)")
 
 

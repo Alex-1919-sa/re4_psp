@@ -1,7 +1,7 @@
 #!/bin/bash
 # multishot.sh NAME TOTAL_SECONDS FIRST_SHOT INTERVAL: run the EBOOT already installed in PPSSPP (run.sh -l or a
 # previous run.sh copies it), screenshot every INTERVAL s into build/run/NAME/sNN.png; then: build/bin/sheet build/run/NAME OUT.jpg
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 G=~/.config/ppsspp/PSP/GAME/RE4PSP
 pkill -9 -f "PPSSPPSDL.*--log=build/run"; sleep 1
 LOG=build/run/$1.log; rm -f $LOG; mkdir -p build/run/$1

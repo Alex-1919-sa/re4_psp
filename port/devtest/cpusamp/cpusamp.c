@@ -1,6 +1,6 @@
 /* cpusamp.prx: PC sampling profiler for PSPLink runs (kernel module). A kernel alarm every 300 us reads COP0 EPC (the
  * PC the timer interrupt stopped) and the interrupted thread id; after 20 s it writes host0:/cpusamp.bin (pairs of
- * u32: pc, thread uid). Map the PCs with port/tools/cpusamp.py. Start once the game is in the scene:
+ * u32: pc, thread uid). Map the PCs with port/tools/debug/cpusamp.py. Start once the game is in the scene:
  * ldstart host0:/cpusamp.prx (from build/).
  * Second word = phase tag << 24 | thread uid low 24 bits. The tag is the game's word at scratchpad 0x00013FFC
  * (gx.c glue_prof_mark: 1 + index of the last ProcessTickGet mark, 0 = frame start). */

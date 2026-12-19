@@ -1,4 +1,5 @@
-/* gx_imm.h: part of gx.c (#included there; shares its statics). Split to keep gx.c readable. */
+/* gx_imm.h: draws the vertices the game sends one by one (2D, text, effects). Part of gx.c (included there, uses its
+ * statics). */
 /* ------------------------------------------------------------------ immediate path
  * GXBegin batches (2D: manual, HUD, codec frame, text; screen filters, effects, shadows): the vertices the game writes
  * to the FIFO are captured big-endian (psp_prelude.h re4_wg), decoded here with the CPU position matrix, the TEV

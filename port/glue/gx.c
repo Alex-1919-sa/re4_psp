@@ -1,12 +1,12 @@
-/* gx.c - GameCube GX on the PSP GE (sceGu), first version: enough to see the game.
+/* gx.c - graphics: the GameCube's GX interface on the PSP's GE.
  *
- * Vertices: prep.py turns the game's FIFO stores (GXPosition3f32 & co) into appends to a capture buffer in big-endian
- * order, so GXBegin batches and the disc's display lists (GXCallDisplayList) go through one decoder that follows the
- * GX vertex descriptor / attribute formats / arrays. Positions are transformed by the GX position matrix on the CPU;
- * the GE does the projection (the GX one, z remapped). Textures: the GameCube formats (big-endian texels and TLUTs,
- * as the disc has them) are decoded to RGBA8888 once and cached. TEV: the stages are reduced to "texture or not,
- * times raster colour or not, times a constant" (most of RE4's 2D and model stages fit that). Not done: lighting, fog,
- * indirect textures, EFB copies (GXCopyTex), culling. */
+ * This file owns the frame: the two GE command lists, the vertex pool, the swap, GX state calls, lights and fog, the
+ * on-screen numbers, screenshots and the statistics in the log. It is one compilation unit with the headers it includes
+ * at its end, which use its statics:
+ *   gx_tex.h  converted textures and palettes        gx_dl.h  converted geometry of a model part
+ *   gx_imm.h  vertices sent one by one (2D, text)    nr.h     the native renderer for 3D models
+ *   gedump.h  debug dump of a frame's commands
+ * Nothing is converted here: textures and geometry come ready from port/tools/conv.py. */
 #include <zlib.h> /* crc32, adler32: shot_png */
 #include <pspkernel.h>
 #include <pspdisplay.h>

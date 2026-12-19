@@ -10,7 +10,7 @@
  * by stack range; thread table at the end of the file).
  *
  * Switch file fnprof.txt in the game folder: "F0 F1" = record presented frames F0..F1, then write fnprof.bin there.
- * Read it with port/tools/fnprof.py. Without the counters (PPSSPP) only call counts are recorded. */
+ * Read it with port/tools/debug/fnprof.py. Without the counters (PPSSPP) only call counts are recorded. */
 #include <pspkernel.h>
 #include <pspthreadman.h>
 #include <string.h>

@@ -1,6 +1,6 @@
 """texconv.quant_rgba / pair_t8: exact palette at <= 256 colours, alpha 0 vs > 0 never mixed, level sizes."""
 import os, random, sys, unittest
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import numpy as np
 import texconv
 

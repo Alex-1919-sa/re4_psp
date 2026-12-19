@@ -1,14 +1,15 @@
-/* nostatic.txt (probe r4, render state only): 1 no rigid model parts drawn, 2 only the guard-band clipped ones drawn */
-static int nr_texnear, nr_nostatic;
-/* nr_texnear: texnear.txt (probe): model textures sampled GU_NEAREST (texture-fetch share of the GE time; wrong look)
- */
-/* Native PSP renderer, static models. Included at the end of gx.c (it uses gx.c's
- * GE helpers: sidecar entries, texture binding, lights, matrices).
+/* nr.h - the native renderer: draws all 3D models, static and skinned. Part of gx.c (included at its end, uses its
+ * helpers: sidecar entries, texture binding, lights, matrices).
  *
  * The game's ModelRender (trans.cpp) hands a static model here instead of running commonModelTrans. Per
  * (model data, texture set) one GE call list is built once: per part the texture words (swizzled T4 / CLUT, VRAM),
  * alpha test, vertex type and the sidecar's strip or list. Per instance and frame the CPU writes only the matrices,
  * the lights, the material colour and one CALL. No GX state, no TEV, no per-part lookups. */
+
+/* nostatic.txt (probe r4, render state only): 1 no rigid model parts drawn, 2 only the guard-band clipped ones drawn */
+static int nr_texnear, nr_nostatic;
+/* nr_texnear: texnear.txt (probe): model textures sampled GU_NEAREST (texture-fetch share of the GE time; wrong look)
+ */
 
 typedef struct NrMesh {
     struct NrMesh *next;

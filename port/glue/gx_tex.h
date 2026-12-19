@@ -1,4 +1,5 @@
-/* gx_tex.h: part of gx.c (#included there; shares its statics). Split to keep gx.c readable. */
+/* gx_tex.h: binds converted textures and palettes and keeps them in video memory. Part of gx.c (included there, uses
+ * its statics). */
 /* ------------------------------------------------------------------ native textures (conv.py / texconv.py)
  * TPL texels on the disc are converted to GE layout in place; the rule (texconv.native_ok) decides per level:
  * GX format -> GE format, padded size (whole GX tiles), linear rows of pw texels (a multiple of 16 bytes) or DXT1,

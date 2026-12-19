@@ -13,7 +13,7 @@ import math
 import os
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
 COL = {"billboard": "#2a2", "skinned": "#d22", "skinned LOD": "#811", "near": "#36c", "far": "#e80", "far2": "#cb0"}
 
 
