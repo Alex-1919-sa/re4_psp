@@ -1522,7 +1522,9 @@ Suggested changes (only suggested; snd.c and the music player belong to others):
   length within one instruction).
 - Removed about 40 counters that nothing increased any more, and the switches `fpguard.txt` and `nofast.txt` without effect. The
   log lines `gx: lists`, `gx: frame`, `prof (`, `prof skin`, `prof calls` are shorter; `prof hits` is gone.
-- r202 in PPSSPP: five pictures pixel-identical to the build before. Not measured on a PSP.
+- r202 in PPSSPP: the scenery is the same, the pictures are not pixel-identical (the commit message of 0e336d4 says so by
+  mistake: that test ran one build twice). The shorter log changes the timing, so the codec subtitle is a frame further on and
+  the triangle number differs. The old build shifts as much with only `logsync.txt` added. Not measured on a PSP.
 
 ## 2026-12-19 (evening): strips, saves, prompts, converter
 
