@@ -1,24 +1,24 @@
 /* Immutable native GE dispatch packets. Geometry and palette addresses stay
- * pinned by DlEnt / bone_pool; matrix CONTENTS remain live animation data.
+ * pinned by GeometryEntry / bone_pool; matrix CONTENTS remain live animation data.
  * No vertex conversion or source display-list interpretation occurs here. */
 #define SK_PACKET_BUDGET (512u * 1024u)
 #define SK_PACKET_HASH 512u
 typedef struct SkPacket {
     struct SkPacket *next, *hash_next;
-    DlEnt *owner;
+    GeometryEntry *owner;
     const u8 *palette;
     u32 matrices, lod, charge, *commands, mask;
     u16 tail[8];
     u32 triangles, batches, bytes, bones, skipped, used;
 } SkPacket;
 static SkPacket *sk_packet_index[SK_PACKET_HASH];
-static void sk_packets_reset_index(void) { memset(sk_packet_index, 0, sizeof sk_packet_index); }
-static void sk_packets_free(DlEnt *e)
+static void skin_packets_reset_index(void) { memset(sk_packet_index, 0, sizeof sk_packet_index); }
+static void skin_packets_free(GeometryEntry *e)
 {
     SkPacket *p = e->packets;
     while (p) {
         SkPacket *next = p->next;
-        sk_packet_bytes -= p->charge;
+        skin_packet_bytes -= p->charge;
         free(p->commands);
         free(p);
         p = next;
@@ -31,13 +31,13 @@ static void sk_packets_free(DlEnt *e)
 static u32 sk_packet_evict_frame = ~0u;
 static void sk_packets_evict(void)
 {
-    if (sk_packet_evict_frame == st_frames) {
+    if (sk_packet_evict_frame == stat_frames) {
         return;
     }
-    sk_packet_evict_frame = st_frames;
+    sk_packet_evict_frame = stat_frames;
     for (u32 h = 0; h < SK_PACKET_HASH; ++h) {
         for (SkPacket **pp = &sk_packet_index[h], *p; (p = *pp) != NULL;) {
-            if (st_frames - p->used < 4) {
+            if (stat_frames - p->used < 4) {
                 pp = &p->hash_next;
                 continue;
             }
@@ -48,24 +48,24 @@ static void sk_packets_evict(void)
                     break;
                 }
             }
-            sk_packet_bytes -= p->charge;
+            skin_packet_bytes -= p->charge;
             free(p->commands);
             free(p);
         }
     }
 }
-static SkPacket *sk_packet_get(DlEnt *e, const u8 *pal, int lod)
+static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
 {
     u32 np = ((const u32 *)pal)[1];
     u32 hash = (((u32)(uintptr_t)e >> 5) ^ ((u32)(uintptr_t)pal >> 6) ^ np ^ (u32)lod) & (SK_PACKET_HASH - 1);
     for (SkPacket *p = sk_packet_index[hash]; p; p = p->hash_next) {
         if (p->owner == e && p->palette == pal && p->matrices == np && p->lod == (u32)lod) {
-            sk_packet_hits++;
-            p->used = st_frames;
+            skin_packet_hits++;
+            p->used = stat_frames;
             return p;
         }
     }
-    const SkHead *sk = e->sk;
+    const SkinHeader *sk = e->sk;
     u32 first = lod ? sk->nb_full : 0, end = lod ? sk->nb_full + sk->nb_lod : sk->nb_full;
     if (!np || end < first || end - first > (0xffffffffu - 1) / 26u) {
         return NULL;
@@ -75,7 +75,7 @@ static SkPacket *sk_packet_get(DlEnt *e, const u8 *pal, int lod)
         local[j] = 0xffffu;
     }
     for (u32 q = first; q < end; ++q) {
-        const SkBatch *b = sk->b + q;
+        const SkinBatch *b = sk->b + q;
         if (b->nw > 8) {
             return NULL;
         }
@@ -97,10 +97,10 @@ static SkPacket *sk_packet_get(DlEnt *e, const u8 *pal, int lod)
         return NULL;
     }
     u32 bytes = (words * 4 + 63) & ~63u, charge = bytes + sizeof(SkPacket);
-    if (charge > SK_PACKET_BUDGET - sk_packet_bytes) {
+    if (charge > SK_PACKET_BUDGET - skin_packet_bytes) {
         sk_packets_evict();
     }
-    if (charge > SK_PACKET_BUDGET - sk_packet_bytes) {
+    if (charge > SK_PACKET_BUDGET - skin_packet_bytes) {
         return NULL;
     }
     SkPacket *p = calloc(1, sizeof *p);
@@ -115,7 +115,7 @@ static SkPacket *sk_packet_get(DlEnt *e, const u8 *pal, int lod)
         local[j] = 0xffffu;
     }
     for (u32 q = first; q < end; ++q) {
-        const SkBatch *b = sk->b + q;
+        const SkinBatch *b = sk->b + q;
         for (u32 j = 0; j < b->nw; ++j) {
             if (b->mats[j] != 0xffffu) {
                 u32 mi = b->mats[j] < np ? b->mats[j] : 0;
@@ -160,21 +160,21 @@ static SkPacket *sk_packet_get(DlEnt *e, const u8 *pal, int lod)
     p->batches = end - first;
     p->bones = bones;
     p->skipped = skipped;
-    p->used = st_frames;
+    p->used = stat_frames;
     sceKernelDcacheWritebackRange(commands, bytes);
     p->next = e->packets;
     e->packets = p;
     p->hash_next = sk_packet_index[hash];
     sk_packet_index[hash] = p;
-    sk_packet_bytes += charge;
-    sk_packet_builds++;
+    skin_packet_bytes += charge;
+    skin_packet_builds++;
     return p;
 }
-static int sk_packet_emit(DlEnt *e, const u8 *pal, int lod, int frac)
+static int sk_packet_emit(GeometryEntry *e, const u8 *pal, int lod, int frac)
 {
     SkPacket *p = sk_packet_get(e, pal, lod);
     if (!p) {
-        sk_packet_fallback++;
+        skin_packet_fallbacks++;
         return 0;
     }
     sceGuCallList(p->commands);
@@ -182,15 +182,15 @@ static int sk_packet_emit(DlEnt *e, const u8 *pal, int lod, int frac)
         if (p->mask & (1u << j)) {
             ge_bone[j].pal = pal;
             ge_bone[j].mi = p->tail[j];
-            ge_bone[j].frame = st_frames;
+            ge_bone[j].frame = stat_frames;
             ge_bone[j].frac = frac;
         }
     }
-    st_tris += p->triangles;
-    st_tk[1] += p->triangles;
-    st_bk[1] += p->bytes;
-    sk_batches += p->batches;
-    sk_bone_up += p->bones;
-    sk_bone_skip += p->skipped;
+    stat_tris += p->triangles;
+    stat_tris_by_kind[1] += p->triangles;
+    stat_bytes_by_kind[1] += p->bytes;
+    skin_batch_count += p->batches;
+    skin_bones_sent += p->bones;
+    skin_bones_skipped += p->skipped;
     return 1;
 }

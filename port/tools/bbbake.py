@@ -6,12 +6,12 @@ usage: bbbake.py [ROOM...]        (default: every build/viewpaths/rNNN.json)  ->
 
 billboards.py bakes one quad + one atlas cell per view direction from its mesh
 export (meshes/NAME.json, tex/). Here: the atlas quantised to 16 colours (T4 + 8888 CLUT, colour 0 transparent) and
-packed for nr.h (nr_bb_*); gemodel.py puts each blob into the sidecar under (BB_K1, k2 of the model).
+packed for gx/billboards.inl (nr_billboard_*); gemodel.py puts each blob into the sidecar under (BB_K1, k2 of the model).
 
 Blob (little-endian, sections 16-byte aligned):
   0  u32 'BBD1', u16 n, u16 w, u16 h, u16 0, f32 size_mm, f32 centre[3] (model mm), u32 0
   32 f32 dir[n][3]                 unit vectors from the model centre to the camera, model frame
-     f32 vert[n][4][5]             u, v, x, y, z (model mm; nr.h scales by the position shift); a fan per billboard
+     f32 vert[n][4][5]             u, v, x, y, z (model mm; gx/billboards.inl scales by the position shift); a fan per billboard
      u32 clut[16]                  ABGR
      u8  texels[w * h / 2]         T4, low nibble first, linear (not swizzled)"""
 import glob

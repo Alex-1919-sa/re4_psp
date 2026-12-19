@@ -29,7 +29,7 @@ typedef struct {
     int prio;
 } GThread;
 
-static GThread th[MAXT];
+static GThread threads[MAXT];
 static volatile int pending_any; /* threads with a pending suspend (glue_suspend_point's fast path) */
 static unsigned char main_os[0x320] __attribute__((aligned(8))); /* sizeof(OSThread) = 0x318 */
 static SceUID main_uid;
@@ -48,36 +48,36 @@ static int psp_prio(s32 p)
     return q < 0x11 ? 0x11 : q > 0x6F ? 0x6F : q;
 }
 
-static GThread *by_os(void *os)
+static GThread *thread_by_os(void *os)
 {
     for (int i = 0; i < MAXT; i++) {
-        if (th[i].used && th[i].os == os) {
-            return &th[i];
+        if (threads[i].used && threads[i].os == os) {
+            return &threads[i];
         }
     }
     return 0;
 }
-static GThread *by_uid(SceUID uid)
+static GThread *thread_by_uid(SceUID uid)
 {
     for (int i = 0; i < MAXT; i++) {
-        if (th[i].used && th[i].uid == uid) {
-            return &th[i];
+        if (threads[i].used && threads[i].uid == uid) {
+            return &threads[i];
         }
     }
     return 0;
 }
 static GThread *slot(void *os)
 {
-    GThread *g = by_os(os);
+    GThread *g = thread_by_os(os);
     if (g) {
         return g;
     }
     for (int i = 0; i < MAXT; i++) {
-        if (!th[i].used) {
-            memset(&th[i], 0, sizeof th[i]);
-            th[i].used = 1;
-            th[i].os = os;
-            return &th[i];
+        if (!threads[i].used) {
+            memset(&threads[i], 0, sizeof threads[i]);
+            threads[i].used = 1;
+            threads[i].os = os;
+            return &threads[i];
         }
     }
     glue_fatal("thread table full\n");
@@ -102,7 +102,7 @@ void *OSGetCurrentThread(void)
 {
     SceUID me = sceKernelGetThreadId();
     glue_lock();
-    GThread *g = by_uid(me);
+    GThread *g = thread_by_uid(me);
     if (!g) { /* a glue thread (DVD, VI): give it an identity */
         static unsigned char extra[8][0x320];
         static int nextra;
@@ -147,7 +147,7 @@ BOOL OSCreateThread(void *t, void *(*func)(void *), void *param, void *stack, u3
         *(u32 *)((u8 *)stack - stackSize) = 0xDEADBABE;
     }
     glue_lock();
-    GThread *g = by_os(t);
+    GThread *g = thread_by_os(t);
     if (g && g->uid > 0 && g->uid != main_uid) { /* an old thread of this OSThread still around */
         if (g->pending) {
             g->pending = 0;
@@ -184,7 +184,7 @@ static int outranks(SceUID u)
 {
     /* K-prio: the priority known from OSCreateThread, no ReferThreadStatus (3 us) */
     if (!(re4_kernoff & 8)) {
-        GThread *g = by_uid(u);
+        GThread *g = thread_by_uid(u);
         if (g && g->prio) {
             return g->prio < sceKernelGetThreadCurrentPriority();
         }
@@ -203,7 +203,7 @@ static int outranks(SceUID u)
 s32 OSResumeThread(void *t)
 {
     glue_lock();
-    GThread *g = by_os(t);
+    GThread *g = thread_by_os(t);
     if (!g) {
         glue_unlock();
         return 0;
@@ -261,13 +261,13 @@ s32 OSResumeThread(void *t)
 static struct {
     SceUID uid;
     volatile int depth;
-} libc_th[NLIBC];
+} libc_threads[NLIBC];
 static volatile int *libc_depth_of(SceUID u, int add)
 {
     int st = sceKernelCpuSuspendIntr();
     for (int i = 0; i < NLIBC; i++) {
-        if (libc_th[i].uid == u) {
-            volatile int *d = &libc_th[i].depth;
+        if (libc_threads[i].uid == u) {
+            volatile int *d = &libc_threads[i].depth;
             sceKernelCpuResumeIntr(st);
             return d;
         }
@@ -277,10 +277,10 @@ static volatile int *libc_depth_of(SceUID u, int add)
         return 0;
     }
     for (int i = 0; i < NLIBC; i++) {
-        if (!libc_th[i].uid) {
-            libc_th[i].uid = u;
+        if (!libc_threads[i].uid) {
+            libc_threads[i].uid = u;
             sceKernelCpuResumeIntr(st);
-            return &libc_th[i].depth;
+            return &libc_threads[i].depth;
         }
     }
     sceKernelCpuResumeIntr(st);
@@ -297,7 +297,7 @@ typedef struct LibcSp {
     SceUID uid;
     volatile int depth;
 } LibcSp;
-static LibcSp lsp[NLIBC];
+static LibcSp libc_lock_stacks[NLIBC];
 static LibcSp *libc_register(void)
 {
     SceUID u = sceKernelGetThreadId();
@@ -311,11 +311,11 @@ static LibcSp *libc_register(void)
     int st = sceKernelCpuSuspendIntr();
     for (int i = 0; i < NLIBC; i++) {
         /* an old thread's stack, or our own old entry */
-        if (lsp[i].hi && lsp[i].lo < hi && lo < lsp[i].hi) {
-            lsp[i].hi = 0;
+        if (libc_lock_stacks[i].hi && libc_lock_stacks[i].lo < hi && lo < libc_lock_stacks[i].hi) {
+            libc_lock_stacks[i].hi = 0;
         }
-        if (!lsp[i].hi && !e) {
-            e = &lsp[i];
+        if (!libc_lock_stacks[i].hi && !e) {
+            e = &libc_lock_stacks[i];
         }
     }
     if (e) {
@@ -332,8 +332,8 @@ static void libc_unregister(void)
     u32 sp;
     __asm__ volatile("move %0, $sp" : "=r"(sp));
     for (int i = 0; i < NLIBC; i++) {
-        if (lsp[i].hi && sp - lsp[i].lo < lsp[i].hi - lsp[i].lo) {
-            lsp[i].hi = 0;
+        if (libc_lock_stacks[i].hi && sp - libc_lock_stacks[i].lo < libc_lock_stacks[i].hi - libc_lock_stacks[i].lo) {
+            libc_lock_stacks[i].hi = 0;
         }
     }
 }
@@ -342,8 +342,8 @@ static inline LibcSp *libc_self(void)
     u32 sp;
     __asm__ volatile("move %0, $sp" : "=r"(sp));
     for (int i = 0; i < NLIBC; i++) {
-        if (lsp[i].hi && sp - lsp[i].lo < lsp[i].hi - lsp[i].lo) {
-            return &lsp[i];
+        if (libc_lock_stacks[i].hi && sp - libc_lock_stacks[i].lo < libc_lock_stacks[i].hi - libc_lock_stacks[i].lo) {
+            return &libc_lock_stacks[i];
         }
     }
     return 0;
@@ -351,8 +351,8 @@ static inline LibcSp *libc_self(void)
 static int libc_sp_depth(SceUID u)
 {
     for (int i = 0; i < NLIBC; i++) {
-        if (lsp[i].hi && lsp[i].uid == u) {
-            return lsp[i].depth;
+        if (libc_lock_stacks[i].hi && libc_lock_stacks[i].uid == u) {
+            return libc_lock_stacks[i].depth;
         }
     }
     return 0;
@@ -373,16 +373,16 @@ static void libc_enter(void)
     SceUID u = sceKernelGetThreadId();
     int st = sceKernelCpuSuspendIntr();
     for (int i = 0; i < NLIBC; i++) {
-        if (libc_th[i].uid == u) {
-            ++libc_th[i].depth;
+        if (libc_threads[i].uid == u) {
+            ++libc_threads[i].depth;
             sceKernelCpuResumeIntr(st);
             return;
         }
     }
     for (int i = 0; i < NLIBC; i++) {
-        if (!libc_th[i].uid) {
-            libc_th[i].uid = u;
-            libc_th[i].depth = 1;
+        if (!libc_threads[i].uid) {
+            libc_threads[i].uid = u;
+            libc_threads[i].depth = 1;
             sceKernelCpuResumeIntr(st);
             return;
         }
@@ -405,9 +405,9 @@ static void libc_leave(void)
     SceUID u = sceKernelGetThreadId();
     int st = sceKernelCpuSuspendIntr(), zero = 0;
     for (int i = 0; i < NLIBC; i++) {
-        if (libc_th[i].uid == u) {
-            if (--libc_th[i].depth == 0) {
-                libc_th[i].uid = 0;
+        if (libc_threads[i].uid == u) {
+            if (--libc_threads[i].depth == 0) {
+                libc_threads[i].uid = 0;
                 zero = 1;
             }
             break;
@@ -488,7 +488,7 @@ static void suspend_other(GThread *g)
 s32 OSSuspendThread(void *t)
 {
     glue_lock();
-    GThread *g = by_os(t);
+    GThread *g = thread_by_os(t);
     if (!g) {
         glue_unlock();
         return 0;
@@ -524,7 +524,7 @@ void glue_suspend_point(void)
     if (!pending_any) {
         return;
     }
-    GThread *g = by_uid(sceKernelGetThreadId());
+    GThread *g = thread_by_uid(sceKernelGetThreadId());
     if (!g || !g->pending) {
         return;
     }
@@ -543,12 +543,12 @@ void OSSleepThread(void *q)
 {
     SceUID me = sceKernelGetThreadId();
     glue_lock();
-    GThread *g = by_uid(me);
+    GThread *g = thread_by_uid(me);
     if (!g) {
         glue_unlock();
         OSGetCurrentThread();
         glue_lock();
-        g = by_uid(me);
+        g = thread_by_uid(me);
     }
     g->queue = q;
     g->op = 3;
@@ -570,12 +570,12 @@ void OSWakeupThread(void *q)
     int nrun = 0;
     glue_lock();
     for (int i = 0; i < MAXT; i++) {
-        if (th[i].used && th[i].queue == q) {
-            th[i].queue = 0;
-            os_state(&th[i], th[i].suspend ? OS_READY : OS_RUNNING);
-            sceKernelSignalSema(th[i].wake, 1);
-            if (!th[i].suspend && th[i].uid != sceKernelGetThreadId() && outranks(th[i].uid)) {
-                run[nrun++] = th[i].os;
+        if (threads[i].used && threads[i].queue == q) {
+            threads[i].queue = 0;
+            os_state(&threads[i], threads[i].suspend ? OS_READY : OS_RUNNING);
+            sceKernelSignalSema(threads[i].wake, 1);
+            if (!threads[i].suspend && threads[i].uid != sceKernelGetThreadId() && outranks(threads[i].uid)) {
+                run[nrun++] = threads[i].os;
             }
         }
     }
@@ -591,7 +591,7 @@ void OSExitThread(void *val)
     (void)val;
     SceUID me = sceKernelGetThreadId();
     glue_lock();
-    GThread *g = by_uid(me);
+    GThread *g = thread_by_uid(me);
     if (g) {
         if (g->pending) {
             g->pending = 0;
@@ -609,7 +609,7 @@ void OSExitThread(void *val)
 void OSCancelThread(void *t)
 {
     glue_lock();
-    GThread *g = by_os(t);
+    GThread *g = thread_by_os(t);
     if (!g) {
         glue_unlock();
         return;
@@ -643,13 +643,13 @@ typedef struct {
     void *os;
     SceUID uid;
 } GSema;
-static GSema *sem;
-static u32 nsem;
-static SceUID sema_of(void *s)
+static GSema *semaphores;
+static u32 semaphore_count;
+static SceUID semaphore_for(void *s)
 {
-    for (u32 i = 0; i < nsem; i++) {
-        if (sem[i].os == s) {
-            return sem[i].uid;
+    for (u32 i = 0; i < semaphore_count; i++) {
+        if (semaphores[i].os == s) {
+            return semaphores[i].uid;
         }
     }
     return -1;
@@ -657,31 +657,31 @@ static SceUID sema_of(void *s)
 void OSInitSemaphore(void *s, s32 count)
 {
     glue_lock();
-    SceUID u = sema_of(s);
+    SceUID u = semaphore_for(s);
     if (u >= 0) {
         sceKernelDeleteSema(u);
     }
     u32 i;
-    for (i = 0; i < nsem; i++) {
-        if (sem[i].os == s) {
+    for (i = 0; i < semaphore_count; i++) {
+        if (semaphores[i].os == s) {
             break;
         }
     }
-    if (i == nsem) {
-        GSema *p = realloc(sem, (nsem + 1) * sizeof *sem);
+    if (i == semaphore_count) {
+        GSema *p = realloc(semaphores, (semaphore_count + 1) * sizeof *semaphores);
         if (!p) {
             glue_unlock();
             glue_fatal("OSInitSemaphore: registry allocation failed\n");
             return;
         }
-        sem = p;
-        nsem++;
+        semaphores = p;
+        semaphore_count++;
     }
-    sem[i].os = s;
-    sem[i].uid = sceKernelCreateSema("re4_sema", 0x100 /* priority order */, count, 0x7FFFFFFF, 0);
-    if (sem[i].uid < 0) {
+    semaphores[i].os = s;
+    semaphores[i].uid = sceKernelCreateSema("re4_sema", 0x100 /* priority order */, count, 0x7FFFFFFF, 0);
+    if (semaphores[i].uid < 0) {
         glue_unlock();
-        glue_fatal("OSInitSemaphore: create failed %08x\n", sem[i].uid);
+        glue_fatal("OSInitSemaphore: create failed %08x\n", semaphores[i].uid);
         return;
     }
     *(s32 *)s = count;
@@ -690,13 +690,13 @@ void OSInitSemaphore(void *s, s32 count)
 s32 OSWaitSemaphore(void *s)
 {
     glue_lock();
-    SceUID u = sema_of(s);
+    SceUID u = semaphore_for(s);
     glue_unlock();
     if (u < 0) {
         return -1;
     }
     glue_lock();
-    GThread *g = by_uid(sceKernelGetThreadId());
+    GThread *g = thread_by_uid(sceKernelGetThreadId());
     /* a thread that resumed us may go on (glue_itask_wait) */
     if (g) {
         os_state(g, OS_WAITING);
@@ -722,7 +722,7 @@ s32 OSWaitSemaphore(void *s)
 s32 OSSignalSemaphore(void *s)
 {
     glue_lock();
-    SceUID u = sema_of(s);
+    SceUID u = semaphore_for(s);
     if (u < 0) {
         glue_unlock();
         return -1;
@@ -749,7 +749,7 @@ void glue_itask_wait(void *t)
             break;
         }
         glue_lock();
-        GThread *g = by_os(t);
+        GThread *g = thread_by_os(t);
         int live = g && g->started && !g->suspend;
         glue_unlock();
         if (!live) {
@@ -767,7 +767,7 @@ void glue_thread_dump(void)
 {
     glue_log("hang: no frame for 8 s; main uid %08x; threads:\n", main_uid);
     for (int i = 0; i < MAXT; i++) {
-        GThread *g = &th[i];
+        GThread *g = &threads[i];
         if (!g->used) {
             continue;
         }

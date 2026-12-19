@@ -243,7 +243,7 @@ def ps2_mesh(b, g=None):
         rigid = g.weight_palette_num <= 1
     vtx, nrm, tex, wts = {}, {}, {}, {}
     # room / SMD BINs (no 0x200 flag): V1 = (s, t, 1, adc), V2 = RGBA baked vertex colour (128 = 1.0), no normals
-    # (2026-12-04: the ground textures came from V2 = colour read as UVs). Colours kept raw; nr.h draws them doubled.
+    # (2026-12-04: the ground textures came from V2 = colour read as UVs). Colours kept raw; gx/model_renderer.inl draws them doubled.
     # 2026-12-11: flag 0x10000000 (136 room BINs: r100 r101 r20e r22b r400 r500 r504 r506, e.g. r101's dead trees) is the
     # lit layout without 0x200: V1 = normal + adc, V2 = (s, t, 1, flag), a weight palette first. Read as baked they took
     # their UVs from the normals and their colours from the STQ (blue 1, alpha 0): red / green trunks, billboards too.

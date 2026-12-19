@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host checks of the billboard blobs (bbbake.py -> build/billboards/K2.bin) against what nr.h nr_bb_* reads (2026-11-21).
+"""Host checks of the billboard blobs (bbbake.py -> build/billboards/K2.bin) against what gx/billboards.inl nr_billboard_* reads (2026-11-21).
 
 Per blob: magic, the size nr_bb_load requires, view directions unit length, each view's quad a planar fan of 4 corners
 around the model centre no bigger than the model (size_mm), UVs inside the atlas, CLUT colour 0 transparent.
@@ -17,7 +17,7 @@ import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
-def bb_voff(n):                          # nr.h bb_voff
+def bb_voff(n):                          # gx/billboards.inl billboard_vertex_offset
     return 32 + ((12 * n + 15) & ~15)
 
 

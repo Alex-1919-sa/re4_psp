@@ -83,7 +83,7 @@ def smd_hook(orig):
 
 NAMES = {}              # (id(d), base) -> (mesh name as lod_export / the LOD tool name it, k2 sidecar key)
 COUNT = {}              # disc path -> models with triangles so far (meshview numbering)
-CUTOUT = {}             # mesh name -> per part: 1 = colour + mask pair, alpha tested (part header 0x0B bit 4, nr.h); cut_fractions() -> fraction of mask texels cut
+CUTOUT = {}             # mesh name -> per part: 1 = colour + mask pair, alpha tested (part header 0x0B bit 4, gx/model_renderer.inl); cut_fractions() -> fraction of mask texels cut
 CUTSRC = {}             # mesh name -> (meshview work, per part (cutout bit, mask TPL entry 0x0E, alpha ref 0x14))
 
 

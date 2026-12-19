@@ -1060,7 +1060,7 @@ int cLightMgr::setEnv(cLightEnv* pLe, int hokan)
 {
 #ifdef __psp__
     {   // PSP port: baked room colours carry the LIT's largest PS2 colour factor (ps2body PS2_FACTOR); pad 0x4C =
-        // this cut's tev_scale value + 1, 0x4D = the baked one's + 1. nr.h draws them doubled with the ambient = the ratio
+        // this cut's tev_scale value + 1, 0x4D = the baked one's + 1. gx/model_renderer.inl draws them doubled with the ambient = the ratio
         static const f32 fac[6] = {1.0f, 2.0f, 4.0f, 0.5f, 0.75f, 1.5f};
         const u8* e = (const u8*)pLe;
         re4_bake_l = e[0x4C] && e[0x4D] && e[0x4C] <= 6 && e[0x4D] <= 6 ? fac[e[0x4C] - 1] / fac[e[0x4D] - 1] : 0.0f;

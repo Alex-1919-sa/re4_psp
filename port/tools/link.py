@@ -117,6 +117,8 @@ def main():
                 shutil.copy(os.path.join(ROOT, "port", "glue", f), L)
                 if f.endswith((".c", ".cpp")):
                     portglue.append(os.path.splitext(f)[0] + ".o")
+        shutil.rmtree(os.path.join(L, "gx"), ignore_errors=True)
+        shutil.copytree(os.path.join(ROOT, "port", "glue", "gx"), os.path.join(L, "gx"))   # the parts of gx.c
     profiling = bool(os.environ.get("RE4_FNPROF"))
     patterns = [p.strip() for p in os.environ.get("RE4_FNPROF_FILES", "").split(",") if p.strip()]
     mode = "fnprof:" + ",".join(patterns) if profiling else "normal"

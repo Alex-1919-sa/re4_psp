@@ -39,9 +39,9 @@ typedef struct {
     f32 org[3], scale, far;
 } OcclHead;
 
-static u8 *occ_buf; /* the room's file, user partition */
-static SceUID occ_blk = -1;
-static OcclHead *occ_h;
+static u8 *occluder_file; /* the room's file, user partition */
+static SceUID occluder_block = -1;
+static OcclHead *occluder_header;
 static int occ_room = -1, occ_mode = -1; /* mode: 0 off, 1 on, 2 dry */
 int re4_occl_dry;
 int re4_static_occl_dry;
@@ -54,7 +54,7 @@ static u32 occ_done[16] __attribute__((aligned(64)));                  /* ME: py
 static u32 occ_gstamp[2][16] __attribute__((aligned(64)));
 
 /* cameras: the last two noted (ModelTrans), the one the map was drawn from */
-static f32 cam_r[3][3], cam_e[3], cam_e1[3], cam_ty;
+static f32 camera_rotation[3][3], camera_eye[3], camera_eye_prev[3], camera_ty;
 static u32 cam_frame, cam_frame1;
 /* map: what the pyramid holds */
 static struct {
@@ -66,18 +66,18 @@ static u32 occ_stamp;
 static int occ_cam_room = -1;
 u32 re4_occl_tested_n, re4_occl_hidden_n;
 /* visible because: near, outside the map, past far, not covered */
-static u32 st_pass, st_pyr, st_nomap, st_miss, st_why[4];
+static u32 stat_passes, stat_pyramids, stat_no_map, stat_missed, stat_visible_reasons[4];
 /* occldump.txt: the frame (decimal) whose map is written to run/occl_FRAME.pgm */
 static u32 occ_pass_frame, occ_dump_frame, occ_dbg_frame;
 
 static void occl_load(int room)
 {
-    if (occ_blk >= 0) {
-        sceKernelFreePartitionMemory(occ_blk);
+    if (occluder_block >= 0) {
+        sceKernelFreePartitionMemory(occluder_block);
     }
-    occ_blk = -1;
-    occ_buf = 0;
-    occ_h = 0;
+    occluder_block = -1;
+    occluder_file = 0;
+    occluder_header = 0;
     occ_room = room;
     char p[192];
     snprintf(p, sizeof p, "%sdisc/occl/r%03x.occ", glue_root, room & 0xFFF);
@@ -88,23 +88,23 @@ static void occl_load(int room)
     }
     int n = (int)sceIoLseek(f, 0, PSP_SEEK_END);
     sceIoLseek(f, 0, PSP_SEEK_SET);
-    occ_blk = n > (int)sizeof(OcclHead)
-                  ? sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, "re4_occl", PSP_SMEM_Low, n, 0)
-                  : -1;
-    u8 *b = occ_blk >= 0 ? sceKernelGetBlockHeadAddr(occ_blk) : 0;
+    occluder_block = n > (int)sizeof(OcclHead)
+                         ? sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, "re4_occl", PSP_SMEM_Low, n, 0)
+                         : -1;
+    u8 *b = occluder_block >= 0 ? sceKernelGetBlockHeadAddr(occluder_block) : 0;
     if (b && sceIoRead(f, b, n) == n && ((OcclHead *)b)->magic == 0x3143434F &&
         sizeof(OcclHead) + ((OcclHead *)b)->nv * 8 + ((OcclHead *)b)->ni * 2 <= (u32)n) {
-        occ_buf = b;
-        occ_h = (OcclHead *)b;
+        occluder_file = b;
+        occluder_header = (OcclHead *)b;
         sceKernelDcacheWritebackRange(b, n);
-        glue_log("occl: r%03x %u tris, %u verts, far %.0f m, %d KB\n", room & 0xFFF, occ_h->ni / 3, occ_h->nv,
-                 occ_h->far / 1000.0f, n >> 10);
+        glue_log("occl: r%03x %u tris, %u verts, far %.0f m, %d KB\n", room & 0xFFF, occluder_header->ni / 3,
+                 occluder_header->nv, occluder_header->far / 1000.0f, n >> 10);
     } else {
         glue_log("occl: r%03x: %s\n", room & 0xFFF, b ? "bad file" : "out of memory");
-        if (occ_blk >= 0) {
-            sceKernelFreePartitionMemory(occ_blk);
+        if (occluder_block >= 0) {
+            sceKernelFreePartitionMemory(occluder_block);
         }
-        occ_blk = -1;
+        occluder_block = -1;
     }
     sceIoClose(f);
 }
@@ -147,7 +147,7 @@ static int occl_on(void)
     return occ_mode;
 }
 
-static void eye_of(const f32 v[3][4], f32 e[3])
+static void eye_from_view(const f32 v[3][4], f32 e[3])
 {
     for (int i = 0; i < 3; i++) {
         e[i] = -(v[0][i] * v[0][3] + v[1][i] * v[1][3] + v[2][i] * v[2][3]);
@@ -165,15 +165,15 @@ void re4_occl_note(int room, const f32 v[3][4], const f32 proj11, u32 frame)
     }
     occ_cam_room = room;
     cam_frame1 = cam_frame;
-    memcpy(cam_e1, cam_e, sizeof cam_e);
+    memcpy(camera_eye_prev, camera_eye, sizeof camera_eye);
     cam_frame = frame;
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
-            cam_r[i][j] = v[i][j];
+            camera_rotation[i][j] = v[i][j];
         }
     }
-    eye_of(v, cam_e);
-    cam_ty = proj11 > 0.01f ? OCCL_WIDE / proj11 : 1.0f;
+    eye_from_view(v, camera_eye);
+    camera_ty = proj11 > 0.01f ? OCCL_WIDE / proj11 : 1.0f;
 }
 
 /* gx.c frame_begin, list open, before the clear: the depth pass from the predicted next camera */
@@ -189,7 +189,7 @@ void occl_pass(void *draw_fb)
         occl_load(occ_cam_room);
     }
     /* one pass per game frame (frame_begin can run twice) */
-    if (!occ_h || cam_frame == occ_pass_frame) {
+    if (!occluder_header || cam_frame == occ_pass_frame) {
         return;
     }
     /* the ME still reads the last map */
@@ -199,14 +199,14 @@ void occl_pass(void *draw_fb)
     f32 e[3];
     int vel = cam_frame1 && cam_frame - cam_frame1 == 1;
     for (int i = 0; i < 3; i++) {
-        e[i] = cam_e[i] + (vel ? cam_e[i] - cam_e1[i] : 0.0f);
+        e[i] = camera_eye[i] + (vel ? camera_eye[i] - camera_eye_prev[i] : 0.0f);
     }
     occ_stamp++;
     occ_pass_frame = cam_frame;
-    memcpy(pass.r, cam_r, sizeof pass.r);
+    memcpy(pass.r, camera_rotation, sizeof pass.r);
     memcpy(pass.e, e, sizeof pass.e);
-    pass.ty = cam_ty;
-    pass.far = occ_h->far;
+    pass.ty = camera_ty;
+    pass.far = occluder_header->far;
     pass.stamp = occ_stamp;
     pass.room = occ_room;
 
@@ -239,10 +239,11 @@ void occl_pass(void *draw_fb)
     sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, cv);
     sceGuSendCommandi(211, 0);
     sceGuEnable(GU_FOG);
-    sceGuFog(0.0f, occ_h->far, 0x00FFFFFFu);
+    sceGuFog(0.0f, occluder_header->far, 0x00FFFFFFu);
     ScePspFMatrix4 m;
     gumLoadIdentity(&m);
-    gumPerspective(&m, 2.0f * atanf(cam_ty) * 57.29578f, (f32)OCCL_W / OCCL_H, OCCL_NEAR, occ_h->far * 4.0f);
+    gumPerspective(&m, 2.0f * atanf(camera_ty) * 57.29578f, (f32)OCCL_W / OCCL_H, OCCL_NEAR,
+                   occluder_header->far * 4.0f);
     sceGuSetMatrix(GU_PROJECTION, &m);
     memset(&m, 0, sizeof m); /* view: the rotation only, the eye is in the model matrix */
     m.x.x = pass.r[0][0];
@@ -256,18 +257,19 @@ void occl_pass(void *draw_fb)
     m.z.z = pass.r[2][2];
     m.w.w = 1.0f;
     sceGuSetMatrix(GU_VIEW, &m);
-    f32 s = occ_h->scale * 32768.0f; /* s16 positions are normalised (/ 32768) */
+    f32 s = occluder_header->scale * 32768.0f; /* s16 positions are normalised (/ 32768) */
     memset(&m, 0, sizeof m);
     m.x.x = s;
     m.y.y = s;
     m.z.z = s;
-    m.w.x = occ_h->org[0] - e[0];
-    m.w.y = occ_h->org[1] - e[1];
-    m.w.z = occ_h->org[2] - e[2];
+    m.w.x = occluder_header->org[0] - e[0];
+    m.w.y = occluder_header->org[1] - e[1];
+    m.w.z = occluder_header->org[2] - e[2];
     m.w.w = 1.0f;
     sceGuSetMatrix(GU_MODEL, &m);
-    const u8 *vb = occ_buf + sizeof(OcclHead), *ib = vb + occ_h->nv * 8;
-    sceGuDrawArray(GU_TRIANGLES, GU_COLOR_5650 | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D, occ_h->ni, ib, vb);
+    const u8 *vb = occluder_file + sizeof(OcclHead), *ib = vb + occluder_header->nv * 8;
+    sceGuDrawArray(GU_TRIANGLES, GU_COLOR_5650 | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D,
+                   occluder_header->ni, ib, vb);
     sceGuCopyImage(GU_PSM_8888, 0, 0, OCCL_W, OCCL_H, OCCL_W, (void *)(0x04000000u + OCC_FB), 0, 0, OCCL_W, occ_map);
     sceGuTexSync();
     u32 *gs = (u32 *)((u32)occ_gstamp[0] | 0x40000000u);
@@ -284,7 +286,7 @@ void occl_pass(void *draw_fb)
     sceGuOffset(2048 - RE4_FB_WIDTH / 2, 2048 - RE4_FB_HEIGHT / 2);
     sceGuViewport(2048, 2048, RE4_FB_WIDTH, RE4_FB_HEIGHT);
     sceGuScissor(0, 0, RE4_FB_WIDTH, RE4_FB_HEIGHT);
-    st_pass++;
+    stat_passes++;
 }
 
 /* gx.c kick_end (frame end): the map of this frame's pass is in RAM once the GE wrote the stamp: pyramid on the ME */
@@ -305,7 +307,7 @@ void occl_frame_end(void)
         *(volatile u32 *)((u32)occ_done | 0x40000000u) = pass.stamp;
     }
     map = pass;
-    st_pyr++;
+    stat_pyramids++;
     /* the map as a PGM (red byte), the camera in a comment */
     if (occ_dump_frame && cam_frame >= occ_dump_frame) {
         occ_dump_frame = 0;
@@ -345,14 +347,14 @@ int re4_occl_hidden(int room, const f32 v[3][4], const f32 c[3], const f32 h[3])
     }
     re4_occl_tested_n++;
     if (!map.stamp || map.room != room || *(volatile u32 *)((u32)occ_done | 0x40000000u) != map.stamp) {
-        st_nomap++;
+        stat_no_map++;
         return 0;
     }
     f32 a[3];
-    eye_of(v, a);
+    eye_from_view(v, a);
     f32 dx = a[0] - map.e[0], dy = a[1] - map.e[1], dz = a[2] - map.e[2], err = sqrtf(dx * dx + dy * dy + dz * dz);
     if (err > OCCL_EYE_MAX) {
-        st_miss++;
+        stat_missed++;
         return 0;
     }
     f32 g = 2.0f * err + 50.0f, hx = h[0] + g, hy = h[1] + g, hz = h[2] + g;
@@ -365,7 +367,7 @@ int re4_occl_hidden(int room, const f32 v[3][4], const f32 c[3], const f32 h[3])
         f32 vy = map.r[1][0] * p[0] + map.r[1][1] * p[1] + map.r[1][2] * p[2];
         f32 z = -(map.r[2][0] * p[0] + map.r[2][1] * p[1] + map.r[2][2] * p[2]);
         if (z < OCCL_NEAR) {
-            st_why[0]++;
+            stat_visible_reasons[0]++;
             return 0;
         }
         f32 sx = OCCL_W / 2 + vx / z * kx, sy = OCCL_H / 2 - vy / z * ky;
@@ -392,12 +394,12 @@ int re4_occl_hidden(int room, const f32 v[3][4], const f32 c[3], const f32 h[3])
     int i0 = (int)x0 - 1, i1 = (int)x1 + 1, j0 = (int)y0 - 1, j1 = (int)y1 + 1;
     /* not wholly in the map */
     if (i0 < 0 || j0 < 0 || i1 >= OCCL_W || j1 >= OCCL_H) {
-        st_why[1]++;
+        stat_visible_reasons[1]++;
         return 0;
     }
     int code = (int)(zn * 255.0f / map.far);
     if (code >= 255) {
-        st_why[2]++;
+        stat_visible_reasons[2]++;
         return 0;
     }
     const u8 *lv = (const u8 *)((u32)occ_pyr | 0x40000000u);
@@ -421,7 +423,7 @@ int re4_occl_hidden(int room, const f32 v[3][4], const f32 c[3], const f32 h[3])
         glue_log("occl:   rect %d..%d %d..%d level %d code %d occluder max %d\n", i0, i1, j0, j1, l, code, mx);
     }
     if (mx >= 255 || code < mx + 2) {
-        st_why[3]++;
+        stat_visible_reasons[3]++;
         return 0;
     }
     re4_occl_hidden_n++;
@@ -446,12 +448,13 @@ void occl_log(u32 frames)
                  frames);
         static_tested = static_hidden = 0;
     }
-    if (occ_mode > 0 && st_pass && frames) {
+    if (occ_mode > 0 && stat_passes && frames) {
         glue_log("occl: per frame tested %u hidden %u | in %u frames: passes %u maps %u, tests without map %u, eye "
                  "misses %u; visible: near %u, off map %u, past far %u, uncovered %u\n",
-                 re4_occl_tested_n / frames, re4_occl_hidden_n / frames, frames, st_pass, st_pyr, st_nomap, st_miss,
-                 st_why[0], st_why[1], st_why[2], st_why[3]);
+                 re4_occl_tested_n / frames, re4_occl_hidden_n / frames, frames, stat_passes, stat_pyramids,
+                 stat_no_map, stat_missed, stat_visible_reasons[0], stat_visible_reasons[1], stat_visible_reasons[2],
+                 stat_visible_reasons[3]);
     }
-    re4_occl_tested_n = re4_occl_hidden_n = st_pass = st_pyr = st_nomap = st_miss = 0;
-    memset(st_why, 0, sizeof st_why);
+    re4_occl_tested_n = re4_occl_hidden_n = stat_passes = stat_pyramids = stat_no_map = stat_missed = 0;
+    memset(stat_visible_reasons, 0, sizeof stat_visible_reasons);
 }

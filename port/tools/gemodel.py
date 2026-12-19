@@ -14,7 +14,7 @@ per-frame data (skinned positions, the game's lit colours). The far-view list ke
 
 Per entry (little-endian, sections 16-aligned):
   u32 nv, ni, ni_lod; u8 col, frac, small, flags; s16 bmin[3], bmax[3]; u32 nv0
-               col: 1 = vertex colours, 2 = PS2 baked colours (128 = 1.0: nr.h draws them unlit, doubled)
+               col: 1 = vertex colours, 2 = PS2 baked colours (128 = 1.0: gx/model_renderer.inl draws them unlit, doubled)
                flags: 0x20 = the part is too big to split (stays whole: gx.c's guard-band clipper handles it in every view), 1 = normals (and nidx), 2 = texcoords s16 frac 8 stored as u16 + 32768 (else u16 frac 15 as is)
   vb[nv]       GE vertices: u16 u, v; [u32 abgr]; [s8 nx, ny, nz, 0]; s16 x, y, z; [0 with colour]   (the static
                positions; the normal is the model's, scaled to length 127, for PSP GE lighting; 14/10 bytes, 20/16 coloured)
@@ -77,7 +77,7 @@ BAKE_STATS = {"models": 0, "parts": 0, "tris": 0, "near": 0, "far": 0, "tex_byte
 def begin_file():
     ENTRIES.clear(); WORKS.clear(); TPLS.clear(); PENDING.clear()
 FILE = ""               # the disc path being converted (conv.py)
-# 2026-11-19 (user): full source meshes by default; the 50k on-screen triangle budget is kept at run time (nr.h nr_budget_frame).
+# 2026-11-19 (user): full source meshes by default; the 50k on-screen triangle budget is kept at run time (gx/render_options.inl nr_budget_frame).
 # The zone / per-model decimation (r100 kept 15 %, r101 17 %: broken ground, missing trees, spikes, square wheels) only with GEMODEL_REDUCE=1.
 REDUCE = __import__("os").environ.get("GEMODEL_REDUCE", "0") == "1"
 EM_KEEP = float(__import__("os").environ.get("GEMODEL_EM_KEEP", "0.6" if REDUCE else "1"))   # RE4 Lite: enemy meshes (em/em*, skinned, no face morph) keep 60 % of their triangles; GEMODEL_EM_KEEP=1 turns it off
@@ -1010,7 +1010,7 @@ def model(d, base, size):
     nrm = bytes(d[base + nrmo:base + nrmo + nnrm * (4 if nrm_s8 else 8)]) if nrmo and nnrm else b""
     k2 = fnv(tex[:4], fnv(vtx[:min(4, nvtx) * 8]))
     bb = os.path.join(BB_DIR, "%08x.bin" % k2)
-    if os.path.isfile(bb):                       # billboards baked for this model (bbbake.py): nr.h draws them far away
+    if os.path.isfile(bb):                       # billboards baked for this model (bbbake.py): gx/model_renderer.inl draws them far away
         ENTRIES[(BB_K1, k2)] = open(bb, "rb").read()
     global HYB
     cr = os.path.join(BB_DIR, "crown_%08x.bin" % k2)
@@ -1089,7 +1089,7 @@ def model(d, base, size):
                 STATS["lists"] += 1
         p += 0x20 + ((n + 31) & ~31)
     # 2026-11-26: the PSP never reads GX list bytes (GXCallDisplayList is a no-op): the list's first 12 bytes carry its sidecar
-    # keys, so the glue looks the entry up without hashing GX bytes (gx_dl.h dl_key, nr.h nr_mesh). Lists under 12 bytes keep the hash.
+    # keys, so the glue looks the entry up without hashing GX bytes (gx/model_geometry.inl dl_content_key, gx/mesh_cache.inl nr_find_mesh). Lists under 12 bytes keep the hash.
     for o, k1 in stamps:
         if struct.unpack_from("<I", d, o - 8)[0] >= 12:
             struct.pack_into("<III", d, o, STAMP, k1, k2)
@@ -1099,7 +1099,7 @@ def model(d, base, size):
     if gesk:   # every list has GE skin data: the game may skip its CPU skinning (prep.py trans.cpp); model flag bit 28 is read by nothing
         struct.pack_into("<I", d, base + 0x20, flags | 0x10000000)
         STATS["skin_models"] += 1
-    # 2026-11-27 strip predicate (conv.py strip_model; gx_dl.h glue_model_probe is the runtime twin): every list stamped (the
+    # 2026-11-27 strip predicate (conv.py strip_model; gx/model_geometry.inl glue_model_probe is the runtime twin): every list stamped (the
     # PSP draws only the sidecar), no shape data (ResetShape copies vtxOrig), skinned only when GE-skinned (CPU skinning reads
     # vtxOrig / nrmOrig). Then the game reads the GC arrays only in getBoundingBox at create time.
     why = ("unstamped" if not (nbuilt == ndl and nstamp == ndl) else "shape" if rd(0x2C)
@@ -1123,8 +1123,8 @@ def texture(gx0, w, h, fmt):
 
 
 STRIP_WHY = {}          # conv.py --strip: models by reason they keep their GC arrays (None = stripped)
-STAMP = 0x44494547      # 'GEID': a stamped display list (gemodel.model; gx_dl.h DL_STAMP)
-BB_K1 = 0xB111B0A2      # billboard blob of a model: (BB_K1, k2), bbbake.py, nr.h nr_bb_load
+STAMP = 0x44494547      # 'GEID': a stamped display list (gemodel.model; gx/model_geometry.inl DL_STAMP)
+BB_K1 = 0xB111B0A2      # billboard blob of a model: (BB_K1, k2), bbbake.py, gx/billboards.inl nr_billboard_load
 CROWN_K1 = 0xB111B0A3   # crown billboard (hybrid.py: the thin triangles; drawn with the far / far2 lists, which then hold only the thick ones)
 HYBRID = os.environ.get("GEMODEL_HYBRID", "1") != "0"
 HYB = False             # set per model by model(): it has a crown

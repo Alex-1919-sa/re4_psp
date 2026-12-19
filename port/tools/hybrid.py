@@ -16,7 +16,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 THIN_PX = 2.0          # thinner than this many pixels at the switch depth -> billboard
-LOD_DIST = 8000.0      # mm, the far switch (gemodel.LOD_DIST, nr.h dl_lod_dist)
+LOD_DIST = 8000.0      # mm, the far switch (gemodel.LOD_DIST, gx/model_culling.inl dl_lod_dist)
 MIN_THIN = 0.25        # a crown only when at least this share of the triangles (and MIN_TRIS of them) are thin
 MIN_TRIS = 100
 

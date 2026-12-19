@@ -206,7 +206,7 @@ def grab(d, base, size):
 
 
 def billboard(k2, blob=None, tag="bb"):
-    """the model's baked billboards (bbbake.py build/billboards/K2.bin, the blob nr.h draws far away) for the LOD view:
+    """the model's baked billboards (bbbake.py build/billboards/K2.bin, the blob gx/model_renderer.inl draws far away) for the LOD view:
     the atlas as a PNG, per view its direction (model frame) and quad (u, v, x, y, z x 4, model mm); None without one.
     blob: a blob in memory instead (hybrid.py's crown), its PNG named TAG_K2"""
     path = os.path.join(HERE, "..", "..", "build", "billboards", "%08x.bin" % k2)

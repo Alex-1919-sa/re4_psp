@@ -1563,7 +1563,7 @@ cModelInfo* cModInfoMgr::create(void* bin, void* tpl)
         }
         glue_model_unpoison(d);
         getBoundingBox(info->model_addr, &info->bound);
-        glue_model_probe(d);   // PSP port: GC geometry size count / strip probe (gx_dl.h)
+        glue_model_probe(d);   // PSP port: GC geometry size count / strip probe (gx/model_geometry.inl)
     }
     return info;
 }

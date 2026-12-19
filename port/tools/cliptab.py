@@ -3,7 +3,7 @@
 
 usage: cliptab.py [DISC] [--cell-tris N] [--min-tris N] [--dry]      (default build/disc_act)
 
-The guard-band clipper (nr.h nr_clip_part) walked every vertex and triangle of a big part when its box left the guard
+The guard-band clipper (gx/guard_band_clipper.inl nr_clip_part) walked every vertex and triangle of a big part when its box left the guard
 band; ~95 % of that work was triangles that needed nothing (device, PS2 data: ~9 ms a frame). This pass reorders the
 clip-path triangle list (GeHead idx; strips / unindexed streams / the far list are untouched) of big rigid parts into
 spatial cells (median splits by triangle centroid, <= CELL_TRIS triangles a cell) and appends a table: per cell u32 first index, u32 index count,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Triangle map (2026-11-20): top-down SVG of one frame's draws (nr.h trisdump.txt) over the room layout (viewpaths.py).
+"""Triangle map (2026-11-20): top-down SVG of one frame's draws (gx/model_renderer.inl trisdump.txt) over the room layout (viewpaths.py).
 
 usage: tdmap.py LOG ROOM OUT.svg
   LOG   game log with the frame's `tcam` / `tdump` / `tcull` lines (write the frame number into trisdump.txt in the game folder)

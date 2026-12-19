@@ -1,5 +1,5 @@
-/* gx_tex.h: binds converted textures and palettes and keeps them in video memory. Part of gx.c (included there, uses
- * its statics). */
+/* gx/texture_binding.inl: binds converted textures and palettes and keeps them in video memory. Part of gx.c (included
+ * there, uses its statics). */
 /* ------------------------------------------------------------------ native textures (conv.py / texconv.py)
  * TPL texels on the disc are converted to GE layout in place; the rule (texconv.native_ok) decides per level:
  * GX format -> GE format, padded size (whole GX tiles), linear rows of pw texels (a multiple of 16 bytes) or DXT1,
@@ -25,7 +25,8 @@ typedef struct {
 } NatTex;
 /* conv.py stamps each TPL image header (minFilter / magFilter / LODBias words, unused on the PSP): TEX_STAMP, the
  * FNV-1a of the level-0 block as converted (the sidecar k1 of its T4 palette / mips / side copy / pair) and the level-0
- * GE descriptor: psm | swizzled << 4 | native << 5 | pw / 4 << 6 | ph / 4 << 18. nr_texobj copies them into the TexObj.
+ * GE descriptor: psm | swizzled << 4 | native << 5 | pw / 4 << 6 | ph / 4 << 18. nr_init_texture copies them into the
+ * TexObj.
  */
 static int tex_native(const TexObj *t, NatTex *n)
 {
@@ -110,13 +111,14 @@ static int clut_bind(const TexObj *t, int psm)
 /* sceGuTexImage; probe mode 2 drops its TFLUSH */
 static void tex_img(int lv, int w, int h, int pw, const void *p) { sceGuTexImage(lv, w, h, pw, p); }
 /* levels the last tex_bind_native sent (1 for every other path) */
-static int bound_lv;
+static int bound_mip_levels;
 /* Resident VRAM textures: CPU uploads once into a monotonic arena above depth.
  * Reset only after GE completion; persistent CALL lists contain no transfers. novram.txt: off. */
-/* the GXCopyTex target first (gx.c cp_off): GE render targets stay in the low 2 MB */
-#define VT_BASE (RE4_FB_END + CP_BYTES)
-/* 4 MB eDRAM (PSP-2000+, edram4.prx loaded by the stub): textures grow by VT_EXTRA past 2 MB, geometry gets the rest */
-#define VT_SIZE vt_size
+/* the GXCopyTex target first (gx.c efb_copy_vram_offset): GE render targets stay in the low 2 MB */
+#define VT_BASE (RE4_FB_END + EFB_COPY_BYTES)
+/* 4 MB eDRAM (PSP-2000+, edram4.prx loaded by the stub): textures grow by VRAM_TEX_EXTRA past 2 MB, geometry gets the
+ * rest */
+#define VT_SIZE vram_tex_arena_size
 #define NVT 1024
 static struct {
     const u8 *src;
@@ -139,42 +141,42 @@ static struct {
     const u8 *src;
     u32 off, size, frame;
 } vi[64];
-static u32 vi_head;
+static u32 vram_imm_head;
 static const u8 *vram_imm(const u8 *src, u32 size)
 {
     /* runs of sprites bind one texture: the last hit first, then the scan */
-    static int vi_last;
-    if (vi[vi_last].src == src && vi[vi_last].size >= size) {
-        vi[vi_last].frame = st_frames;
-        return (const u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vi[vi_last].off);
+    static int vram_imm_last;
+    if (vi[vram_imm_last].src == src && vi[vram_imm_last].size >= size) {
+        vi[vram_imm_last].frame = stat_frames;
+        return (const u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vi[vram_imm_last].off);
     }
     for (int i = 0; i < 64; i++) {
         if (vi[i].src == src && vi[i].size >= size) {
-            vi[i].frame = st_frames;
-            vi_last = i;
+            vi[i].frame = stat_frames;
+            vram_imm_last = i;
             return (const u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vi[i].off);
         }
     }
     u32 sz = (size + 511) & ~511u;
     if (sz > VI_SIZE) {
-        vi_miss++;
+        vram_imm_misses++;
         return src;
     }
     /* first gap from the head that no entry of the last two frames overlaps. Before (fix) a miss left the head
      * where it was: one small in-use entry after it sent a big texture to main RAM every frame (village HUD, 32 KB). */
     int wraps = 0;
     for (int tries = 0;; tries++) {
-        if (vi_head + sz > VI_SIZE) {
-            vi_head = 0;
+        if (vram_imm_head + sz > VI_SIZE) {
+            vram_imm_head = 0;
             if (++wraps > 1) {
-                vi_miss++;
+                vram_imm_misses++;
                 return src;
             }
         }
         int blk = -1;
         for (int i = 0; i < 64; i++) {
-            if (vi[i].src && vi[i].frame + 2 > st_frames && vi[i].off < vi_head + sz &&
-                vi_head < vi[i].off + vi[i].size) {
+            if (vi[i].src && vi[i].frame + 2 > stat_frames && vi[i].off < vram_imm_head + sz &&
+                vram_imm_head < vi[i].off + vi[i].size) {
                 blk = i;
                 break;
             }
@@ -183,14 +185,14 @@ static const u8 *vram_imm(const u8 *src, u32 size)
             break;
         }
         if (tries >= 64) {
-            vi_miss++;
+            vram_imm_misses++;
             return src;
         }
-        vi_head = vi[blk].off + vi[blk].size;
+        vram_imm_head = vi[blk].off + vi[blk].size;
     }
     int slot = -1;
     for (int i = 0; i < 64; i++) {
-        if (!vi[i].src || (vi[i].off < vi_head + sz && vi_head < vi[i].off + vi[i].size)) {
+        if (!vi[i].src || (vi[i].off < vram_imm_head + sz && vram_imm_head < vi[i].off + vi[i].size)) {
             vi[i].src = 0;
             if (slot < 0) {
                 slot = i;
@@ -200,16 +202,16 @@ static const u8 *vram_imm(const u8 *src, u32 size)
     /* all 64 entries live: reuse the least recently used one that is not in use */
     if (slot < 0) {
         for (int i = 0; i < 64; i++) {
-            if (vi[i].frame + 2 <= st_frames && (slot < 0 || vi[i].frame < vi[slot].frame)) {
+            if (vi[i].frame + 2 <= stat_frames && (slot < 0 || vi[i].frame < vi[slot].frame)) {
                 slot = i;
             }
         }
         if (slot < 0) {
-            vi_miss++;
+            vram_imm_misses++;
             return src;
         }
     }
-    u8 *dst = (u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vi_head);
+    u8 *dst = (u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vram_imm_head);
     /* by the CPU. sceGuCopyImage in the list left these textures scrambled on the PSP (HUD, menu footer, map legend;
      * not in PPSSPP). The range is free: no entry of the last two frames overlaps it, and the GE is at most one frame
      * behind */
@@ -217,11 +219,11 @@ static const u8 *vram_imm(const u8 *src, u32 size)
     __asm__ volatile("sync" ::: "memory");
     sceGuTexFlush();
     vi[slot].src = src;
-    vi[slot].off = vi_head;
+    vi[slot].off = vram_imm_head;
     vi[slot].size = sz;
-    vi[slot].frame = st_frames;
-    vi_head += sz;
-    vi_copies++;
+    vi[slot].frame = stat_frames;
+    vram_imm_head += sz;
+    vram_imm_copies++;
     return dst;
 }
 /* native lists hold VRAM texture addresses */
@@ -229,8 +231,8 @@ static void vram_tex_reset(void)
 {
     memset(vt, 0, sizeof vt);
     memset(vi, 0, sizeof vi);
-    vi_head = 0;
-    vt_head = vg_head = 0;
+    vram_imm_head = 0;
+    vram_tex_head = vram_geometry_head = 0;
     mip_reset();
     t4_reset();
     nr_flush();
@@ -253,13 +255,13 @@ static const void *vram_geometry(const void *src, u32 size)
         return src;
     }
     u32 bytes = (size + 15) & ~15u;
-    if (!size || bytes > vg_capacity - vg_head) {
+    if (!size || bytes > vram_geometry_capacity - vram_geometry_head) {
         return src;
     }
-    u8 *dst = (u8 *)(0x04000000u + vg_base + vg_head);
+    u8 *dst = (u8 *)(0x04000000u + vram_geometry_base + vram_geometry_head);
     memcpy((void *)((u32)dst | 0x40000000u), src, size);
     __asm__ volatile("sync" ::: "memory");
-    vg_head += bytes;
+    vram_geometry_head += bytes;
     return dst;
 }
 static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
@@ -267,7 +269,7 @@ static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
     if (tex_probe) {
         return (const u8 *)(0x04000000u + VT_BASE);
     }
-    if (!vram_on || (((u32)src & 15) && !unaligned_ok) || size > 128 * 1024) {
+    if (!vram_textures_on || (((u32)src & 15) && !unaligned_ok) || size > 128 * 1024) {
         return src;
     }
     if (vt_imm) {
@@ -277,8 +279,8 @@ static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
     for (int k = 0; k < 8; k++) {
         u32 i = (h + k) % NVT;
         if (vt[i].src == src && vt[i].size >= size) {
-            vt[i].frame = st_frames;
-            vt_hits++;
+            vt[i].frame = stat_frames;
+            vram_tex_hits++;
             return (const u8 *)(0x04000000u + VT_BASE + vt[i].off);
         }
         if (!vt[i].src && slot == NVT) {
@@ -286,13 +288,13 @@ static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
         }
     }
     u32 sz = (size + 511) & ~511u;
-    if (vt_head + sz > VT_SIZE - VI_SIZE || slot == NVT) {
-        vt_full++;
+    if (vram_tex_head + sz > VT_SIZE - VI_SIZE || slot == NVT) {
+        vram_tex_full_count++;
         return src;
     }
-    u8 *dst = (u8 *)(0x04000000u + VT_BASE + vt_head);
+    u8 *dst = (u8 *)(0x04000000u + VT_BASE + vram_tex_head);
     /* Upload once, outside the recorded GE command stream. This function also
-     * runs while nr_frag records a persistent GU_CALL: a CopyImage recorded
+     * runs while nr_record_fragments records a persistent GU_CALL: a CopyImage recorded
      * there would copy the texture again on EVERY instance/frame. Allocations
      * are monotonic, and the arena resets only after GE completion, so this
      * newly reserved range cannot be in use by an earlier draw. */
@@ -303,12 +305,12 @@ static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
     }
     __asm__ volatile("sync" ::: "memory");
     vt[slot].src = src;
-    vt[slot].off = vt_head;
+    vt[slot].off = vram_tex_head;
     vt[slot].size = sz;
-    vt[slot].frame = st_frames;
-    vt_head += sz;
-    vt_copies++;
-    vt_bytes += sz;
+    vt[slot].frame = stat_frames;
+    vram_tex_head += sz;
+    vram_tex_copies++;
+    vram_tex_bytes += sz;
     return dst;
 }
 /* the GE needs 16-byte aligned texels: an unaligned src is only good for a VRAM copy (callers treat p == src as "not
@@ -320,7 +322,7 @@ static const u8 *vram_tex(const u8 *src, u32 size) { return vram_tex_any(src, si
  * the VRAM textures. */
 #define MIP_SALT 0x3A1F00D5u
 /* off: dev_47 GE wait -1 ms only, textures blurrier vs the GameCube */
-static int mip_on;
+static int mipmaps_on;
 typedef struct {
     const u8 *img;
     u16 w, h;
@@ -402,9 +404,9 @@ static void t4_reset(void)
     }
     memset(t4_tex, 0, sizeof t4_tex);
 }
-#define T4_KEEP 16384
-static void *t4_keep[T4_KEEP];
-static int t4_nkeep;
+#define T4_OLD_PALETTES 16384
+static void *t4_old_palettes[T4_OLD_PALETTES];
+static int t4_old_palette_count;
 static const T4Tex *t4_find(const TexObj *t)
 {
     T4Tex *set = &t4_tex[((u32)t->img >> 5 ^ t->w * 7) % 64 * 4], *e = 0;
@@ -423,16 +425,16 @@ static const T4Tex *t4_find(const TexObj *t)
         /* the palette cache is 4-way: an evicted palette is still referenced by native draw fragments (their CLUT load
          * reads it when the GE runs them), so it lives until the fragments go (nr_flush). Leon's garbled colours. */
         if (e->pal) {
-            if (t4_nkeep < T4_KEEP) {
-                t4_keep[t4_nkeep++] = e->pal;
+            if (t4_old_palette_count < T4_OLD_PALETTES) {
+                t4_old_palettes[t4_old_palette_count++] = e->pal;
             } else {
                 free_late(e->pal);
             }
         }
         /* referenced by fragments like the palette */
         if (e->mpram) {
-            if (t4_nkeep < T4_KEEP) {
-                t4_keep[t4_nkeep++] = (void *)e->mp;
+            if (t4_old_palette_count < T4_OLD_PALETTES) {
+                t4_old_palettes[t4_old_palette_count++] = (void *)e->mp;
             } else {
                 free_late((void *)e->mp);
             }
@@ -498,7 +500,7 @@ static const T4Tex *t4_find(const TexObj *t)
     e->used = ++tex_tick;
     return e;
 }
-static u32 tex_census[16][2]; /* binds by psm, [1] = with mip levels (CLUT4/8 census; nr.h logs it) */
+static u32 tex_census[16][2]; /* binds by psm, [1] = with mip levels (CLUT4/8 census; gx/model_renderer.inl logs it) */
 #define TEX_CENSUS(p, l) (tex_census[(p) & 15][(l) > 1]++)
 static int tex_bind_native(const TexObj *t)
 {
@@ -521,8 +523,8 @@ static int tex_bind_native(const TexObj *t)
                 tex_img(i, t->w >> i, t->h >> i, t->w >> i, p);
                 p += ((u32)t->w >> i) * ((u32)t->h >> i) / 2;
             }
-            bound_lv = nl;
-            bound_mf = nl > 1;
+            bound_mip_levels = nl;
+            bound_mip_filter = nl > 1;
             TEX_CENSUS(GU_PSM_T4, nl);
             return 1;
         }
@@ -569,7 +571,8 @@ static int tex_bind_native(const TexObj *t)
     for (int i = 1; i < lv; i++) {
         tex_img(i, L[i].w, L[i].h, L[i].pw, base + L[i].off);
     }
-    if (lv == 1 && t->fmt == 14 && t->w >= 16 && t->h >= 16 && !(t->w & (t->w - 1)) && !(t->h & (t->h - 1)) && mip_on) {
+    if (lv == 1 && t->fmt == 14 && t->w >= 16 && t->h >= 16 && !(t->w & (t->w - 1)) && !(t->h & (t->h - 1)) &&
+        mipmaps_on) {
         const u8 *p;
         int nl = mip_find(t, &p);
         for (int i = 1; i < nl; i++) {
@@ -580,9 +583,9 @@ static int tex_bind_native(const TexObj *t)
             lv = nl;
         }
     }
-    bound_lv = lv;
+    bound_mip_levels = lv;
     /* gecycle 8: DXT1 sampled as swizzled T4 (same bytes and size, no DXT decode): format probe */
-    if (gem == 8 && ge_fixed && n.psm == GU_PSM_DXT1) {
+    if (ge_probe_mode == 8 && ge_probe_fixed && n.psm == GU_PSM_DXT1) {
         static u16
             __attribute__((aligned(16))) gray[16] = {0x0000, 0x1082, 0x2104, 0x3186, 0x4208, 0x528a, 0x630c, 0x738e,
                                                      0x8410, 0x9492, 0xa514, 0xb596, 0xc618, 0xd69a, 0xe71c, 0xffff};
@@ -592,7 +595,7 @@ static int tex_bind_native(const TexObj *t)
         ge_clut = gray;
         ge_tex_mode(GU_PSM_T4, 0, 1);
         tex_img(0, pow2(t->w), pow2(t->h), n.pw, base);
-        bound_lv = 1;
+        bound_mip_levels = 1;
         return 1;
     }
     ge_tex_mode(n.psm, lv - 1, n.swz);
@@ -643,7 +646,7 @@ static u32 tex_hash(const TexObj *t)
     if (t->key) {
         return t->key;
     }
-    st_texhash++;
+    stat_tex_hashes++;
     const u8 *g = gx_tile[t->fmt];
     u32 n = (t->w + g[0] - 1) / g[0] * g[0] * ((t->h + g[1] - 1) / g[1] * g[1]) * g[2] / 8, sig = n;
     u32 step = n >= 128 ? (n / 16) & ~3u : 4, k = n >= 128 ? 16 : n / 4;
@@ -672,11 +675,11 @@ static SideTex side_tex[NSIDE];
  * pair entry keeps its data until the cache reuses the slot, as on any miss. */
 static void tex_written_apply(void)
 {
-    typeof(tw_q[0]) r[16];
+    typeof(tex_written_queue[0]) r[16];
     int st = sceKernelCpuSuspendIntr();
-    int n = tw_n > 16 ? 1 : tw_n;
-    memcpy(r, tw_q, sizeof r);
-    tw_n = 0;
+    int n = tex_written_count > 16 ? 1 : tex_written_count;
+    memcpy(r, tex_written_queue, sizeof r);
+    tex_written_count = 0;
     sceKernelCpuResumeIntr(st);
     for (int j = 0; j < n; j++) {
         const u8 *a = r[j].p;
@@ -759,7 +762,7 @@ static int tex_bind_side(const TexObj *t)
     }
     ge_tex_mode(psm, 0, (int)e->blob[3]);
     tex_img(0, pow2(t->w), pow2(t->h), (int)e->blob[1], e->blob + 4);
-    bound_lv = 1;
+    bound_mip_levels = 1;
     TEX_CENSUS(psm, 1);
     return 1;
 }
@@ -829,8 +832,8 @@ static int tex_bind_pair(const TexObj *t, const TexObj *m)
             tex_img(lv, w >> lv, h >> lv, w >> lv, p);
             p += (u32)(w >> lv) * (u32)(h >> lv);
         }
-        bound_lv = nl;
-        bound_mf = nl > 1;
+        bound_mip_levels = nl;
+        bound_mip_filter = nl > 1;
         TEX_CENSUS(GU_PSM_T8, nl);
         return 1;
     }
@@ -853,7 +856,7 @@ static int tex_bind_pair(const TexObj *t, const TexObj *m)
         p += pw * ph;
     }
     ge_tex_mode(GU_PSM_DXT3, nl - 1, 0);
-    bound_lv = nl;
+    bound_mip_levels = nl;
     TEX_CENSUS(GU_PSM_DXT3, nl);
     return 1;
 }

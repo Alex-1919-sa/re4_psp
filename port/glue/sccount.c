@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include "glue.h"
 
-static u32 ss_sw, ss_idle_lo, ss_out; /* sceKernelReferSystemStatus at the last report */
+static u32 status_switches, status_idle_lo, status_out; /* sceKernelReferSystemStatus at the last report */
 static void sysstat_report(int frames)
 {
     SceKernelSystemStatus s;
@@ -20,14 +20,14 @@ static void sysstat_report(int frames)
     if (sceKernelReferSystemStatus(&s) < 0) {
         return;
     }
-    if (ss_sw) {
+    if (status_switches) {
         glue_log("sysstat: per frame %u thread switches, %u out of idle, idle %u us\n",
-                 (s.threadSwitchCount - ss_sw) / frames, (s.comesOutOfIdleCount - ss_out) / frames,
-                 (s.idleClocks.low - ss_idle_lo) / frames);
+                 (s.threadSwitchCount - status_switches) / frames, (s.comesOutOfIdleCount - status_out) / frames,
+                 (s.idleClocks.low - status_idle_lo) / frames);
     }
-    ss_sw = s.threadSwitchCount;
-    ss_out = s.comesOutOfIdleCount;
-    ss_idle_lo = s.idleClocks.low;
+    status_switches = s.threadSwitchCount;
+    status_out = s.comesOutOfIdleCount;
+    status_idle_lo = s.idleClocks.low;
 }
 
 #ifdef RE4_SCCOUNT
@@ -53,60 +53,60 @@ static const char *const sc_name[SC_N] = {
 #define SC_S(n) #n,
     SC_LIST(SC_S)};
 #define NRA 24
-static u32 sc_cnt[SC_N], sc_wb_bytes, sc_ra_lost[SC_N];
-static void *sc_ra[SC_N][NRA];
-static u32 sc_ran[SC_N][NRA];
+static u32 call_counts[SC_N], writeback_bytes, callers_lost[SC_N];
+static void *caller_addresses[SC_N][NRA];
+static u32 caller_counts[SC_N][NRA];
 static void sc_ra_add(int k, void *ra)
 {
     for (int i = 0; i < NRA; i++) {
-        if (sc_ra[k][i] == ra) {
-            sc_ran[k][i]++;
+        if (caller_addresses[k][i] == ra) {
+            caller_counts[k][i]++;
             return;
         }
-        if (!sc_ra[k][i]) {
-            sc_ra[k][i] = ra;
-            sc_ran[k][i] = 1;
+        if (!caller_addresses[k][i]) {
+            caller_addresses[k][i] = ra;
+            caller_counts[k][i] = 1;
             return;
         }
     }
-    sc_ra_lost[k]++;
+    callers_lost[k]++;
 }
 #define SC_W(n)                                                            \
     int __real_##n(int, int, int, int, int, int, int, int);                \
     int __wrap_##n(int a, int b, int c, int d, int e, int f, int g, int h) \
     {                                                                      \
         if (SC_##n == SC_sceKernelDcacheWritebackRange)                    \
-            sc_wb_bytes += (u32)b;                                         \
-        sc_cnt[SC_##n]++;                                                  \
+            writeback_bytes += (u32)b;                                     \
+        call_counts[SC_##n]++;                                             \
         sc_ra_add(SC_##n, __builtin_return_address(0));                    \
         return __real_##n(a, b, c, d, e, f, g, h);                         \
     }
 SC_LIST(SC_W)
 u64 __real_sceKernelGetSystemTimeWide(void);
-static u32 sc_wide;
+static u32 wide_time_calls;
 u64 __wrap_sceKernelGetSystemTimeWide(void)
 {
-    sc_wide++;
+    wide_time_calls++;
     return __real_sceKernelGetSystemTimeWide();
 }
 
 /* ---- kbench.txt: unit costs on this console (ns per call, best of 3 runs of N calls) ---- */
 #define REAL(n) ((int (*)(int, int, int, int, int, int, int, int))__real_##n)
 #define NOW() ((u32)__real_sceKernelGetSystemTimeLow(0, 0, 0, 0, 0, 0, 0, 0))
-static SceUID kb_a, kb_b;
-static volatile int kb_run;
+static SceUID bench_sema_a, bench_sema_b;
+static volatile int bench_running;
 static int kb_thread(SceSize s, void *p)
 {
     (void)s;
     (void)p;
-    while (kb_run) {
-        __real_sceKernelWaitSema(kb_a, 1, 0, 0, 0, 0, 0, 0);
-        __real_sceKernelSignalSema(kb_b, 1, 0, 0, 0, 0, 0, 0);
+    while (bench_running) {
+        __real_sceKernelWaitSema(bench_sema_a, 1, 0, 0, 0, 0, 0, 0);
+        __real_sceKernelSignalSema(bench_sema_b, 1, 0, 0, 0, 0, 0, 0);
     }
     return 0;
 }
 static u8 kb_buf[32768] __attribute__((aligned(64)));
-static void kbench(void)
+static void kernel_bench(void)
 {
     enum { N = 2000 };
     u32 best[16];
@@ -160,27 +160,27 @@ static void kbench(void)
         });
         sceKernelDeleteLwMutex(&m);
     }
-    kb_a = sceKernelCreateSema("kb_a", 0, 0, 1, 0);
-    kb_b = sceKernelCreateSema("kb_b", 0, 0, 1, 0);
+    bench_sema_a = sceKernelCreateSema("kb_a", 0, 0, 1, 0);
+    bench_sema_b = sceKernelCreateSema("kb_b", 0, 0, 1, 0);
     KB("SignalSema no waiter + WaitSema", {
-        __real_sceKernelSignalSema(kb_a, 1, 0, 0, 0, 0, 0, 0);
-        __real_sceKernelWaitSema(kb_a, 1, 0, 0, 0, 0, 0, 0);
+        __real_sceKernelSignalSema(bench_sema_a, 1, 0, 0, 0, 0, 0, 0);
+        __real_sceKernelWaitSema(bench_sema_a, 1, 0, 0, 0, 0, 0, 0);
     });
     KB("DelayThread(0)", __real_sceKernelDelayThread(0, 0, 0, 0, 0, 0, 0, 0));
-    kb_run = 1;
+    bench_running = 1;
     /* above every game thread */
     SceUID t = sceKernelCreateThread("kb_pong", kb_thread, 0x0F, 4096, PSP_THREAD_ATTR_USER, 0);
     sceKernelStartThread(t, 0, 0);
     KB("sema ping-pong (2 switches)", {
-        __real_sceKernelSignalSema(kb_a, 1, 0, 0, 0, 0, 0, 0);
-        __real_sceKernelWaitSema(kb_b, 1, 0, 0, 0, 0, 0, 0);
+        __real_sceKernelSignalSema(bench_sema_a, 1, 0, 0, 0, 0, 0, 0);
+        __real_sceKernelWaitSema(bench_sema_b, 1, 0, 0, 0, 0, 0, 0);
     });
-    kb_run = 0;
-    __real_sceKernelSignalSema(kb_a, 1, 0, 0, 0, 0, 0, 0);
+    bench_running = 0;
+    __real_sceKernelSignalSema(bench_sema_a, 1, 0, 0, 0, 0, 0, 0);
     sceKernelDelayThread(1000);
     sceKernelDeleteThread(t);
-    sceKernelDeleteSema(kb_a);
-    sceKernelDeleteSema(kb_b);
+    sceKernelDeleteSema(bench_sema_a);
+    sceKernelDeleteSema(bench_sema_b);
     {
         u32 b_ = ~0u;
         for (int r = 0; r < 3; r++) {
@@ -209,49 +209,51 @@ void glue_sc_report(int frames)
         glue_log("sc: module base: glue_sc_report at %p\n", (void *)glue_sc_report);
         char pb[160];
         if (glue_switch_present("kbench.txt")) {
-            kbench();
+            kernel_bench();
         }
         for (int i = 0; i < SC_N; i++) {
-            sc_cnt[i] = 0;
-            sc_ra_lost[i] = 0;
-            memset(sc_ra[i], 0, sizeof sc_ra[i]);
-            memset(sc_ran[i], 0, sizeof sc_ran[i]);
+            call_counts[i] = 0;
+            callers_lost[i] = 0;
+            memset(caller_addresses[i], 0, sizeof caller_addresses[i]);
+            memset(caller_counts[i], 0, sizeof caller_counts[i]);
         }
-        sc_wb_bytes = sc_wide = 0;
+        writeback_bytes = wide_time_calls = 0;
         sysstat_report(frames);
         return;
     }
     sysstat_report(frames);
-    u32 tot = sc_wide;
+    u32 tot = wide_time_calls;
     for (int i = 0; i < SC_N; i++) {
-        tot += sc_cnt[i];
+        tot += call_counts[i];
     }
     glue_log("sc: per frame %u calls:", tot / frames);
     for (int i = 0; i < SC_N; i++) {
-        if (sc_cnt[i] >= (u32)frames / 4) {
-            glue_log(" %s %u.%u", sc_name[i] + 3, sc_cnt[i] / frames, sc_cnt[i] * 10 / frames % 10);
+        if (call_counts[i] >= (u32)frames / 4) {
+            glue_log(" %s %u.%u", sc_name[i] + 3, call_counts[i] / frames, call_counts[i] * 10 / frames % 10);
         }
     }
-    glue_log(" | writeback %u KB/frame | GetSystemTimeWide %u\n", sc_wb_bytes / frames >> 10, sc_wide / frames);
+    glue_log(" | writeback %u KB/frame | GetSystemTimeWide %u\n", writeback_bytes / frames >> 10,
+             wide_time_calls / frames);
     for (int k = 0; k < SC_N; k++) {
-        if (sc_cnt[k] < (u32)frames / 4) {
+        if (call_counts[k] < (u32)frames / 4) {
             continue;
         }
         glue_log("sccall %s:", sc_name[k] + 3);
-        for (int i = 0; i < NRA && sc_ra[k][i]; i++) {
-            if (sc_ran[k][i] * 10 >= (u32)frames) {
-                glue_log(" %p:%u.%u", sc_ra[k][i], sc_ran[k][i] / frames, sc_ran[k][i] * 10 / frames % 10);
+        for (int i = 0; i < NRA && caller_addresses[k][i]; i++) {
+            if (caller_counts[k][i] * 10 >= (u32)frames) {
+                glue_log(" %p:%u.%u", caller_addresses[k][i], caller_counts[k][i] / frames,
+                         caller_counts[k][i] * 10 / frames % 10);
             }
         }
-        glue_log(sc_ra_lost[k] ? " lost %u\n" : "\n", sc_ra_lost[k] / frames);
+        glue_log(callers_lost[k] ? " lost %u\n" : "\n", callers_lost[k] / frames);
     }
     for (int i = 0; i < SC_N; i++) {
-        sc_cnt[i] = 0;
-        sc_ra_lost[i] = 0;
-        memset(sc_ra[i], 0, sizeof sc_ra[i]);
-        memset(sc_ran[i], 0, sizeof sc_ran[i]);
+        call_counts[i] = 0;
+        callers_lost[i] = 0;
+        memset(caller_addresses[i], 0, sizeof caller_addresses[i]);
+        memset(caller_counts[i], 0, sizeof caller_counts[i]);
     }
-    sc_wb_bytes = sc_wide = 0;
+    writeback_bytes = wide_time_calls = 0;
 }
 #else
 void glue_sc_report(int frames) { sysstat_report(frames); }

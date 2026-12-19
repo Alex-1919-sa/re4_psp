@@ -1,0 +1,207 @@
+/* render_options.inl: triangle budget per frame and the renderer's switch files. Part of gx.c. */
+/* trans.cpp NatModelRender, per model info: view and model matrices (GX 3x4), the info's texture set, material colour
+ * (RGBA bytes), the TEV colour scale index (0 x1, 1 x2, 2 x4), the GE bone palette of a skinned instance (0: rigid). 1
+ * = drawn. */
+
+/* Triangle budget (user rule: never more than 50k triangles on screen). The previous frame's native triangle count
+ * steers the scale: over the budget it shrinks (at most 10 % a frame), under 90 % it grows back 2 % a frame while the
+ * frame makes 30 fps. the scale no longer cuts big parts (ground, buildings): with full meshes the near geometry
+ * dominates, the scale fell to 0.24 and the far ground went missing (fog-coloured holes) for ~15 % fewer triangles. It
+ * now moves only the far-list switch (dl_lod_dist: parts past it draw their coarse idx_lod). */
+#define NR_TRI_BUDGET 48000u
+static f32 nr_lod_base;
+static void nr_budget_frame(void)
+{
+    if (nr_budget_frame_no == stat_frames) {
+        return;
+    }
+    if (nr_lod_base == 0.0f) {
+        nr_lod_base = dl_lod_dist;
+    }
+    /* farscale.txt: a fixed scale (A/B: the CPU cost of the draw distance) */
+    if (nr_far_scale_pinned > 0.0f) {
+        nr_far_scale = nr_far_scale_pinned;
+    }
+    u32 last = nr_frame_tri_total;
+    nr_budget_frame_no = stat_frames;
+    nr_frame_tri_total = 0;
+    if (last > nr_budget_peak) {
+        nr_budget_peak = last;
+    }
+    if (nr_far_scale_pinned > 0.0f) {
+        if (last > NR_TRI_BUDGET) {
+            nr_budget_over++;
+        }
+    } else if (last > NR_TRI_BUDGET) {
+        nr_budget_over++;
+        f32 f = sqrtf((f32)NR_TRI_BUDGET * 0.95f / (f32)last);
+        nr_far_scale *= f < 0.9f ? 0.9f : f;
+        if (nr_far_scale < 0.1f) {
+            nr_far_scale = 0.1f;
+        }
+    } else if (last < NR_TRI_BUDGET / 10 * 9 && nr_far_scale < 1.0f && swap_dt_us <= 34000) {
+        nr_far_scale *= 1.02f;
+        if (nr_far_scale > 1.0f) {
+            nr_far_scale = 1.0f;
+        }
+    }
+    /* no distance cull. Everything draws up to the game's fog end (past it the fog covers it; no fog:
+     * everything); the budget scale only moves the far-list switch (dl_lod_dist) nearer: far parts draw their low list.
+     * Tried the game's own far plane (VIEW::setFarPlane, village 70 m): 1 instance a frame fewer, no gain. */
+    f32 far = fog_on && fog_end > 0.0f ? fog_end : 1e9f;
+    static f32 scenery_boot = -1.0f;
+    if (scenery_boot < 0.0f) {
+        scenery_boot = glue_scenery_far;
+    }
+    if (re4_w1_on && !(re4_worldoff & 2) && fog_on && far > re4_w1_far) {
+        /* W1: draw distance cut to re4_w1_far under fog (fog_fit ends the fog there); the game's scenery models
+         * (trans.cpp kindid 2) past it get no batch, lights or draw. No fog (interiors): unchanged. worldoff 2: off */
+        far = re4_w1_far;
+        glue_scenery_far = scenery_boot > 0.0f && scenery_boot < far ? scenery_boot : far;
+    } else {
+        glue_scenery_far = scenery_boot;
+    }
+    dl_far = far;
+    /* small parts too: at 0.75 they vanished before the fog covered them */
+    dl_far_prop = far;
+    f32 lod = nr_lod_base * nr_far_scale;
+    dl_lod_dist = lod < 2000.0f ? 2000.0f : lod;
+    dl_lod2_dist = dl_lod_dist * 2.5f; /* far2 (super-low) follows the far switch */
+    /* fog ramp follows the cull distance */
+    if (fog_ge_end != (fog_end > dl_far && fog_ramp ? dl_far : fog_end)) {
+        fog_fit();
+        state_generation++;
+    }
+}
+
+/* nrvar.txt (two digits, A/B switches): first 1 = the old one-colour estimate for lit rigid parts, second 1 = the old
+ * prelit vertex colour path (no GE lighting for vertex-colour parts) */
+/* trans.cpp: the model being drawn is hidden by the occlusion bake (pvsdry.txt) */
+int nr_pvs_cur;
+static f32 nr_scenery_ratio_sq = 80.0f * 80.0f;
+/* trisdump.txt: the frame (decimal) whose draws are logged one per line */
+static u32 nr_dump_tris_frame;
+/* trisdump: this instance's parts at near / far / far2 / culled (skinned: [1] = LOD body) */
+static u32 nr_draw_level_parts[4], nr_small_hit;
+/* litprobe.txt (probe, dark scenes): 1 lighting off + white material, 2 colour x2 forced */
+static int nr_switches_loaded, nr_old_rigid, nr_old_vcol, nr_skip_shadow, nr_light_probe;
+static NR_COLD void nr_load_switches(void)
+{
+    nr_switches_loaded = 1;
+    char b[8];
+    if (glue_switch_text("nrvar.txt", b, sizeof b)) {
+        nr_old_rigid = b[0] == '1';
+        nr_old_vcol = b[1] == '1';
+        if (b[2] == '2') {
+            nr_lit_limit = 2;
+        }
+        nr_skip_shadow = b[3] == '1';
+        glue_log("nr: nrvar %d %d\n", nr_old_rigid, nr_old_vcol);
+    }
+    int f = glue_switch_open("bbdensity.txt");
+    if (f >= 0) {
+        char b[8] = {0};
+        sceIoRead(f, b, sizeof b - 1);
+        sceIoClose(f);
+        int keep = atoi(b);
+        if (keep >= 1 && keep <= 99) {
+            nr_billboard_density_keep = (u32)keep;
+            glue_log("nr: far static billboard density keep %u%%\n", nr_billboard_density_keep);
+        } else {
+            glue_log("nr: ignoring invalid bbdensity.txt value\n");
+        }
+    }
+    if (glue_switch_present("texnear.txt")) {
+        nr_nearest_filter = 1;
+        glue_log("nr: texnear probe: model textures nearest\n");
+    }
+    f = glue_switch_open("nostatic.txt");
+    if (f >= 0) {
+        char b = '1';
+        sceIoRead(f, &b, 1);
+        sceIoClose(f);
+        nr_nostatic = b == '2' ? 2 : 1;
+        glue_log("nr: nostatic probe %d\n", nr_nostatic);
+    }
+    f = glue_switch_open("litprobe.txt");
+    if (f >= 0) {
+        char b[4] = {0};
+        sceIoRead(f, b, 3);
+        sceIoClose(f);
+        nr_light_probe = b[0] - '0';
+        glue_log("nr: litprobe %d\n", nr_light_probe);
+    }
+    f = glue_switch_open("clipbox.txt");
+    if (f >= 0) {
+        char b = '1';
+        sceIoRead(f, &b, 1);
+        sceIoClose(f);
+        nr_clipbox_mode = b >= '0' && b <= '4' ? b - '0' : 1;
+        glue_log("clipbox: mode %d\n", nr_clipbox_mode);
+    }
+    if (glue_switch_present("nrclipstate.txt")) {
+        nr_clip_state_reuse = 1;
+        glue_log("nr: clipped rigid state reuse on (nrclipstate.txt)\n");
+    }
+    f = glue_switch_open("bbtexlist.txt");
+    if (f >= 0) {
+        char value[16] = {0};
+        sceIoRead(f, value, sizeof value - 1);
+        sceIoClose(f);
+        nr_billboard_texlist_frame = (u32)strtoul(value, NULL, 10);
+        glue_log("nr: cached billboard texture lists from frame %u\n", nr_billboard_texlist_frame);
+    }
+    nr_billboard_fast_frame = !gx_cpu_baseline && gx_perf_combo_frame == ~0u ? 0 : gx_perf_combo_frame;
+    f = glue_switch_open("bbfast.txt");
+    if (f >= 0) {
+        char value[16] = {0};
+        sceIoRead(f, value, sizeof value - 1);
+        sceIoClose(f);
+        nr_billboard_fast_frame = (u32)strtoul(value, NULL, 10);
+        glue_log("nr: billboard-only state setup from frame %u\n", nr_billboard_fast_frame);
+    }
+    f = glue_switch_open("bbrunstate.txt");
+    if (f >= 0) {
+        char value[24] = {0};
+        sceIoRead(f, value, sizeof value - 1);
+        sceIoClose(f);
+        char *end;
+        nr_billboard_run_state_pending = value[0] == '2' ? 2 : 1;
+        nr_billboard_run_state_frame = (u32)strtoul(value + 1, &end, 10);
+        if (end == value + 1) {
+            nr_billboard_run_state = nr_billboard_run_state_pending;
+            nr_billboard_run_state_pending = 0;
+        } else {
+            glue_log("nr: billboard run-state mode %d activates at frame %u\n", nr_billboard_run_state_pending,
+                     nr_billboard_run_state_frame);
+        }
+    }
+    f = glue_switch_open("rigidpacket.txt");
+    if (f >= 0) {
+        char b = '1';
+        sceIoRead(f, &b, 1);
+        sceIoClose(f);
+        nr_packet_mode = b == '2' ? 2 : 1;
+        glue_log("nr packet: mode %d\n", nr_packet_mode);
+    }
+    f = glue_switch_open("scenerypx.txt");
+    if (f >= 0) {
+        char b[8] = {0};
+        sceIoRead(f, b, sizeof b - 1);
+        sceIoClose(f);
+        int pixels = atoi(b);
+        if (pixels >= 4 && pixels <= 8) {
+            f32 ratio = 240.0f / pixels;
+            nr_scenery_ratio_sq = ratio * ratio;
+            glue_log("nr: far scenery threshold %d px\n", pixels);
+        }
+    }
+    f = glue_switch_open("trisdump.txt");
+    if (f >= 0) {
+        char b[12] = {0};
+        sceIoRead(f, b, 11);
+        sceIoClose(f);
+        nr_dump_tris_frame = (u32)atoi(b);
+        glue_log("nr: trisdump at frame %u\n", nr_dump_tris_frame);
+    }
+}

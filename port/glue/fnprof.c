@@ -47,7 +47,7 @@ typedef struct {
     u32 fn, cpu0, hook0;
 } Frame;
 
-static FnSlot fns[NF];
+static FnSlot functions[NF];
 static Edge edges[NE];
 /* last / hook_cyc: this thread's own counter snapshot and hook time (deltas across threads were garbage) */
 typedef struct {
@@ -57,16 +57,16 @@ typedef struct {
     u32 last[NC], hook_cyc;
     Frame stk[CDEPTH];
 } Ctx;
-static Ctx ctxs[NCTX];
-static int nctx, active, have_hw, lost, calls_only;
-static u32 hook_cyc_total, f0 = 0xFFFFFFFF, f1, nframes;
+static Ctx contexts[NCTX];
+static int context_count, active, have_hw, lost, calls_only;
+static u32 hook_cyc_total, first_frame = 0xFFFFFFFF, last_frame, nframes;
 /* word index in the profiler block: cpu cycles, stall internal, stall memory, stall COPz, stall VFPU, bus cycles,
  * uncached load, cached load, cached store, I-miss, D-miss, D-writeback. Verified with exact-count loops: cached
  * load/store, uncached load, D-miss, memory stall (~53 cycles per D-miss). COPz/VFPU stall read 0 in dependent
  * add.s / vmul.q loops (unverified). FPU/VFPU instruction counts are not in words 1..16. */
-static const u8 ci[NC] = {2, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15};
+static const u8 counter_index[NC] = {2, 3, 4, 5, 6, 8, 9, 11, 12, 13, 14, 15};
 
-static inline NOI void rd(u32 *c)
+static inline NOI void read_counters(u32 *c)
 {
     if (!have_hw) {
         memset(c, 0, NC * 4);
@@ -74,7 +74,7 @@ static inline NOI void rd(u32 *c)
     }
     volatile u32 *p = (volatile u32 *)0x5C400000;
     for (int i = 0; i < NC; i++) {
-        c[i] = p[ci[i]];
+        c[i] = p[counter_index[i]];
     }
 }
 
@@ -82,7 +82,7 @@ static NOI FnSlot *slot(u32 fn)
 {
     u32 h = (fn >> 2) * 2654435761u >> 20;
     for (int n = 0; n < NF; n++, h++) {
-        FnSlot *s = &fns[h & (NF - 1)];
+        FnSlot *s = &functions[h & (NF - 1)];
         if (s->fn == fn) {
             return s;
         }
@@ -92,7 +92,7 @@ static NOI FnSlot *slot(u32 fn)
         }
     }
     lost++;
-    return &fns[0];
+    return &functions[0];
 }
 
 static NOI void edge(u32 fn, u32 caller, u32 incl)
@@ -130,12 +130,12 @@ static NOI Ctx *ctx_find(void)
     if (!active) {
         return 0;
     }
-    for (int i = 0; i < nctx; i++) {
-        if (sp >= ctxs[i].lo && sp < ctxs[i].hi) {
-            return &ctxs[i];
+    for (int i = 0; i < context_count; i++) {
+        if (sp >= contexts[i].lo && sp < contexts[i].hi) {
+            return &contexts[i];
         }
     }
-    if (nctx >= NCTX) {
+    if (context_count >= NCTX) {
         return 0;
     }
     SceKernelThreadInfo ti;
@@ -148,19 +148,19 @@ static NOI Ctx *ctx_find(void)
     if (sp < lo || sp >= hi) {
         return 0;
     }
-    Ctx *c = &ctxs[nctx];
+    Ctx *c = &contexts[context_count];
     c->lo = lo;
     c->hi = hi;
-    c->root = nctx ? 1 + nctx : 1;
+    c->root = context_count ? 1 + context_count : 1;
     c->depth = 0;
     c->hook_cyc = 0;
-    rd(c->last);
+    read_counters(c->last);
     strncpy(c->name, ti.name, sizeof c->name - 1);
-    nctx++;
+    context_count++;
     return c;
 }
 
-static inline NOI void charge(Ctx *c, const u32 *now)
+static inline NOI void charge_time(Ctx *c, const u32 *now)
 {
     /* time outside any recorded function: the root id */
     FnSlot *s = slot(c->depth ? c->stk[(c->depth < CDEPTH ? c->depth : CDEPTH) - 1].fn : c->root);
@@ -177,8 +177,8 @@ NOI void __cyg_profile_func_enter(void *fn, void *site)
         return;
     }
     u32 now[NC];
-    rd(now);
-    charge(c, now);
+    read_counters(now);
+    charge_time(c, now);
     if (c->depth < CDEPTH) {
         c->stk[c->depth].fn = (u32)fn;
         c->stk[c->depth].cpu0 = now[CPUI];
@@ -186,7 +186,7 @@ NOI void __cyg_profile_func_enter(void *fn, void *site)
     }
     c->depth++;
     slot((u32)fn)->calls++;
-    rd(c->last);
+    read_counters(c->last);
     c->hook_cyc += c->last[CPUI] - now[CPUI];
     hook_cyc_total += c->last[CPUI] - now[CPUI];
 }
@@ -199,8 +199,8 @@ NOI void __cyg_profile_func_exit(void *fn, void *site)
         return;
     }
     u32 now[NC];
-    rd(now);
-    charge(c, now);
+    read_counters(now);
+    charge_time(c, now);
     if (c->depth > 0) {
         c->depth--;
         if (c->depth < CDEPTH) {
@@ -216,7 +216,7 @@ NOI void __cyg_profile_func_exit(void *fn, void *site)
             edge((u32)fn, c->depth ? c->stk[c->depth - 1].fn : c->root, incl);
         }
     }
-    rd(c->last);
+    read_counters(c->last);
     c->hook_cyc += c->last[CPUI] - now[CPUI];
     hook_cyc_total += c->last[CPUI] - now[CPUI];
 }
@@ -301,13 +301,13 @@ static NOI void fnprof_write(void)
     u32 anchor[8] = {(u32)&glue_fnprof_init}; /* the tool finds the load address from this */
     sceIoWrite(f, hdr, sizeof hdr);
     sceIoWrite(f, anchor, sizeof anchor);
-    sceIoWrite(f, fns, sizeof fns);
+    sceIoWrite(f, functions, sizeof functions);
     sceIoWrite(f, edges, sizeof edges);
-    u32 tn = (u32)nctx; /* tail: thread table {root id, name[28]} */
+    u32 tn = (u32)context_count; /* tail: thread table {root id, name[28]} */
     sceIoWrite(f, &tn, 4);
-    for (int i = 0; i < nctx; i++) {
-        sceIoWrite(f, &ctxs[i].root, 4);
-        sceIoWrite(f, ctxs[i].name, 28);
+    for (int i = 0; i < context_count; i++) {
+        sceIoWrite(f, &contexts[i].root, 4);
+        sceIoWrite(f, contexts[i].name, 28);
     }
     sceIoClose(f);
     glue_log("fnprof: wrote %s: %u frames, hw counters %d, lost %d, hook cycles %u\n", path, nframes, have_hw, lost,
@@ -330,11 +330,11 @@ NOI void glue_fnprof_init(void)
     unsigned a = 0, b = 0;
     char mode[8] = {0};
     if (sscanf(t, "%u %u %7s", &a, &b, mode) >= 2 && b > a) {
-        f0 = a;
-        f1 = b;
+        first_frame = a;
+        last_frame = b;
         calls_only = !strcmp(mode, "calls");
     }
-    glue_log("fnprof: frames %u..%u%s\n", f0, f1, calls_only ? " (calls only)" : "");
+    glue_log("fnprof: frames %u..%u%s\n", first_frame, last_frame, calls_only ? " (calls only)" : "");
 #endif
 }
 
@@ -347,16 +347,16 @@ NOI void glue_fnprof_frame(u32 frame)
     u32 flag = glue_prf_flag;
     /* start at F0 once cpusamp.prx has mapped the counters (it loads late; slow instrumented frames), or calls only
      * after 2400 frames of waiting; record F1 - F0 frames from there */
-    if (!started && frame >= f0 && (calls_only || flag == 0x31465250 || frame - f0 >= 2400)) {
+    if (!started && frame >= first_frame && (calls_only || flag == 0x31465250 || frame - first_frame >= 2400)) {
         started = 1;
-        f1 = frame + (f1 - f0);
+        last_frame = frame + (last_frame - first_frame);
         have_hw = !calls_only && flag == 0x31465250;
-        nctx = 0;
+        context_count = 0;
         active = 1;
         ctx_find(); /* ctx 0 = this (main) thread */
         glue_log("fnprof: start at frame %u, threads recorded by stack range, hw counters %d (flag %08x)\n", frame,
                  have_hw, flag);
-    } else if (active && frame >= f1) {
+    } else if (active && frame >= last_frame) {
         active = 0;
         fnprof_write();
     } else if (active) {

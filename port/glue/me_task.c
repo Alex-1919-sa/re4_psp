@@ -19,7 +19,7 @@
 
 static inline f32 pd(const f32 *pl, const f32 *p) { return pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] + pl[3]; }
 
-static void cv_get(MeCV *o, const u8 *vb, u32 v, int col, int nrm, int vs, int po, f32 k)
+static void clip_vertex_read(MeCV *o, const u8 *vb, u32 v, int col, int nrm, int vs, int po, f32 k)
 {
     const u8 *q = vb + v * vs;
     const s16 *ps = (const s16 *)(q + po);
@@ -40,7 +40,7 @@ static void cv_get(MeCV *o, const u8 *vb, u32 v, int col, int nrm, int vs, int p
     }
 }
 
-static void cv_put(u8 *q, const MeCV *o, int col, int nrm, int vs, int po, f32 k)
+static void clip_vertex_write(u8 *q, const MeCV *o, int col, int nrm, int vs, int po, f32 k)
 {
     for (int i = 0; i < vs; i++) {
         q[i] = 0;
@@ -67,7 +67,7 @@ static void cv_put(u8 *q, const MeCV *o, int col, int nrm, int vs, int po, f32 k
     }
 }
 
-static inline void cv_copy(MeCV *d, const MeCV *s)
+static inline void clip_vertex_copy(MeCV *d, const MeCV *s)
 {
     const u32 *a = (const u32 *)s;
     u32 *b = (u32 *)d;
@@ -184,7 +184,7 @@ void me_clip_run(MeClip *c)
         }
         int cnt = 3, cur = 0;
         for (int a = 0; a < 3; a++) {
-            cv_get(&poly[a], vb, ix[t + a], col, nrm, vs, po, k);
+            clip_vertex_read(&poly[a], vb, ix[t + a], col, nrm, vs, po, k);
         }
         /* Planes containing the original triangle only copy it. Start at
          * the first cut, then retain the original order for new vertices. */
@@ -196,7 +196,7 @@ void me_clip_run(MeClip *c)
                 const MeCV *A = &src[a], *B = a + 1 == cnt ? src : A + 1;
                 f32 db = pd(pl[q], B->p);
                 if (da >= 0.0f) {
-                    cv_copy(&dst[nc++], A);
+                    clip_vertex_copy(&dst[nc++], A);
                 }
                 if ((da >= 0.0f) != (db >= 0.0f)) {
                     f32 u = da / (da - db);
@@ -219,9 +219,9 @@ void me_clip_run(MeClip *c)
         }
         MeCV *res = poly + cur * 10;
         for (int a = 1; a + 1 < cnt; a++) {
-            cv_put(nv + (nn++) * vs, &res[0], col, nrm, vs, po, k);
-            cv_put(nv + (nn++) * vs, &res[a], col, nrm, vs, po, k);
-            cv_put(nv + (nn++) * vs, &res[a + 1], col, nrm, vs, po, k);
+            clip_vertex_write(nv + (nn++) * vs, &res[0], col, nrm, vs, po, k);
+            clip_vertex_write(nv + (nn++) * vs, &res[a], col, nrm, vs, po, k);
+            clip_vertex_write(nv + (nn++) * vs, &res[a + 1], col, nrm, vs, po, k);
         }
     }
     c->nk = nk;
@@ -328,7 +328,7 @@ void me_job_run(MeJob *j, u32 *cursor, u8 *const *arena)
  * the click). */
 static const s32 VF0[5] = {0, 60, 115, 98, 122}, VF1[5] = {0, 0, -52, -55, -60};
 
-static s32 mix_dec(MeVoiceSt *s, u32 me, u32 loop)
+static s32 decode_voice_block(MeVoiceSt *s, u32 me, u32 loop)
 {
     if (s->end) {
         return 0;
@@ -422,7 +422,7 @@ static void mus_frame(MeMusSt *s, const MeMusIn *in, u32 me)
     s->rd++;
 }
 
-static void mus_run(const MeMixJob *j)
+static void mix_music(const MeMixJob *j)
 {
     const u32 n = j->n;
     for (u32 i = 0; i < j->nmus; i++) {
@@ -482,8 +482,8 @@ void me_mix_run(const MeMixJob *j)
             if (me && ((u32)s->fp & 63)) {
                 meCoreDcacheInvalidateRange((void *)((u32)s->fp & ~63u), 64);
             }
-            s->cur = mix_dec(s, me, in->loop);
-            s->nxt = mix_dec(s, me, in->loop);
+            s->cur = decode_voice_block(s, me, in->loop);
+            s->nxt = decode_voice_block(s, me, in->loop);
         }
         if (s->phase && in->off) {
             s->phase = 3;
@@ -512,7 +512,7 @@ void me_mix_run(const MeMixJob *j)
                     acc[2 * k + 1] += (x * vr) >> 12;
                     for (frac += pitch; frac >= 0x1000; frac -= 0x1000) {
                         cur = nxt;
-                        nxt = mix_dec(s, me, loop);
+                        nxt = decode_voice_block(s, me, loop);
                     }
                     if (s->end && cur == 0 && nxt == 0) {
                         ph = 0;
@@ -541,7 +541,7 @@ void me_mix_run(const MeMixJob *j)
                     acc[2 * k + 1] += (x * vr) >> 12;
                     for (frac += pitch; frac >= 0x1000; frac -= 0x1000) {
                         cur = nxt;
-                        nxt = mix_dec(s, me, loop);
+                        nxt = decode_voice_block(s, me, loop);
                     }
                     if (s->end && cur == 0 && nxt == 0) {
                         ph = 0;
@@ -565,7 +565,7 @@ void me_mix_run(const MeMixJob *j)
         }
     }
     if (j->nmus) {
-        mus_run(j);
+        mix_music(j);
     }
 }
 
@@ -579,13 +579,13 @@ static u32 me_cursor[16] __attribute__((aligned(64)));
 /* ~0.25 ms each: the firmware's SAS/ATRAC calls wait for the task */
 #define ME_JOBS_PER_TASK 3
 
-static inline void inv(const void *p, u32 n)
+static inline void dcache_invalidate(const void *p, u32 n)
 {
     if (n) {
         meCoreDcacheInvalidateRange((void *)((u32)p & ~63u), (((u32)p & 63u) + n + 63u) & ~63u);
     }
 }
-static inline void wb(const void *p, u32 n)
+static inline void dcache_writeback(const void *p, u32 n)
 {
     if (n) {
         meCoreDcacheWritebackRange((void *)((u32)p & ~63u), (((u32)p & 63u) + n + 63u) & ~63u);
@@ -630,26 +630,26 @@ static int me_pass_mix(MeCtl *ctl)
     int did = 0;
     MeMix *mx = ctl->mix;
     if (mx) { /* the sound mix first: the audio thread waits for it */
-        inv(mx, sizeof *mx);
+        dcache_invalidate(mx, sizeof *mx);
         if (mx->req != mx->done &&
             !(me_addr_ok(mx->job.out, mx->job.n * 4) && me_addr_ok(mx->job.st, mx->job.nv * sizeof *mx->job.st) &&
               (!mx->job.nmus || me_addr_ok(mx->job.mus_st, mx->job.nmus * sizeof *mx->job.mus_st)))) {
             /* bad mix request: served empty, the CPU's timeout path does not fire */
             ctl->bad++;
             mx->done = mx->req;
-            wb((const void *)&mx->done, 64);
+            dcache_writeback((const void *)&mx->done, 64);
         } else if (mx->req != mx->done) {
             const MeMixJob *mj = &mx->job;
-            inv(mj->in, mj->nv * sizeof *mj->in);
-            inv(mj->st, mj->nv * sizeof *mj->st);
-            inv(mj->mus_in, mj->nmus * sizeof *mj->mus_in);
-            inv(mj->mus_st, mj->nmus * sizeof *mj->mus_st);
+            dcache_invalidate(mj->in, mj->nv * sizeof *mj->in);
+            dcache_invalidate(mj->st, mj->nv * sizeof *mj->st);
+            dcache_invalidate(mj->mus_in, mj->nmus * sizeof *mj->mus_in);
+            dcache_invalidate(mj->mus_st, mj->nmus * sizeof *mj->mus_st);
             me_mix_run(mj);
-            wb(mj->st, mj->nv * sizeof *mj->st);
-            wb(mj->mus_st, mj->nmus * sizeof *mj->mus_st);
-            wb(mj->out, mj->n * 4);
+            dcache_writeback(mj->st, mj->nv * sizeof *mj->st);
+            dcache_writeback(mj->mus_st, mj->nmus * sizeof *mj->mus_st);
+            dcache_writeback(mj->out, mj->n * 4);
             mx->done = mx->req;
-            wb((const void *)&mx->done, 64);
+            dcache_writeback((const void *)&mx->done, 64);
             ctl->mixes++;
             did = 1;
         }
@@ -657,9 +657,9 @@ static int me_pass_mix(MeCtl *ctl)
     return did;
 }
 
-static int me_pass(MeCtl *ctl, int max)
+static int run_pending_jobs(MeCtl *ctl, int max)
 {
-    inv(ctl, sizeof *ctl);
+    dcache_invalidate(ctl, sizeof *ctl);
     int did = me_pass_mix(ctl);
     u32 rd = ctl->rd, wr = ctl->wr;
     for (int n = 0; rd != wr && n < max; n++) {
@@ -668,7 +668,7 @@ static int me_pass(MeCtl *ctl, int max)
         if (n && !(ctl->flags & ME_CTL_MIX_BATCH)) {
             MeMix *mx = ctl->mix;
             if (mx) {
-                inv(mx, sizeof *mx);
+                dcache_invalidate(mx, sizeof *mx);
                 if (mx->req != mx->done && me_pass_mix(ctl)) {
                     ctl->mix_between++;
                 }
@@ -676,81 +676,81 @@ static int me_pass(MeCtl *ctl, int max)
         }
         did = 1;
         MeJob *j = &ctl->jobs[rd % ME_RING];
-        inv(j, sizeof *j);
+        dcache_invalidate(j, sizeof *j);
         /* skipped and counted (the CPU logs ctl->bad); a clip job's sublist (if it is valid) returns at once */
         if (!me_job_ok(ctl, j)) {
             ctl->bad++;
             if (j->kind == ME_JOB_CLIP && me_addr_ok(j->sub, 4)) {
                 j->sub[0] = 0x0Bu << 24;
-                wb(j->sub, 4);
+                dcache_writeback(j->sub, 4);
             }
         } else if (j->kind == ME_JOB_CLIP) {
             MeClip *c = &j->c;
-            inv(c->vb, c->nv * (u32)c->vs);
-            inv(c->ix, c->ni * 2);
+            dcache_invalidate(c->vb, c->nv * (u32)c->vs);
+            dcache_invalidate(c->ix, c->ni * 2);
             c->oc = me_oc;
             c->poly = me_poly;
             me_job_run(j, me_cursor, ctl->arena);
             if (c->keep) {
-                wb(c->keep, c->nk * 2);
+                dcache_writeback(c->keep, c->nk * 2);
             }
             if (c->out) {
-                wb(c->out, c->nn * (u32)c->vs);
+                dcache_writeback(c->out, c->nn * (u32)c->vs);
             }
-            wb(j->sub, ME_SUB_WORDS * 4);
-            wb(j, sizeof *j);
+            dcache_writeback(j->sub, ME_SUB_WORDS * 4);
+            dcache_writeback(j, sizeof *j);
         } else if (j->kind == ME_JOB_SAT) {
             MeSatBatch *batch = j->sat;
-            inv(batch, offsetof(MeSatBatch, node));
+            dcache_invalidate(batch, offsetof(MeSatBatch, node));
             if (batch->nodeCount <= SAT_BATCH_NODES && batch->regionCount <= SAT_BATCH_REGIONS) {
-                inv(batch->node, batch->nodeCount * sizeof *batch->node);
+                dcache_invalidate(batch->node, batch->nodeCount * sizeof *batch->node);
                 for (u32 i = 0; i < batch->regionCount; ++i) {
                     me_sat_candidates(batch, i);
                 }
-                wb(batch->next, batch->regionCount * sizeof *batch->next);
+                dcache_writeback(batch->next, batch->regionCount * sizeof *batch->next);
                 __asm__ volatile("sync" ::: "memory");
                 batch->done = batch->ticket;
-                wb(&batch->done, 64);
+                dcache_writeback(&batch->done, 64);
             } else {
                 ctl->bad++;
             }
         } else if (j->kind == ME_JOB_OT) {
             MeOtBatch *batch = j->ot;
-            inv(batch, sizeof *batch);
+            dcache_invalidate(batch, sizeof *batch);
             if (batch->count <= OT_BATCH_MAX && batch->bucketCount > 0 && batch->bucketCount < OT_BATCH_CULLED) {
                 for (u32 i = 0; i < batch->count; ++i) {
                     batch->bucket[i] = me_ot_bucket(batch, i);
                 }
-                wb(batch->bucket, sizeof batch->bucket);
+                dcache_writeback(batch->bucket, sizeof batch->bucket);
                 __asm__ volatile("sync" ::: "memory");
                 batch->done = batch->ticket;
-                wb(&batch->done, 64);
+                dcache_writeback(&batch->done, 64);
             } else {
                 ctl->bad++;
             }
         } else if (j->kind == ME_JOB_ROUTE) {
             MeRouteBatch *batch = j->route;
-            inv(batch, sizeof *batch);
+            dcache_invalidate(batch, sizeof *batch);
             if (batch->pointCount <= ROUTE_BATCH_POINTS && batch->queryCount <= ROUTE_BATCH_QUERIES) {
                 for (u32 i = 0; i < batch->queryCount; ++i) {
                     me_route_rank(batch->points, batch->pointCount, &batch->queries[i], batch->result[i]);
                 }
-                wb(batch->result, sizeof batch->result);
+                dcache_writeback(batch->result, sizeof batch->result);
                 __asm__ volatile("sync" ::: "memory");
                 batch->done = batch->ticket;
-                wb(&batch->done, 64);
+                dcache_writeback(&batch->done, 64);
             } else {
                 ctl->bad++;
             }
         } else if (j->kind == ME_JOB_OCCL) {
-            inv(j->o.src, OCCL_W * OCCL_H * 4);
+            dcache_invalidate(j->o.src, OCCL_W * OCCL_H * 4);
             me_occl_run(&j->o);
-            wb(j->o.dst, OCCL_PYR);
+            dcache_writeback(j->o.dst, OCCL_PYR);
             *j->o.done = j->o.stamp;
-            wb(j->o.done, 4);
+            dcache_writeback(j->o.done, 4);
         } else if (j->kind == ME_JOB_BONE_PROBE || j->kind == ME_JOB_BLEND_PROBE) {
-            inv(j->bones.mat, j->bones.count * sizeof *j->bones.mat);
-            inv(j->bones.words, j->bones.count * sizeof *j->bones.words);
+            dcache_invalidate(j->bones.mat, j->bones.count * sizeof *j->bones.mat);
+            dcache_invalidate(j->bones.words, j->bones.count * sizeof *j->bones.words);
             for (u32 i = 0; i < j->bones.count; ++i) {
                 if (j->kind == ME_JOB_BONE_PROBE) {
                     re4_pack_bone_words(j->bones.mat[i], j->bones.words[i], i, j->bones.scale);
@@ -770,21 +770,21 @@ static int me_pass(MeCtl *ctl, int max)
                 }
                 re4_pack_bone_words(m, j->bones.words[i], i, j->bones.scale);
             }
-            wb(j->bones.words, j->bones.count * sizeof *j->bones.words);
+            dcache_writeback(j->bones.words, j->bones.count * sizeof *j->bones.words);
         }
         rd++;
         ctl->rd = rd;
         ctl->nkern++;
-        wb((const void *)&ctl->rd, 64);
+        dcache_writeback((const void *)&ctl->rd, 64);
     }
     return did;
 }
 
 MIST_TASK(me_task, index, param, {
     MeCtl *ctl = (MeCtl *)param;
-    me_pass(ctl, ME_JOBS_PER_TASK);
+    run_pending_jobs(ctl, ME_JOBS_PER_TASK);
     ctl->ntask++;
-    wb((const void *)&ctl->rd, 64);
+    dcache_writeback((const void *)&ctl->rd, 64);
 });
 
 /* ME worker (default; mist.txt = off): the ME runs this loop from the reset vector (psp-media-engine-custom-core)
@@ -794,9 +794,9 @@ void me_worker_loop(MeCtl *ctl)
 {
     u32 idle = 0;
     for (;;) {
-        if (!me_pass(ctl, 1 << 30)) {
+        if (!run_pending_jobs(ctl, 1 << 30)) {
             if (ctl->quit) {
-                break; /* inv in me_pass read it fresh */
+                break; /* inv in run_pending_jobs read it fresh */
             }
             /* ~2 us idle: fewer bus reads while the ring is empty */
             for (volatile int i = 0; i < 400; i++) {
@@ -804,13 +804,13 @@ void me_worker_loop(MeCtl *ctl)
             /* ME load probe (round 2): the CPU logs passes per second */
             if ((++idle & 63) == 0) {
                 ctl->idle = idle;
-                wb((const void *)&ctl->rd, 64);
+                dcache_writeback((const void *)&ctl->rd, 64);
             }
         } else {
             ctl->ntask++;
-            wb((const void *)&ctl->rd, 64);
+            dcache_writeback((const void *)&ctl->rd, 64);
         }
     }
     ctl->quit_ack = 1;
-    wb((const void *)&ctl->rd, 64);
+    dcache_writeback((const void *)&ctl->rd, 64);
 }

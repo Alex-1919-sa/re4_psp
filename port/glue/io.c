@@ -418,7 +418,7 @@ void glue_volatile_release(void)
 #define ARAM_PAGE (1u << 20)
 static u8 *aram_page[ARAM_SIZE / ARAM_PAGE];
 static u8 *vol_base; /* the volatile partition's first byte, 0 until locked */
-static int zero4k(const u8 *b)
+static int is_zero_4k(const u8 *b)
 {
     const u32 *w = (const u32 *)b;
     for (int i = 0; i < 1024; i++) {
@@ -438,7 +438,7 @@ void glue_aram_usage(void)
         }
         u32 nz = 0, last = 0;
         for (u32 o = 0; o < ARAM_PAGE; o += 4096) {
-            if (!zero4k(aram_page[pg] + o)) {
+            if (!is_zero_4k(aram_page[pg] + o)) {
                 nz++;
                 last = o + 4096;
             }

@@ -12,7 +12,7 @@ How it works in one paragraph: `prep.py` copies the decomp to `build/tree` with 
 it with psp-gcc (REL modules linked statically), and `link.py` links it with the SDK replacement in `port/glue` into
 `build/link/EBOOT.PBP`. The data is converted offline from the PS2 disc image alone (`port/tools/ps2build.sh`: `conv.py ps2` /
 ps2body.py, ps2bgm.py, ps2iso.py, ps2roominfo.py; no GameCube disc since 2026-12-17), little-endian, GE sidecars, GE textures, VAG sound, movies; the PSP reads it as is. Models draw through the native GE renderer
-(`port/glue/nr.h`); 2D, HUD, text and effects through `port/glue/ge_imm.h`.
+(`port/glue/gx/model_renderer.inl`); 2D, HUD, text and effects through `port/glue/ge_imm.h`.
 
 Quick start (details in "Build" below):
 
@@ -1508,6 +1508,21 @@ Suggested changes (only suggested; snd.c and the music player belong to others):
   0 underruns) and meoff (meoff.txt; mix served between ME jobs, ME idle counter `me: idle`, batched clip/palette
   writebacks -0.06 ms; measurement-only knockout bits 0x100-0x2000). ME load in combat 16-21 %. Game-side RENDER SETUP
   ~4.4 ms (foot shadow ceiling -0.66 ms), glue side ~14.6 ms. Notes: docs/agent_kern.md, docs/agent_meoff.md.
+
+## 2026-12-20: gx.c split, clear names
+
+- `gx.c` (5,600 lines) and `nr.h` (2,800 lines) are now 31 parts in `port/glue/gx/`, by topic. Still one compilation unit, so
+  nothing is lost to missing inlining. Map and naming rules: port/glue/README.md. `gx_tex.h` is `gx/texture_binding.inl`,
+  `gx_dl.h` `gx/model_geometry.inl`, `gx_imm.h` `gx/immediate_draw.inl`, `gedump.h` `gx/ge_list_dump.inl`; `nr.h` became
+  `gx/model_renderer.inl` and the `mesh_*`, `billboards`, `guard_band_clipper`, `foot_shadows` parts.
+- About 560 short names in port/glue renamed. Older entries use the old ones; the most frequent:
+  `nr_mesh` = `nr_find_mesh`, `nr_bbq` = `nr_billboard_queue`, `nr_shq` = `nr_shadow_queue`, `nr_part` = `nr_record_part`, `nr_frag` = `nr_record_fragments`, `nr_why` = `nr_reject_counts`, `nr_cm` = `nr_color_material_on`, `nr_sp` = `nr_clip_planes`, `dl_tab` = `geometry_table`, `dl_k2` = `dl_model_key`, `DlEnt` = `GeometryEntry`, `GeHead` = `GeometryHeader`, `SkHead` = `SkinHeader`, `sk_draw` = `skin_draw`, `vt_head` = `vram_tex_head`, `vg_head` = `vram_geometry_head`, `vp_used` = `vpool_used`, `gelist` = `ge_command_lists`, `posmtx` = `position_matrices`, `gview` = `camera_matrix`, `gmodel` = `model_matrix`, `sel_l` = `selected_lights`, `ge_l` = `ge_active_lights`, `ge_lit_set` = `ge_set_lights`, `nms_blend` = `model_state_blend`, `st_frames` = `stat_frames`, `st_tris` = `stat_tris`, `gem` = `ge_probe_mode`, `near_on` = `near_pass_on`, `band_now` = `letterbox_now`, `cp_off` = `efb_copy_vram_offset`, `gs_before` = `ge_step_before`, `gsig_emit` = `ge_mark_emit`, `gw_add` = `ge_wait_add`.
+- Checks: after the split the module was byte-identical; after the renames the code compiled without optimisation (-O0) is
+  identical in all files. With -O2 GCC breaks ties by name, so some registers differ in 15 of 228 functions of gx.c (same
+  length within one instruction).
+- Removed about 40 counters that nothing increased any more, and the switches `fpguard.txt` and `nofast.txt` without effect. The
+  log lines `gx: lists`, `gx: frame`, `prof (`, `prof skin`, `prof calls` are shorter; `prof hits` is gone.
+- r202 in PPSSPP: five pictures pixel-identical to the build before. Not measured on a PSP.
 
 ## 2026-12-19 (evening): strips, saves, prompts, converter
 

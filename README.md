@@ -173,8 +173,8 @@ Where to look for a change:
 | how the game plays | `decomp/src/game/`; enemies `decomp/src/em*`, weapons `decomp/src/wep*`, the player `pl*.cpp` |
 | one room, for example r205 | `decomp/src/st2/r205.cpp`: the first digit is the stage |
 | inventory, map, codec | `decomp/src/Sscrn/` |
-| how a 3D model is drawn | `port/glue/nr.h` |
-| text, HUD, effects on the screen | `port/glue/ge_imm.h`, `port/glue/gx_imm.h` |
+| how a 3D model is drawn | `port/glue/gx/model_renderer.inl`, `port/glue/gx/mesh_draw.inl` |
+| text, HUD, effects on the screen | `port/glue/ge_imm.h`, `port/glue/gx/immediate_draw.inl` |
 | the shape or texture of a converted model | `port/tools/gemodel.py`, `port/tools/texconv.py` |
 | buttons | `port/glue/io.c` |
 | sound, music | `port/glue/snd.c`, `port/glue/mus.c` |

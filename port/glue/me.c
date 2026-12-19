@@ -34,8 +34,8 @@ static u32 st_mix_n, st_mix_us, st_mix_max, st_mix_2ms, st_idle0, st_idle_t0;
 static MeCtl ctl;
 static MeJob jobs[ME_RING];
 static u32 subs[2][ME_SUBS][ME_SUB_WORDS] __attribute__((aligned(64)));
-static u32 *fence[ME_RING];
-static u32 harv; /* jobs whose results were read */
+static u32 *job_fences[ME_RING];
+static u32 harvested_jobs; /* jobs whose results were read */
 static int list_cur, frame_jobs, reset_pending;
 static int lock_on;
 static int clip_inputs_published;
@@ -43,12 +43,12 @@ static int coalesce_kicks;
 static u32 coalesce_kicks_frame = ~0u;
 extern u32 glue_frames_presented;
 static SceUID sema_lock = -1, sema_kick = -1;
-static MistTrigger trig = {MIST_SYSCALL_INDEX_13, &ctl};
-static MeMix mixc; /* the sound mixer request (snd.c through me_mix) */
+static MistTrigger mist_trigger = {MIST_SYSCALL_INDEX_13, &ctl};
+static MeMix mix_request; /* the sound mixer request (snd.c through me_mix) */
 static SceUID sema_mix = -1;
 /* last done serial signalled; first wait of a mix task (us) */
-static u32 mix_sig, mix_est;
-#define MIX_U ((volatile MeMix *)(0x40000000u | (u32) & mixc))
+static u32 mix_signalled, mix_wait_estimate_us;
+#define MIX_U ((volatile MeMix *)(0x40000000u | (u32) & mix_request))
 #define CTL_U ((volatile MeCtl *)(0x40000000u | (u32) & ctl))
 #define JOB_U(i_) ((volatile MeJob *)(0x40000000u | (u32) & jobs[(i_) % ME_RING]))
 
@@ -58,7 +58,8 @@ MeCV me_cpu_poly[20];
 static u32 cpu_cursor[2];
 
 /* stats, logged every 120 drains */
-static u32 st_ovf, st_jobs, st_tasks, st_busy, st_busy_max, st_drain, st_drain_max, st_full, st_frames;
+static u32 stat_overflow, stat_jobs, stat_tasks, stat_busy_us, stat_busy_max_us, stat_drain_us, stat_drain_max_us,
+    stat_queue_full, stat_frames;
 static u32 st_stall_clamps;
 static u32 st_publish_kicks, st_skipped_kicks;
 
@@ -87,16 +88,16 @@ void me_unlock(void)
 
 static void sync_mem(void) { __asm__ volatile("sync" ::: "memory"); }
 
-static void harvest(void)
+static void harvest_results(void)
 {
     u32 rd = me_mode == 1 ? CTL_U->rd : ctl.wr;
-    for (; harv != rd; harv++) {
-        volatile MeJob *j = me_mode == 1 ? JOB_U(harv) : (volatile MeJob *)&jobs[harv % ME_RING];
+    for (; harvested_jobs != rd; harvested_jobs++) {
+        volatile MeJob *j = me_mode == 1 ? JOB_U(harvested_jobs) : (volatile MeJob *)&jobs[harvested_jobs % ME_RING];
         if (j->kind != ME_JOB_CLIP) {
             continue;
         }
         if (!j->c.keep) {
-            st_ovf++;
+            stat_overflow++;
         }
         me_st_kept += j->c.nk / 3;
         me_st_new += j->c.nn / 3;
@@ -140,7 +141,7 @@ static void me_dead(const char *why)
         w[n] = 0x0Bu << 24;
     }
     sync_mem();
-    harv = ctl.wr;
+    harvested_jobs = ctl.wr;
     CTL_U->rd = ctl.wr;
     me_mode = 0;
 }
@@ -161,10 +162,10 @@ static int me_thread(SceSize a, void *p)
             }
             sceKernelWaitSema(sema_lock, 1, 0);
             u32 n0 = CTL_U->ntask, t0 = sceKernelGetSystemTimeLow(), dt = 0;
-            meEasyMistTrigger(&trig);
+            meEasyMistTrigger(&mist_trigger);
             /* the mix takes ~1 ms: no 50 us polls meanwhile */
-            if (mixp && mix_est) {
-                sceKernelDelayThread(mix_est);
+            if (mixp && mix_wait_estimate_us) {
+                sceKernelDelayThread(mix_wait_estimate_us);
             }
             while (CTL_U->ntask == n0) {
                 dt = sceKernelGetSystemTimeLow() - t0;
@@ -184,15 +185,15 @@ static int me_thread(SceSize a, void *p)
             dt = sceKernelGetSystemTimeLow() - t0;
             sceKernelSignalSema(sema_lock, 1);
             u32 d = MIX_U->done;
-            if (d != mix_sig) {
-                mix_sig = d;
-                mix_est = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000;
+            if (d != mix_signalled) {
+                mix_signalled = d;
+                mix_wait_estimate_us = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000;
                 sceKernelSignalSema(sema_mix, 1);
             }
-            st_tasks++;
-            st_busy += dt;
-            if (dt > st_busy_max) {
-                st_busy_max = dt;
+            stat_tasks++;
+            stat_busy_us += dt;
+            if (dt > stat_busy_max_us) {
+                stat_busy_max_us = dt;
             }
         }
     }
@@ -278,8 +279,8 @@ void me_init(void)
         coalesce_kicks_frame = (u32)strtoul(value, NULL, 10);
         glue_log("me: coalesced queue wakes from frame %u\n", coalesce_kicks_frame);
     }
-    ctl.mix = &mixc;
-    sceKernelDcacheWritebackInvalidateRange(&mixc, sizeof mixc);
+    ctl.mix = &mix_request;
+    sceKernelDcacheWritebackInvalidateRange(&mix_request, sizeof mix_request);
     ctl.jobs = jobs;
     ctl.arena[0] = gx_vpool_tail(0);
     ctl.arena[1] = gx_vpool_tail(1);
@@ -319,19 +320,19 @@ void me_init(void)
         }
         if (CTL_U->rd != 1) {
             me_mode = 2;
-            harv = ctl.wr;
+            harvested_jobs = ctl.wr;
             CTL_U->rd = ctl.wr;
             glue_log("me: worker ping timeout: jobs inline on the CPU\n");
             return;
         }
-        harv = 1;
+        harvested_jobs = 1;
         me_mode = 1;
         me_worker = 1;
         lock_on = 0;
         glue_log("me: worker loop on the ME (reset vector, table %d), boot + ping %u us\n", rc, (unsigned)dt);
         return;
     }
-    int rc = meEasyMistRegisterTrigger(&trig, (u32)me_task);
+    int rc = meEasyMistRegisterTrigger(&mist_trigger, (u32)me_task);
     if (rc < 0) {
         me_mode = 2;
         glue_log("me: MIST register %d: jobs inline on the CPU\n", rc);
@@ -374,13 +375,13 @@ void me_init(void)
     CTL_U->wr = 1;
     ctl.wr = 1;
     u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
-    meEasyMistTrigger(&trig);
+    meEasyMistTrigger(&mist_trigger);
     while (CTL_U->rd != 1 && (dt = sceKernelGetSystemTimeLow() - t0) < 50000) {
         sceKernelDelayThread(100);
     }
     if (CTL_U->rd != 1) {
         me_mode = 2;
-        harv = ctl.wr;
+        harvested_jobs = ctl.wr;
         CTL_U->rd = ctl.wr;
         glue_log("me: ping timeout: jobs inline on the CPU\n");
         return;
@@ -411,7 +412,7 @@ void me_init(void)
         glue_log("me: bone probe %u matrices, %u mismatches, %u us round trip, %u us CPU pack + compare\n",
                  BONE_PROBE_COUNT, mismatches, dt, sceKernelGetSystemTimeLow() - start);
     }
-    harv = 1;
+    harvested_jobs = 1;
     sema_lock = sceKernelCreateSema("re4_me_lock", 0, 1, 1, 0);
     sema_kick = sceKernelCreateSema("re4_me_kick", 0, 0, 100000, 0);
     sema_mix = sceKernelCreateSema("re4_me_mix", 0, 0, 1000, 0);
@@ -429,30 +430,30 @@ static u32 st_mix_timeout;
 void me_mix(const MeMixJob *j)
 {
     if (me_mode == 1) {
-        mixc.job = *j;
-        mixc.job.me = 1;
-        mixc.job.acc = mix_acc_me;
-        u32 r = mixc.req + 1;
-        mixc.req = r;
+        mix_request.job = *j;
+        mix_request.job.me = 1;
+        mix_request.job.acc = mix_acc_me;
+        u32 r = mix_request.req + 1;
+        mix_request.req = r;
         sceKernelDcacheWritebackRange(j->in, j->nv * sizeof *j->in);
         if (j->nmus) {
             sceKernelDcacheWritebackRange(j->mus_in, j->nmus * sizeof *j->mus_in);
         }
         sceKernelDcacheWritebackInvalidateRange(j->out, j->n * 4);
-        sceKernelDcacheWritebackRange(&mixc, 64);
+        sceKernelDcacheWritebackRange(&mix_request, 64);
         sync_mem();
         /* the ME polls the request: sleep for most of the mix, then poll */
         if (me_worker) {
             u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
-            if (mix_est) {
-                sceKernelDelayThread(mix_est);
+            if (mix_wait_estimate_us) {
+                sceKernelDelayThread(mix_wait_estimate_us);
             }
             while (MIX_U->done != r && (dt = sceKernelGetSystemTimeLow() - t0) < 100000) {
                 sceKernelDelayThread(100);
             }
             dt = sceKernelGetSystemTimeLow() - t0;
             if (MIX_U->done == r) {
-                mix_est = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000;
+                mix_wait_estimate_us = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000;
             }
             /* mix latency (request to done) */
             st_mix_n++;
@@ -508,11 +509,11 @@ u32 *me_clip_submit(const MeClip *c, u32 vt, int *slot)
     }
     /* W0 off: the old 32 / 32 */
     u32 cap = re4_worldoff & 1 ? 32 : ME_RING, scap = re4_worldoff & 1 ? 32 : ME_SUBS;
-    if (ctl.wr - harv >= cap) {
-        harvest();
+    if (ctl.wr - harvested_jobs >= cap) {
+        harvest_results();
     }
-    if (ctl.wr - harv >= cap || frame_jobs >= (int)scap) {
-        st_full++;
+    if (ctl.wr - harvested_jobs >= cap || frame_jobs >= (int)scap) {
+        stat_queue_full++;
         return 0;
     }
     MeJob *j = &jobs[ctl.wr % ME_RING];
@@ -570,16 +571,16 @@ static inline void publish_job(MeJob *job)
 
 void me_commit(int slot, u32 *f)
 {
-    st_jobs++;
+    stat_jobs++;
     if (me_mode == 2) {
         ctl.wr++;
-        harvest();
+        harvest_results();
         return;
     }
     if (me_mode != 1) {
         return;
     }
-    fence[slot] = (u32 *)((u32)f & ~0x40000000u);
+    job_fences[slot] = (u32 *)((u32)f & ~0x40000000u);
     publish_job(&jobs[slot]);
 }
 
@@ -590,10 +591,10 @@ int me_occl_submit(const MeOccl *o)
     if (!me_mode) {
         return 0;
     }
-    if (ctl.wr - harv >= ME_RING) {
-        harvest();
+    if (ctl.wr - harvested_jobs >= ME_RING) {
+        harvest_results();
     }
-    if (ctl.wr - harv >= ME_RING) {
+    if (ctl.wr - harvested_jobs >= ME_RING) {
         return 0;
     }
     int slot = (int)(ctl.wr % ME_RING);
@@ -611,10 +612,10 @@ int me_occl_submit(const MeOccl *o)
         sceKernelDcacheWritebackInvalidateRange(o->dst, OCCL_PYR);
         *(volatile u32 *)((u32)o->done | 0x40000000u) = o->stamp;
         ctl.wr++;
-        harvest();
+        harvest_results();
         return 1;
     }
-    fence[slot] = NULL; /* the GE list does not wait for this job */
+    job_fences[slot] = NULL; /* the GE list does not wait for this job */
     publish_job(j);
     return 1;
 }
@@ -651,10 +652,10 @@ int me_route_submit(MeRouteBatch *batch)
     if (me_mode == 1 && (s32)(CTL_U->rd - route_end) < 0) {
         return 0;
     }
-    if (ctl.wr - harv >= ME_RING) {
-        harvest();
+    if (ctl.wr - harvested_jobs >= ME_RING) {
+        harvest_results();
     }
-    if (ctl.wr - harv >= ME_RING) {
+    if (ctl.wr - harvested_jobs >= ME_RING) {
         return 0;
     }
     if (!++batch->ticket) {
@@ -674,7 +675,7 @@ int me_route_submit(MeRouteBatch *batch)
     job->seq = ctl.wr;
     job->route = batch;
     job->sub = NULL;
-    fence[slot] = NULL;
+    job_fences[slot] = NULL;
     route_end = ctl.wr + 1;
     publish_job(job);
     return 1;
@@ -698,7 +699,7 @@ int me_route_ready(const MeRouteBatch *batch)
 }
 
 static MeOtBatch ot_batch;
-static u32 ot_end;
+static u32 draw_list_jobs_end;
 static int ot_enabled = -1;
 
 MeOtBatch *me_ot_begin(void)
@@ -714,7 +715,7 @@ MeOtBatch *me_ot_begin(void)
             glue_log("meesp: world sprite queue enabled (ME mode %d)\n", me_mode);
         }
     }
-    if (!ot_enabled || (me_mode == 1 && (s32)(CTL_U->rd - ot_end) < 0)) {
+    if (!ot_enabled || (me_mode == 1 && (s32)(CTL_U->rd - draw_list_jobs_end) < 0)) {
         return NULL;
     }
     return &ot_batch;
@@ -726,13 +727,13 @@ int me_ot_submit(MeOtBatch *batch)
         batch->bucketCount >= OT_BATCH_CULLED) {
         return 0;
     }
-    if (me_mode == 1 && (s32)(CTL_U->rd - ot_end) < 0) {
+    if (me_mode == 1 && (s32)(CTL_U->rd - draw_list_jobs_end) < 0) {
         return 0;
     }
-    if (ctl.wr - harv >= ME_RING) {
-        harvest();
+    if (ctl.wr - harvested_jobs >= ME_RING) {
+        harvest_results();
     }
-    if (ctl.wr - harv >= ME_RING) {
+    if (ctl.wr - harvested_jobs >= ME_RING) {
         return 0;
     }
     if (!++batch->ticket) {
@@ -752,8 +753,8 @@ int me_ot_submit(MeOtBatch *batch)
     job->seq = ctl.wr;
     job->ot = batch;
     job->sub = NULL;
-    fence[slot] = NULL;
-    ot_end = ctl.wr + 1;
+    job_fences[slot] = NULL;
+    draw_list_jobs_end = ctl.wr + 1;
     publish_job(job);
     return 1;
 }
@@ -776,7 +777,7 @@ int me_ot_ready(const MeOtBatch *batch)
 }
 
 static MeSatBatch sat_batch;
-static u32 sat_end;
+static u32 collision_jobs_end;
 static int sat_enabled = -1;
 
 MeSatBatch *me_sat_begin(void)
@@ -792,7 +793,7 @@ MeSatBatch *me_sat_begin(void)
             glue_log("mesat: static SAT candidates enabled (ME mode %d)\n", me_mode);
         }
     }
-    if (!sat_enabled || (me_mode == 1 && (s32)(CTL_U->rd - sat_end) < 0)) {
+    if (!sat_enabled || (me_mode == 1 && (s32)(CTL_U->rd - collision_jobs_end) < 0)) {
         return NULL;
     }
     return &sat_batch;
@@ -804,13 +805,13 @@ int me_sat_submit(MeSatBatch *batch, int geometryChanged)
         !batch->regionCount || batch->regionCount > SAT_BATCH_REGIONS) {
         return 0;
     }
-    if (me_mode == 1 && (s32)(CTL_U->rd - sat_end) < 0) {
+    if (me_mode == 1 && (s32)(CTL_U->rd - collision_jobs_end) < 0) {
         return 0;
     }
-    if (ctl.wr - harv >= ME_RING) {
-        harvest();
+    if (ctl.wr - harvested_jobs >= ME_RING) {
+        harvest_results();
     }
-    if (ctl.wr - harv >= ME_RING) {
+    if (ctl.wr - harvested_jobs >= ME_RING) {
         return 0;
     }
     if (!++batch->ticket) {
@@ -834,8 +835,8 @@ int me_sat_submit(MeSatBatch *batch, int geometryChanged)
     job->seq = ctl.wr;
     job->sat = batch;
     job->sub = NULL;
-    fence[slot] = NULL;
-    sat_end = ctl.wr + 1;
+    job_fences[slot] = NULL;
+    collision_jobs_end = ctl.wr + 1;
     publish_job(job);
     return 1;
 }
@@ -865,7 +866,7 @@ u32 *me_stall_limit(u32 *cur)
     }
     u32 addr = (u32)cur & ~0x40000000u;
     for (u32 rd = CTL_U->rd; rd != ctl.wr; rd++) {
-        u32 boundary = (u32)fence[rd % ME_RING];
+        u32 boundary = (u32)job_fences[rd % ME_RING];
         if (!boundary) {
             continue;
         }
@@ -897,22 +898,23 @@ void me_drain(void)
             }
             sceKernelDelayThread(50);
         }
-        st_drain += dt;
-        if (dt > st_drain_max) {
-            st_drain_max = dt;
+        stat_drain_us += dt;
+        if (dt > stat_drain_max_us) {
+            stat_drain_max_us = dt;
         }
     }
     if (me_mode) {
-        harvest();
+        harvest_results();
     }
-    if (++st_frames == 120) {
-        if (me_mode || st_jobs) {
+    if (++stat_frames == 120) {
+        if (me_mode || stat_jobs) {
             glue_log("me: mode %d | per frame: %u jobs, %u tasks, ME round trip %u us (task max %u) | drain wait %u "
                      "us/f max %u | ring full %u arena full %u | ME jobs run %u | GE stall clamps %u | publish wakes "
                      "%u skipped %u | ME bad jobs %u\n",
-                     me_mode, st_jobs / 120, st_tasks / 120, st_busy / 120, st_busy_max, st_drain / 120, st_drain_max,
-                     st_full, st_ovf, me_mode == 1 ? (unsigned)CTL_U->nkern : 0u, st_stall_clamps, st_publish_kicks,
-                     st_skipped_kicks, (unsigned)CTL_U->bad);
+                     me_mode, stat_jobs / 120, stat_tasks / 120, stat_busy_us / 120, stat_busy_max_us,
+                     stat_drain_us / 120, stat_drain_max_us, stat_queue_full, stat_overflow,
+                     me_mode == 1 ? (unsigned)CTL_U->nkern : 0u, st_stall_clamps, st_publish_kicks, st_skipped_kicks,
+                     (unsigned)CTL_U->bad);
         }
         /* round 2: ME idle passes per second (load = 1 - rate / zero-load rate) and the mix latency */
         if (me_worker) {
@@ -932,7 +934,8 @@ void me_drain(void)
         st_bone_all = st_bone_rng = 0;
         st_stall_clamps = 0;
         st_publish_kicks = st_skipped_kicks = 0;
-        st_frames = st_jobs = st_tasks = st_busy = st_busy_max = st_drain = st_drain_max = st_full = st_ovf = 0;
+        stat_frames = stat_jobs = stat_tasks = stat_busy_us = stat_busy_max_us = stat_drain_us = stat_drain_max_us =
+            stat_queue_full = stat_overflow = 0;
     }
 }
 

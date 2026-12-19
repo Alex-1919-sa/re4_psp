@@ -264,8 +264,8 @@ def tpl(d, base=0, fit=True):
     return d
 
 
-TEX_STAMP = 0x58455447                       # 'GTEX' (port/glue/gx_tex.h TEX_STAMP)
-GE_PSM = {0: 4, 1: 5, 2: 5, 3: 2, 4: 0, 5: 2, 6: 3, 8: 4, 9: 5, 14: 8}   # GX format -> GE psm (gx_tex.h gx_tile)
+TEX_STAMP = 0x58455447                       # 'GTEX' (port/glue/gx/texture_binding.inl TEX_STAMP)
+GE_PSM = {0: 4, 1: 5, 2: 5, 3: 2, 4: 0, 5: 2, 6: 3, 8: 4, 9: 5, 14: 8}   # GX format -> GE psm (gx/texture_binding.inl gx_tile)
 
 
 def tex_stamp(d, base, heads, keys={}):

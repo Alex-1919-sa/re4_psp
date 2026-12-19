@@ -1167,7 +1167,7 @@ void Render()
     g_prev_add_tpl_addr = (void*) -1;
     re4_bone_wb_flush();   // PSP port: palettes made outside objTrans (me.c) reach RAM before the GE reads them
     GXSetCurrentGXThread();
-    // PSP port: the 18 m draw distance (nr.h W1) was approved for the village. It hit every room with fog: r228's
+    // PSP port: the 18 m draw distance (gx/model_renderer.inl W1) was approved for the village. It hit every room with fog: r228's
     // doorway ended in a fog wall (the game's fog ends at 207 m), r222's cutscene lost geometry. Stage 1 only, no cutscenes.
     re4_w1_on = (pG->room_id >> 8) == 1 && !StaFlagChk(pG, STA_EVENT);
     if (SysFlagChk(pG, SYS_SCISSOR_ON)) {
@@ -1232,10 +1232,10 @@ static const GXColor col64 = {0x40, 0x40, 0x40, 0x40};
 extern "C" u32 glue_tm[8], glue_tmr[16];
 extern "C" void glue_model_begin(int zmode, int aupd);
 extern "C" void glue_model_end(int aupd);
-static int NatModelRender(cModel* m);   // PSP native renderer (port/glue/nr.h), below
+static int NatModelRender(cModel* m);   // PSP native renderer (port/glue/gx/model_renderer.inl), below
 void ModelRender(cModel* m)
 {
-    // PSP: models are drawn only by the native renderer (port/glue/nr.h); what it does not cover is not drawn.
+    // PSP: models are drawn only by the native renderer (port/glue/gx/model_renderer.inl); what it does not cover is not drawn.
     u32 tm0 = RE4_TM();
     glue_tm[4]++;
     if (m->invisible_factor * m->invisible_factor2 == 0.0f) {
@@ -1245,7 +1245,7 @@ void ModelRender(cModel* m)
     glue_tm[0] += RE4_TM() - tm0;
 }
 
-// PSP native renderer (port/glue/nr.h): every model info is drawn by nr_draw from prebuilt per-part GE
+// PSP native renderer (port/glue/gx/model_renderer.inl): every model info is drawn by nr_draw from prebuilt per-part GE
 // fragments (rigid) or per-part texture fragments + GE bone CALLs (skinned, the palette commonScreenMatSub wrote):
 // per info the matrices, the material colour, blend and cull; no shaderSetup, no GX vertex setup.
 extern "C" int nr_enabled(void);

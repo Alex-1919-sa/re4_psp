@@ -443,7 +443,7 @@ int ExecOt(int type)
                 count++;
                 glue_ge_mark(((u32) type << 24) | ((u32) p->func & 0xFFFFFF));   // PSP port: gesig.txt GE timing
                 if (p->func != (void (*)(void*)) ModelRender) {
-                    // PSP port: the queued foot shadows of the models before (nr.h) draw before this entry
+                    // PSP port: the queued foot shadows of the models before (gx/foot_shadows.inl) draw before this entry
                     nr_shadow_flush();
                 }
                 p->func(p->data);

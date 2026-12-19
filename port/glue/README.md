@@ -20,16 +20,29 @@ renderer the port uses instead of the game's own. `port/tools/link.py` compiles 
 
 **Graphics**
 
-`gx.c` and the headers `gx_tex.h`, `gx_imm.h`, `gx_dl.h`, `nr.h` and `gedump.h` are one compilation unit. The headers use static
-variables of `gx.c` and cannot be compiled alone.
+`gx.c` is one compilation unit. Its parts are in `gx/`, sorted by topic, and share static variables. They end in `.inl` because
+they cannot be compiled alone. Separate `.c` files would cost speed: the compiler could no longer inline across them.
+
+| Part in `gx/` | What |
+|---|---|
+| `renderer_state` | variables and macros the other parts share |
+| `ge_init`, `ge_command_list`, `frame`, `present` | set-up; command lists and how they reach the GE; frame begin and end; swap and statistics |
+| `gx_transform`, `gx_pixel_state`, `gx_tev`, `gx_lights`, `gx_texture_objects` | the GameCube's `GX…` functions. They only store state |
+| `ge_state` | turns that state into GE state, skips what is already set |
+| `texture_binding` | binds converted textures and palettes, keeps them in video memory |
+| `immediate_draw` | draws the vertices the game sends one by one (2D, text, some effects) |
+| `framebuffer_copy`, `screen_filter` | copies of the picture and full-screen filters |
+| `model_geometry` | finds and checks the converted geometry of a model part |
+| `model_culling`, `model_lights`, `model_skinning` | view tests, choice of lights, bone matrices |
+| `model_renderer` | the renderer for all 3D models: its data and tables. The next six parts belong to it |
+| `mesh_cache`, `mesh_build` | finds the mesh of a model; records its GE commands once |
+| `mesh_culling`, `mesh_draw`, `guard_band_clipper` | the work per frame: view test, drawing, cutting very large parts |
+| `foot_shadows`, `billboards` | foot shadows; flat stand-ins for far models (off by default) |
+| `render_options`, `debug_switches` | triangle budget; switch files |
+| `on_screen_display`, `screenshot`, `profiler`, `debug_probes`, `mesh_debug`, `ge_list_dump` | numbers on the screen, pictures, time measurement, debugging |
 
 | File | What |
 |---|---|
-| `gx.c` | frame start and end, the GE command list, GX state calls, on-screen numbers, screenshots, frame statistics |
-| `nr.h` | the native renderer for all 3D models: call lists, distance versions, culling, lights, skinning |
-| `gx_tex.h` | binds converted textures and palettes, keeps them in video memory |
-| `gx_imm.h` | draws the vertices the game sends one by one (2D, text, some effects) |
-| `gx_dl.h` | finds and checks the converted geometry of a model part |
 | `ge_imm.h` | a faster way to draw 2D and effects, called directly by changed game code |
 | `framebuffer.h`, `skin_packets.h` | video memory layout; prepared command packets for characters |
 | `occl.c`, `pvs.c` | skip what is hidden behind walls: at run time, and from precomputed tables |
@@ -44,15 +57,25 @@ variables of `gx.c` and cannot be compiled alone.
 
 **Sound and movies**: `snd.c` (effects, mixer), `mus.c` (streamed music), `mov.c` (movies).
 
-**Measuring**: `fnprof.c` (time per function), `sccount.c` (system calls), `frame_stats.h` (frame times), `gedump.h` (GE commands).
+**Measuring**: `fnprof.c` (time per function), `sccount.c` (system calls), `frame_stats.h` (frame times), `gx/profiler.inl`.
 
 ## One frame
 
 1. The game updates players, enemies, effects and the camera (`decomp/src/game/game.cpp`).
-2. It walks its draw lists (`decomp/src/game/trans.cpp`). Models go to `nr.h`. 2D and effects go to `ge_imm.h` or `gx_imm.h`.
-   Both append commands to the current GE list.
-3. The frame end in `gx.c` closes the list. The GE draws it while the CPU already works on the next frame.
-4. `swap_now` in `gx.c` waits for the GE, shows the picture and collects the statistics.
+2. It walks its draw lists (`decomp/src/game/trans.cpp`). Models go to `nr_draw` in `gx/mesh_draw.inl`. 2D and
+   effects go to `ge_imm.h` or `gx/immediate_draw.inl`. Both append commands to the current GE list.
+3. `frame_end` in `gx/frame.inl` closes the list. The GE draws it while the CPU already works on the next frame.
+4. `swap_now` in the same file waits for the GE, shows the picture and collects the statistics.
+
+## Names
+
+- Functions and variables are `lower_case`, types `CamelCase`, macros and constants `UPPER_CASE`. Say what it is: `depth_test_on`,
+  not `z_en`.
+- `GX…`, `OS…`, `DVD…`: functions of the GameCube SDK, named as the game calls them.
+- `glue_…`, `re4_…`: called by the game code or by several files. `nr_…`: the native model renderer.
+- `ge_…`: state or commands of the PSP's graphics chip. `imm_…`: immediate drawing. `dl_…`: display lists, the geometry of a model
+  part. `stat_…`: counters for the log.
+- Units go at the end of the name: `_us` microseconds, `_bytes`, `_count`.
 
 ## Things that bite
 
@@ -75,6 +98,6 @@ Empty or short text files next to `EBOOT.PBP` change the behaviour at start, wit
 | `lod.txt`, `far.txt` | distance of the simple models; draw distance |
 | `nome.txt`, `nosound.txt`, `nomusic.txt` | Media Engine jobs, sound, music off |
 | `logsync.txt` | write every log line at once, to find a freeze |
-| `gxdbg.txt` | bit mask of renderer tests, see `gx_dbg` in `gx.c` |
+| `gxdbg.txt` | bit mask of renderer tests, see `gx/debug_switches.inl` |
 
 Delete them when you are done. They stay active until then.

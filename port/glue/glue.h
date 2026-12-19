@@ -54,7 +54,7 @@ extern u32 re4_worldoff;
 extern u32 re4_kernoff;   /* kernoff.txt: kernel-time cuts off, bit per item (gx.c, docs/devlog.md) */
 extern u32 re4_smalloff;  /* smalloff.txt: small-item speedups off, bit per item (gx.c) */
 extern u32 re4_staticoff; /* staticoff.txt: code-read items off, bit per item (gx.c) */
-/* gx_tex.h: memory rewritten by a load, VRAM texture copies of it are stale */
+/* gx/texture_binding.inl: memory rewritten by a load, VRAM texture copies of it are stale */
 void glue_tex_range_written(const void *p, u32 len);
 void sceKernelDcacheWritebackAll(void);
 void sceKernelDcacheWritebackRange(const void *p, unsigned int n);

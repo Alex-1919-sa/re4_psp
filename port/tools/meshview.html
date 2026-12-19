@@ -63,7 +63,7 @@ function label(text, x, y, h) {                 // a column title in the scene
   scene.add(sp); labels.push(sp);
 }
 const LODSHOW = [0, 1, 2, 3];                    // original, then the lists the PSP draws
-// billboards (bbbake.py, nr.h nr_bb_far): one quad per baked view; shown right of far2, the view the PSP would pick for this camera
+// billboards (bbbake.py, gx/billboards.inl nr_billboard_is_far): one quad per baked view; shown right of far2, the view the PSP would pick for this camera
 const bbGeo = new THREE.BufferGeometry(); bbGeo.setIndex([0, 1, 2, 0, 2, 3]);
 const bbMesh = new THREE.Mesh(bbGeo, solidMat), bbWire = new THREE.Mesh(bbGeo, wireMat); scene.add(bbMesh, bbWire);
 let bbCur = null, bbView = -1;
@@ -96,7 +96,7 @@ function bbMat(b) {
     texCache['bb' + b.tex] = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: t, alphaTest: 0.5 }); }
   return texCache['bb' + b.tex];
 }
-// game mode (2026-11-21): one model, each part drawn at the level nr.h picks for this camera (nr_draw: nearest box corner's
+// game mode (2026-11-21): one model, each part drawn at the level gx/model_renderer.inl picks for this camera (nr_draw: nearest box corner's
 // view depth: near up to LOD_DIST, far up to LOD2_DIST, far2 past it; nr_bb_far: whole model as its billboard when it is
 // under BB_PX on screen, past BB_MIN, and a baked view is within 30 degrees). PSP projection: 235 px per unit at depth 1.
 const LOD_DIST = 8000, LOD2_DIST = 20000, BB_PX = 160, BB_MIN = 3600, PX = 235, GAME_FOV = 2 * Math.atan(136 / PX) * 180 / Math.PI;

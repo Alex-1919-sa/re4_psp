@@ -1,4 +1,5 @@
-/* gx_dl.h: finds and checks the converted geometry of a model part. Part of gx.c (included there, uses its statics). */
+/* gx/model_geometry.inl: finds and checks the converted geometry of a model part. Part of gx.c (included there, uses
+ * its statics). */
 /* ------------------------------------------------------------------ model display lists: GE geometry, offline
  * A model part's display list (trans.cpp commonModelTrans) is drawn from GE-ready geometry the converter made
  * (port/tools/gemodel.py, the <file>.ge sidecars, dvd.c glue_ge_find): one indexed triangle list over a GE vertex
@@ -12,18 +13,18 @@ typedef struct {
     u8 col, frac, small, flags;
     s16 bmin[3], bmax[3];
     u32 nv0;
-} GeHead;
+} GeometryHeader;
 /* gemodel.py skin section; offsets from the entry start */
 typedef struct {
     u32 nw, nvert, nidx, vb_off, idx_off, pi_off;
     u16 mats[8];
-} SkBatch;
+} SkinBatch;
 /* strips (strips.py): nvert vertices as separate strips + a list, idx_off = their PRIM words and a RET; nidx = 3 x
  * triangles */   /* unindexed: the batches' vertices in draw order (nidx = nvert), no indices */
 typedef struct {
     u32 nb_full, nb_lod, unindexed, strips;
-    SkBatch b[1];
-} SkHead;
+    SkinBatch b[1];
+} SkinHeader;
 /* prep.py trans.cpp: the palette copy's first word (in pNrmBuf) */
 #define SKIN_MAGIC 0x4E494B53u
 /* GE-skinned models' palettes (prep.py trans.cpp commonScreenMatSub): one fixed buffer per model info and frame parity,
@@ -62,7 +63,7 @@ void *glue_bone_buf(const void *info, int parity, u32 bytes)
     for (int k = 0; k < 16; k++) {
         u32 i = (h + k) % BONE_TAB;
         if (bone_tab[i].info == info && bone_tab[i].size >= bytes) {
-            bone_tab[i].frame = st_frames;
+            bone_tab[i].frame = stat_frames;
             return bone_tab[i].buf[parity & 1];
         }
         if (!bone_tab[i].info) {
@@ -71,13 +72,13 @@ void *glue_bone_buf(const void *info, int parity, u32 bytes)
             }
             bone_tab[i].info = info;
             bone_tab[i].size = sz;
-            bone_tab[i].frame = st_frames;
+            bone_tab[i].frame = stat_frames;
             bone_tab[i].buf[0] = bone_pool + bone_used;
             bone_tab[i].buf[1] = bone_pool + bone_used + sz;
             bone_used += 2 * sz;
             return bone_tab[i].buf[parity & 1];
         }
-        if (stale < 0 && bone_tab[i].size >= sz && st_frames - bone_tab[i].frame > 8) {
+        if (stale < 0 && bone_tab[i].size >= sz && stat_frames - bone_tab[i].frame > 8) {
             stale = (int)i;
         }
     }
@@ -85,30 +86,31 @@ void *glue_bone_buf(const void *info, int parity, u32 bytes)
         return 0;
     }
     bone_tab[stale].info = info;
-    bone_tab[stale].frame = st_frames;
+    bone_tab[stale].frame = stat_frames;
     return bone_tab[stale].buf[parity & 1];
 }
 /* sidecar vertex: u16 u, v; [u32 abgr]; [s8 normal, 0]; s16 x, y, z; [pad with colour] (gemodel.py) */
-static inline int vsz(int col, int nrm) { return col ? (nrm ? 20 : 16) : (nrm ? 14 : 10); }
+static inline int vertex_stride(int col, int nrm) { return col ? (nrm ? 20 : 16) : (nrm ? 14 : 10); }
 /* the position's offset; the normal is 4 bytes before it */
 static inline int vpos(int col, int vs) { return vs - (col ? 8 : 6); }
-typedef struct DlEnt {
+typedef struct GeometryEntry {
     struct SkPacket *packets;
-    int compact; /* GE skinned entry without the CPU-only arrays (dl_fill) */
+    int compact; /* GE skinned entry without the CPU-only arrays (dl_parse_entry) */
     struct {
         const void *vb, *idx;
         u32 draw[8] __attribute__((aligned(16)));
     } *gpu_skin;
-    const SkHead *sk; /* GE skin batches (flags 0x10) */
+    const SkinHeader *sk; /* GE skin batches (flags 0x10) */
     /* the box's 8 corners (GE BBOX in mesh blocks), lazily, freed with the entry */
     s16 *bbv;
-    struct DlEnt *next;
-    /* a compact GE-skinned entry drawn rigidly (be_flag 0x4000 models): the same sidecar entry in full (nr.h dl_twin)
+    struct GeometryEntry *next;
+    /* a compact GE-skinned entry drawn rigidly (be_flag 0x4000 models): the same sidecar entry in full
+     * (gx/model_renderer.inl geometry_rigid_twin)
      */
-    struct DlEnt *twin;
+    struct GeometryEntry *twin;
     const u8 *dl;
     u32 nbytes, chk, k2, bytes;
-    const GeHead *h; /* the sidecar entry (one block, freed with the entry) */
+    const GeometryHeader *h; /* the sidecar entry (one block, freed with the entry) */
     /* vb_plain: coloured models, the vertices without the colour */
     const void *vb, *vb_plain;
     /* cidx: coloured models, the colour index per vertex; nidx: the normal index per vertex */
@@ -119,8 +121,8 @@ typedef struct DlEnt {
     /* flags 0x80 (gemodel bake): u32 w, h, psm, 0, then the part's own texels */
     const u32 *btex;
     u32 ns, ns_lod;
-    /* strips.py scenery form (GeHead small bit 2): vb / vb_lod are the near / far vertices in draw order, idx / idx_lod
-     * the clip lists into them */
+    /* strips.py scenery form (GeometryHeader small bit 2): vb / vb_lod are the near / far vertices in draw order, idx /
+     * idx_lod the clip lists into them */
     u8 scn;
     /* strips | single triangles' vertices << 16, the strips' vertex counts */
     const void *vb_lod;
@@ -130,7 +132,8 @@ typedef struct DlEnt {
     const void *unv[3];
     u32 unc[3], unprim[3];
     u8 unvs; /* the unindexed streams' stride: 10 (no normal) or 14 */
-    /* nr.h dl_trim: only the head and the unindexed streams are left (vb, idx, strip, ... freed) */
+    /* gx/model_renderer.inl geometry_trim: only the head and the unindexed streams are left (vb, idx, strip, ... freed)
+     */
     u8 trimmed;
     int lit; /* static coloured parts: the live colours copied in (once) */
     /* part_big: the matrix scale the long-triangle split was made for (0 = not made yet) */
@@ -144,16 +147,16 @@ typedef struct DlEnt {
     /* cliptab.py: idx in spatial cells, nck rows of u32 first, u32 count, s16 bmin[3], bmax[3] */
     const u8 *ck;
     u32 nck;
-} DlEnt;
+} GeometryEntry;
 #define DL_HASH 2048
-static void sk_packets_free(DlEnt *e);
-static void sk_packets_reset_index(void);
-static DlEnt *dl_tab[DL_HASH];
-static u32 dl_k2;
+static void skin_packets_free(GeometryEntry *e);
+static void skin_packets_reset_index(void);
+static GeometryEntry *geometry_table[DL_HASH];
+static u32 dl_model_key;
 extern unsigned char re4_lc[];
 
 int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size);
-static u32 fnv(const u8 *p, u32 n, u32 h)
+static u32 fnv1a_hash(const u8 *p, u32 n, u32 h)
 {
     for (u32 i = 0; i < n; i++) {
         h = (h ^ p[i]) * 0x01000193u;
@@ -161,19 +164,19 @@ static u32 fnv(const u8 *p, u32 n, u32 h)
     return h;
 }
 /* the sidecar k1 of a list: stamped by the converter into the list's first words (gemodel.py STAMP), else the
- * FNV-1a of its bytes (unconverted data; counted in st_dlhash, should stay 0) */
+ * FNV-1a of its bytes (unconverted data; counted in stat_dl_hashes, should stay 0) */
 #define DL_STAMP 0x44494547u
 
-static u32 dl_key(const u8 *dl, u32 n)
+static u32 dl_content_key(const u8 *dl, u32 n)
 {
     if (n >= 12 && ((const u32 *)dl)[0] == DL_STAMP) {
         return ((const u32 *)dl)[1];
     }
-    st_dlhash++;
-    return fnv(dl, n, 0x811C9DC5u);
+    stat_dl_hashes++;
+    return fnv1a_hash(dl, n, 0x811C9DC5u);
 }
 /* trans.cpp: mode 1 static positions (the model's), 0 skinned (per-frame buffers); model = its cModelData */
-void glue_gx_model_arrays(int mode, const void *model) { GXC(); }
+void glue_gx_model_arrays(int mode, const void *model) { GX_ENTER(); }
 
 /* memory probe (cModInfoMgr::create, after the bounding box): counts the GC geometry a model holds that the
  * native renderer never reads (positions, normals, colours, texcoords, list bytes past the 12-byte stamp) for models
@@ -277,22 +280,22 @@ static void nr_flush(void);
 static void dl_free_all(void)
 {
     nr_flush();
-    vg_head =
+    vram_geometry_head =
         0; /* the eDRAM geometry copies belong to the entries freed here (the GE is done: frame start). a heap-budget
             * flush without a room change left the arena full of dead copies, later models streamed from RAM */
     bone_used = 0;
     memset(bone_tab, 0, sizeof bone_tab);
     for (int i = 0; i < DL_HASH; i++) {
-        DlEnt *e = dl_tab[i];
+        GeometryEntry *e = geometry_table[i];
         while (e) {
-            DlEnt *n = e->next;
+            GeometryEntry *n = e->next;
             if (e->twin) {
-                sk_packets_free(e->twin);
+                skin_packets_free(e->twin);
                 free((void *)e->twin->h);
                 free(e->twin->gpu_skin);
                 free(e->twin);
             }
-            sk_packets_free(e);
+            skin_packets_free(e);
             free((void *)e->h);
             free(e->gpu_skin);
             free(e->sidx);
@@ -302,13 +305,13 @@ static void dl_free_all(void)
             free(e);
             e = n;
         }
-        dl_tab[i] = 0;
+        geometry_table[i] = 0;
     }
-    dl_mem = 0;
-    sk_packets_reset_index();
+    dl_cache_bytes = 0;
+    skin_packets_reset_index();
 }
 
-static u32 dl_check(const u8 *dl, u32 n)
+static u32 dl_checksum(const u8 *dl, u32 n)
 {
     return *(const u32 *)dl ^ *(const u32 *)(dl + (n / 2 & ~3)) * 3 ^ *(const u32 *)(dl + n - 4) * 7;
 }
@@ -320,11 +323,11 @@ static inline u32 avg_rgba(u32 a, u32 b)
 /* the entry's section pointers into `blob` (gemodel.py layout); with `compact` a GE-skinned entry (skin section) keeps
  * only the head, the first 8 position indices (the LOD depth) and the skin section: the CPU-only arrays (vb, vb_plain,
  * pidx, idx, idx_lod, par, cidx, nidx) are not kept in the cache. A CPU draw of such an entry (a part without the SKIN
- * palette: the shadow model) expands it again (dl_expand, counted in sk_reload). */
-static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
+ * palette: the shadow model) expands it again (dl_expand, counted in skin_reload_count). */
+static void dl_parse_entry(GeometryEntry *e, void *blob, u32 size, int compact)
 {
-    const GeHead *h = blob;
-    int vs = vsz(h->col, h->flags & 1);
+    const GeometryHeader *h = blob;
+    int vs = vertex_stride(h->col, h->flags & 1);
     const u8 *p = (const u8 *)blob + 32;
     if (h->small & 4) {
         const u32 *sh = (const u32 *)p;
@@ -373,7 +376,7 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
     }
     e->vb_plain = h->col ? p : 0;
     if (h->col) {
-        p += (h->nv * vsz(0, h->flags & 1) + 15) & ~15u;
+        p += (h->nv * vertex_stride(0, h->flags & 1) + 15) & ~15u;
         e->cidx = (const u16 *)p;
         p += (h->nv * 2 + 15) & ~15u;
     } else {
@@ -407,7 +410,7 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
         p += 16 + ((sh[0] * 2 + 15) & ~15u) + ((sh[1] * 2 + 15) & ~15u);
     }
     e->btex = (h->flags & 0x80) ? (const u32 *)p : 0;
-    e->sk = (h->flags & 0x10) ? (const SkHead *)p : 0;
+    e->sk = (h->flags & 0x10) ? (const SkinHeader *)p : 0;
     e->unvs = 0;
     if ((h->flags & 0x94) == 0x04 && p + 16 <= (const u8 *)blob + size) {
         const u32 *uh = (const u32 *)p;
@@ -445,14 +448,14 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
             memcpy(c, blob, 32);
             memcpy(c + 32, e->pidx, h->nv * 2 < 16 ? h->nv * 2 : 16);
             memcpy(c + 48, e->sk, size - sko);
-            SkHead *sk = (SkHead *)(c + 48);
+            SkinHeader *sk = (SkinHeader *)(c + 48);
             u32 delta = sko - 48;
             for (u32 q = 0; q < sk->nb_full + sk->nb_lod; q++) {
                 sk->b[q].vb_off -= delta;
                 sk->b[q].idx_off -= delta;
                 sk->b[q].pi_off -= delta;
             }
-            h = (const GeHead *)c;
+            h = (const GeometryHeader *)c;
             e->h = h;
             e->sk = sk;
             e->pidx = (const u16 *)(c + 32);
@@ -465,7 +468,7 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
             e->idx_lod = h->ni_lod ? (const u16 *)c : 0;
             e->compact = 1;
             e->bytes = csize + sizeof *e;
-            sk_compact_saved += size - csize;
+            skin_compact_saved_bytes += size - csize;
             free(blob);
             blob = c;
             size = csize;
@@ -476,9 +479,9 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
         e->gpu_skin = calloc(nb, sizeof *e->gpu_skin);
         if (e->gpu_skin) {
             for (u32 i = 0; i < nb; i++) {
-                const SkBatch *b = &e->sk->b[i];
+                const SkinBatch *b = &e->sk->b[i];
                 u32 stride = ((b->nw + 1) & ~1u) + (h->flags & 1 ? 14 : 10);
-                /* eDRAM copy at the first draw (sk_promote), not here: loading every model of a file filled it */
+                /* eDRAM copy at the first draw (skin_promote), not here: loading every model of a file filled it */
                 (void)stride;
                 e->gpu_skin[i].vb = (const u8 *)blob + b->vb_off;
                 int un = e->sk->unindexed;
@@ -497,7 +500,7 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
                 }
                 cmd[3] = 0x10000000u | ((va >> 8) & 0xF0000u);
                 cmd[4] = 0x01000000u | (va & 0xFFFFFFu);
-                cmd[5] = 0x04000000u | (wire_on ? GU_LINE_STRIP : GU_TRIANGLES) << 16 | b->nidx;
+                cmd[5] = 0x04000000u | (wireframe_on ? GU_LINE_STRIP : GU_TRIANGLES) << 16 | b->nidx;
                 cmd[6] = 0x0B000000u;
                 cmd[7] = 0;
                 if (e->sk->strips) {
@@ -515,31 +518,32 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
     }
     sceKernelDcacheWritebackRange(blob, size);
 }
-static DlEnt *dl_load(const u8 *list, u32 nbytes)
+static GeometryEntry *dl_load(const u8 *list, u32 nbytes)
 {
-    u32 k1 = dl_key(list, nbytes);
+    u32 k1 = dl_content_key(list, nbytes);
     void *blob;
     u32 size;
     if (gx_dbg & 0x80) {
         glue_log("gx: load list %p %u bytes k1 %08x\n", list, nbytes, k1); /* debug */
     }
-    if (!glue_ge_find(k1, dl_k2, &blob, &size)) {
-        if (st_dlmiss++ < 16) {
-            glue_log("gx: no GE sidecar entry for list %p (%u bytes, keys %08x %08x)\n", list, nbytes, k1, dl_k2);
+    if (!glue_ge_find(k1, dl_model_key, &blob, &size)) {
+        if (stat_dl_misses++ < 16) {
+            glue_log("gx: no GE sidecar entry for list %p (%u bytes, keys %08x %08x)\n", list, nbytes, k1,
+                     dl_model_key);
         }
         return 0;
     }
-    DlEnt *e = calloc(1, sizeof *e);
+    GeometryEntry *e = calloc(1, sizeof *e);
     if (!e) {
         free(blob);
         return 0;
     }
     e->dl = list;
     e->nbytes = nbytes;
-    e->k2 = dl_k2;
-    e->chk = dl_check(list, nbytes);
-    dl_fill(e, blob, size, 1);
-    dl_mem += e->bytes;
-    st_dlload++;
+    e->k2 = dl_model_key;
+    e->chk = dl_checksum(list, nbytes);
+    dl_parse_entry(e, blob, size, 1);
+    dl_cache_bytes += e->bytes;
+    stat_dl_loads++;
     return e;
 }

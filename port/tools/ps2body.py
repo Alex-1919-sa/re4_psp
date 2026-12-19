@@ -491,7 +491,7 @@ PS2_TEV = (1, 2, 2, 0, 1, 1)
 # 2026-12-18: the PS2's colour factor per tev_scale value (calc_src_col 0x25c490, room models: group 0). The GS takes
 # vertex colour = baked colour x factor (clamped 255), modulate 128 = 1.0; the GE's 255 = 1.0 makes the port's x1 the PS2's
 # x0.5. Baked rooms: colours x the LIT's largest factor offline (ps2swap.BAKE_GAIN), env 0x4C = this cut's value + 1,
-# 0x4D = the largest's + 1; nr.h draws them doubled with the ambient factor / largest (light.cpp re4_bake_l).
+# 0x4D = the largest's + 1; gx/model_renderer.inl draws them doubled with the ambient factor / largest (light.cpp re4_bake_l).
 PS2_FACTOR = (1.0, 2.0, 4.0, 0.5, 0.75, 1.5)
 
 
@@ -747,7 +747,7 @@ def smd_be(smd):
 
 
 MERGE_MM = float(os.environ.get("PS2_MERGE", "24000"))    # cluster size (world units); 0 = off
-MERGE_PARTS = 120                                           # parts per merged model (nr.h packet mode takes <= 128)
+MERGE_PARTS = 120                                           # parts per merged model (gx/model_renderer.inl packet mode takes <= 128)
 
 
 def merge_works(smd, head, w, total, bins, nxt):

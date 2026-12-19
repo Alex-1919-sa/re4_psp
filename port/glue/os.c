@@ -14,12 +14,12 @@
 
 /* ------------------------------------------------------------------ the big lock (OSDisableInterrupts) */
 static SceLwMutexWorkarea big;
-static int big_ok;
+static int big_lock_ready;
 static int big_depth; /* lock depth of the owner (only the owner touches it) */
 /* who took each lock level (glue_lock caller, game caller): the stall log */
-static void *lk_ra[8], *lk_ra2[8];
+static void *lock_callers[8], *lock_game_callers[8];
 u32 glue_n_lock; /* calls per frame report (gx.c prof lines) */
-static u32 big_t0;
+static u32 big_lock_taken_at;
 /* finding: a LwMutex does not stop preemption like OSDisableInterrupts. Device rapid route: outermost holds of
  * 3-7 ms in gameplay (cDvdQueue::Read caller) and 66 ms at a room change (OSWakeupThread), the AX callback (re4_ax)
  * waits that long. Boosting the holder to 0x12 hung the load in PPSSPP (main thread suspended for good): not used. */
@@ -31,19 +31,19 @@ int glue_lock_timing;
 void glue_lock(void)
 {
     glue_n_lock++;
-    if (!big_ok) {
+    if (!big_lock_ready) {
         sceKernelCreateLwMutex(&big, "re4_intr", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, 0);
-        big_ok = 1;
+        big_lock_ready = 1;
     }
     sceKernelLockLwMutex(&big, 1, 0);
     if (big_depth < 8) {
-        lk_ra[big_depth] = __builtin_return_address(0);
-        lk_ra2[big_depth] = 0;
+        lock_callers[big_depth] = __builtin_return_address(0);
+        lock_game_callers[big_depth] = 0;
     }
     /* a pending suspend (thread.c) stops this thread here */
     if (++big_depth == 1) {
         if (glue_lock_timing) {
-            big_t0 = sceKernelGetSystemTimeLow();
+            big_lock_taken_at = sceKernelGetSystemTimeLow();
         }
         glue_suspend_point();
     }
@@ -52,7 +52,7 @@ void glue_lock(void)
  * shows up in the log instead of as a silent hang) */
 void glue_lock_vi(void)
 {
-    if (!big_ok) {
+    if (!big_lock_ready) {
         glue_lock();
         return;
     }
@@ -61,7 +61,7 @@ void glue_lock_vi(void)
         int r = sceKernelLockLwMutex(&big, 1, &timeout);
         if (r == 0) {
             if (++big_depth == 1 && glue_lock_timing) {
-                big_t0 = sceKernelGetSystemTimeLow();
+                big_lock_taken_at = sceKernelGetSystemTimeLow();
             }
             return;
         }
@@ -70,23 +70,28 @@ void glue_lock_vi(void)
         }
         if (i == 0) {
             glue_log("lock: held by thread %d depth %d, taken at %p/%p %p/%p %p/%p\n", ((int *)&big)[1], big_depth,
-                     lk_ra[0], lk_ra2[0], lk_ra[1], lk_ra2[1], lk_ra[2], lk_ra2[2]);
+                     lock_callers[0], lock_game_callers[0], lock_callers[1], lock_game_callers[1], lock_callers[2],
+                     lock_game_callers[2]);
         }
     }
 }
-int glue_lock_held_by_me(void) { return big_ok && ((int *)&big)[1] == sceKernelGetThreadId() && ((int *)&big)[0] > 0; }
+int glue_lock_held_by_me(void)
+{
+    return big_lock_ready && ((int *)&big)[1] == sceKernelGetThreadId() && ((int *)&big)[0] > 0;
+}
 void glue_lock_dump(void)
 {
     glue_log("hang: lock count %d owner %d depth %d, taken at %p/%p %p/%p %p/%p\n", ((int *)&big)[0], ((int *)&big)[1],
-             big_depth, lk_ra[0], lk_ra2[0], lk_ra[1], lk_ra2[1], lk_ra[2], lk_ra2[2]);
+             big_depth, lock_callers[0], lock_game_callers[0], lock_callers[1], lock_game_callers[1], lock_callers[2],
+             lock_game_callers[2]);
 }
 void glue_unlock(void)
 {
     if (big_depth == 1 && glue_lock_timing) {
-        u32 d = sceKernelGetSystemTimeLow() - big_t0;
+        u32 d = sceKernelGetSystemTimeLow() - big_lock_taken_at;
         if (d > glue_lock_hold_max) {
             glue_lock_hold_max = d;
-            glue_lock_hold_ra = lk_ra2[0] ? lk_ra2[0] : lk_ra[0];
+            glue_lock_hold_ra = lock_game_callers[0] ? lock_game_callers[0] : lock_callers[0];
         }
     }
     big_depth--;
@@ -114,7 +119,7 @@ void glue_stress(void)
     }
 }
 
-int glue_lock_uid(void) { return big_ok ? ((volatile SceUID *)&big)[4] : -1; } /* the LwMutex's kernel id */
+int glue_lock_uid(void) { return big_lock_ready ? ((volatile SceUID *)&big)[4] : -1; } /* the LwMutex's kernel id */
 
 /* give the lock up completely (the caller holds it); returns the depth for glue_lock_restore */
 int glue_lock_release_all(void)
@@ -124,7 +129,7 @@ int glue_lock_release_all(void)
      * load hang: the main thread came out of OSWakeupThread holding a lock level nobody released, and the vblank
      * thread (and with it the frame counter the main loop waits for) stopped. The owner's thread id is in the
      * LwMutex work area. */
-    if (!big_ok || ((volatile SceUID *)&big)[1] != sceKernelGetThreadId()) {
+    if (!big_lock_ready || ((volatile SceUID *)&big)[1] != sceKernelGetThreadId()) {
         return 0;
     }
     int d = big_depth;
@@ -140,7 +145,7 @@ void glue_lock_restore(int d)
         sceKernelLockLwMutex(&big, d, 0);
         big_depth = d;
         if (glue_lock_timing) {
-            big_t0 = sceKernelGetSystemTimeLow();
+            big_lock_taken_at = sceKernelGetSystemTimeLow();
         }
     }
 }
@@ -150,7 +155,7 @@ BOOL OSDisableInterrupts(void)
 {
     glue_lock();
     if (big_depth <= 8) {
-        lk_ra2[big_depth - 1] = __builtin_return_address(0);
+        lock_game_callers[big_depth - 1] = __builtin_return_address(0);
     }
     return 1;
 }
@@ -198,8 +203,8 @@ int glue_switch_text(const char *name, char *text, int size)
     sceIoClose(file);
     return 1;
 }
-static char logbuf[32768];
-static int logn, log_lost, log_started;
+static char log_buffer[32768];
+static int log_length, log_lost, log_started;
 int glue_log_sync = -1;
 static void log_add(const char *fmt, va_list ap)
 {
@@ -214,13 +219,13 @@ static void log_add(const char *fmt, va_list ap)
     fwrite(line, 1, (size_t)n, stdout);
     int full;
     int st = sceKernelCpuSuspendIntr();
-    if (logn + n <= (int)sizeof logbuf) {
-        memcpy(logbuf + logn, line, (size_t)n);
-        logn += n;
+    if (log_length + n <= (int)sizeof log_buffer) {
+        memcpy(log_buffer + log_length, line, (size_t)n);
+        log_length += n;
     } else {
         log_lost++;
     }
-    full = logn > (int)sizeof logbuf * 3 / 4;
+    full = log_length > (int)sizeof log_buffer * 3 / 4;
     sceKernelCpuResumeIntr(st);
     /* also every 2 s while lines come (loads), so a freeze keeps them */
     static u32 last;
@@ -242,16 +247,16 @@ static void log_add(const char *fmt, va_list ap)
 }
 void glue_log_flush(void)
 {
-    static char out[sizeof logbuf];
+    static char out[sizeof log_buffer];
     static SceUID busy = -1;
     if (busy < 0) {
         busy = sceKernelCreateSema("re4_log", 0, 1, 1, 0);
     }
     sceKernelWaitSema(busy, 1, 0);
     int st = sceKernelCpuSuspendIntr();
-    int n = logn, lost = log_lost;
-    memcpy(out, logbuf, (size_t)n);
-    logn = 0;
+    int n = log_length, lost = log_lost;
+    memcpy(out, log_buffer, (size_t)n);
+    log_length = 0;
     log_lost = 0;
     sceKernelCpuResumeIntr(st);
     if (lost) {

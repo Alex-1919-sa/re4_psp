@@ -29,7 +29,7 @@ extern int re4_snd_str;
 void snd_mus_vstate(int slot, int st);
 /* movie audio (mov.c): a slot after the game's 4, no fake voice */
 #define MOV 4
-static void vstate(int slot, int st)
+static void set_voice_state(int slot, int st)
 {
     if (slot < MOV) {
         snd_mus_vstate(slot, st);
@@ -88,35 +88,35 @@ typedef struct {
     float gnext; /* gain at the end of the last job */
 } Mus;
 
-static Mus P[NP];
+static Mus players[NP];
 #define RAWN 512 /* raw ring entries (28 samples each: 325 ms) */
 static MeMusIn MI[NP] __attribute__((aligned(64)));
 /* written by the mixer only (uncached reads in ME mode) */
 static MeMusSt MS[NP] __attribute__((aligned(64)));
-static int mus_unc; /* the mixer runs on the ME: read MS uncached */
+static int music_state_uncached; /* the mixer runs on the ME: read MS uncached */
 static u32 mus_serial;
 /* mixer rounds with music (close waits for one) */
 static volatile u32 mus_round;
 extern int mus_own_thread;
 /* snd.c: own mixer on and smalloff bit 4 clear */
 int mus_raw_ok;
-static const volatile MeMusSt *ms_of(Mus *m)
+static const volatile MeMusSt *mixer_state_of(Mus *m)
 {
-    const MeMusSt *p = &MS[m - P];
-    return mus_unc ? (const volatile MeMusSt *)(0x40000000u | (u32)p) : p;
+    const MeMusSt *p = &MS[m - players];
+    return music_state_uncached ? (const volatile MeMusSt *)(0x40000000u | (u32)p) : p;
 }
 /* snd.c init: the mixer owns MS */
 void mus_ms_own(void) { sceKernelDcacheWritebackInvalidateRange(MS, sizeof MS); }
-static u32 raw_rd(Mus *m)
+static u32 raw_read_position(Mus *m)
 {
-    const volatile MeMusSt *t = ms_of(m);
+    const volatile MeMusSt *t = mixer_state_of(m);
     return t->on == m->on ? t->rd : 0;
 }
 static volatile int map[NS + 1] = {-1, -1, -1, -1, -1};
 static volatile int cB[NS + 1];
-static SceLwMutexWorkarea mx;
+static SceLwMutexWorkarea music_mutex;
 static volatile int run;
-static s16 *dec; /* 1024 stereo frames */
+static s16 *decoded_frames; /* 1024 stereo frames */
 static u32 probe_blk, probe_no, probe_sec, probe_ls, probe_le;
 static int probe_pl = -1;
 static u32 probe_t0;
@@ -130,32 +130,32 @@ static void kick(void)
         sceKernelSignalSema(mus_kick, 1);
     }
 }
-static void lk(void) { sceKernelLockLwMutex(&mx, 1, 0); }
-static void ul(void) { sceKernelUnlockLwMutex(&mx, 1); }
+static void music_lock(void) { sceKernelLockLwMutex(&music_mutex, 1, 0); }
+static void music_unlock(void) { sceKernelUnlockLwMutex(&music_mutex, 1); }
 static u32 to44(u32 n, u32 rate) { return (u32)(((u64)n * OUT_RATE + rate / 2) / rate); }
 
 /* ---- game side (called from the game's audio frame / SndStrReq under the big lock) ---- */
-static void do_prep(int slot, int blk, int str_no, u32 rate, u32 flag, u32 samples, u32 lp, u32 le)
+static void prepare_stream(int slot, int blk, int str_no, u32 rate, u32 flag, u32 samples, u32 lp, u32 le)
 {
     int i, pl = -1;
-    lk();
+    music_lock();
     for (i = 0; i < NP; i++) {
-        if (P[i].st == ST_FREE) {
+        if (players[i].st == ST_FREE) {
             pl = i;
             break;
         }
     }
     if (pl < 0) {
-        ul();
+        music_unlock();
         glue_log("mus: no free player for slot %d\n", slot);
         return;
     }
     /* stream prepared again without a free */
     if (map[slot] >= 0) {
-        P[map[slot]].close_req = 1;
-        P[map[slot]].st = ST_CLOSE;
+        players[map[slot]].close_req = 1;
+        players[map[slot]].st = ST_CLOSE;
     }
-    Mus *m = &P[pl];
+    Mus *m = &players[pl];
     m->blk = blk;
     m->rate = rate;
     m->str_no = str_no;
@@ -178,7 +178,7 @@ static void do_prep(int slot, int blk, int str_no, u32 rate, u32 flag, u32 sampl
     m->close_req = 0;
     m->st = ST_PREP;
     map[slot] = pl;
-    ul();
+    music_unlock();
     kick();
 }
 
@@ -191,7 +191,7 @@ void re4_mus_prep(int slot, int blk, int str_no, unsigned rate, unsigned flag, u
     /* SHD nibble offsets (the header's 2 nibbles counted) -> sample index; the end is inclusive */
     u32 lp = lptop_nbl / 16 * 14 + (lptop_nbl % 16 > 2 ? lptop_nbl % 16 - 2 : 0);
     u32 le = lpend_nbl / 16 * 14 + (lpend_nbl % 16 > 2 ? lpend_nbl % 16 - 2 : 0) + 1;
-    do_prep(slot, blk, str_no, rate, flag, samples, lp, le);
+    prepare_stream(slot, blk, str_no, rate, flag, samples, lp, le);
     glue_log("mus: prep slot %d blk %d str %d rate %u flag %x samples %u loop %u..%u\n", slot, blk, str_no, rate, flag,
              samples, lp, le);
 }
@@ -200,14 +200,14 @@ int re4_mus_ready(int slot)
 {
     int pl = slot >= 0 && slot < NS ? map[slot] : -1;
     /* no player: "ready" and silent (the voice stays at state 0) */
-    return pl < 0 || P[pl].st >= ST_READY;
+    return pl < 0 || players[pl].st >= ST_READY;
 }
 
 void re4_mus_seek(int slot, unsigned native_sample)
 {
     int pl = slot >= 0 && slot < NS ? map[slot] : -1;
     if (pl >= 0 && native_sample) {
-        P[pl].start = to44(native_sample, P[pl].rate);
+        players[pl].start = to44(native_sample, players[pl].rate);
     }
 }
 
@@ -218,40 +218,40 @@ void mus_state(int slot, int on)
     if (pl < 0) {
         return;
     }
-    Mus *m = &P[pl];
-    lk();
+    Mus *m = &players[pl];
+    music_lock();
     if (on && m->st == ST_READY) {
         m->st = ST_PLAY;
-        vstate(slot, 1);
+        set_voice_state(slot, 1);
     } else if (!on && m->st == ST_PLAY) {
         m->st = ST_FADE;
-        vstate(slot, 0);
+        set_voice_state(slot, 0);
     } /* the feeder ramps down */
-    ul();
+    music_unlock();
     kick();
 }
 void mus_vol(int slot, int c) { cB[slot] = c; }
 void mus_free(int slot)
 {
-    lk();
+    music_lock();
     int pl = map[slot];
     if (pl < 0) {
-        ul();
+        music_unlock();
         return;
     }
     map[slot] = -1;
     /* decoder transitions must preserve this request */
-    P[pl].close_req = 1;
-    P[pl].st = ST_CLOSE;
-    ul();
-    vstate(slot, 0);
+    players[pl].close_req = 1;
+    players[pl].st = ST_CLOSE;
+    music_unlock();
+    set_voice_state(slot, 0);
     kick();
 }
 
 /* ---- decoder thread ---- */
 static int ring_free(Mus *m) { return RING - (int)(m->wr - m->rd); }
 
-static void refill(Mus *m)
+static void refill_stream(Mus *m)
 {
     for (int k = 0; k < 2; k++) {
         u8 *wp;
@@ -276,7 +276,7 @@ static void refill(Mus *m)
     }
 }
 
-static void jump(Mus *m, u32 sample)
+static void seek_stream(Mus *m, u32 sample)
 {
     PspBufferInfo bi;
     int r = sceAtracGetBufferInfoForReseting(m->id, sample, &bi);
@@ -417,7 +417,7 @@ static int pump_vgs(Mus *m)
 }
 
 /* P2: copy up to 64 frames into the raw ring (the mixer decodes them), then write them back and publish */
-static void raw_wb(u8 *p, u32 n)
+static void raw_writeback(u8 *p, u32 n)
 {
     u32 a = (u32)p & ~63u;
     sceKernelDcacheWritebackRange((void *)a, ((u32)p + n - a + 63) & ~63u);
@@ -426,7 +426,7 @@ static int pump_raw(Mus *m)
 {
     u32 lim = m->looped ? m->nle : m->ntot, w0 = m->rw;
     int done = 0;
-    while (!m->dec_end && m->rw - raw_rd(m) < RAWN && done < 64) {
+    while (!m->dec_end && m->rw - raw_read_position(m) < RAWN && done < 64) {
         if (m->vpos >= lim) {
             m->dec_end = 1;
             break;
@@ -473,11 +473,11 @@ static int pump_raw(Mus *m)
     if (m->rw != w0) {
         u32 a = w0 & (RAWN - 1), z = m->rw & (RAWN - 1);
         if (a < z) {
-            raw_wb(m->rb + a * 32, (z - a) * 32);
+            raw_writeback(m->rb + a * 32, (z - a) * 32);
         } else {
-            raw_wb(m->rb + a * 32, (RAWN - a) * 32);
+            raw_writeback(m->rb + a * 32, (RAWN - a) * 32);
             if (z) {
-                raw_wb(m->rb, z * 32);
+                raw_writeback(m->rb, z * 32);
             }
         }
         __asm__ volatile("sync" ::: "memory");
@@ -606,7 +606,7 @@ static void open_stream(Mus *m)
     }
     sceAtracSetLoopNum(m->id, 0);
     if (m->start) {
-        jump(m, m->start + MUS_DELAY);
+        seek_stream(m, m->start + MUS_DELAY);
     }
     /* pump() primes the ring, then READY: the game's "ready" */
     if (!m->close_req) {
@@ -636,7 +636,7 @@ static void close_stream(Mus *m)
     free(m->ring);
     free(m->vb);
     free(m->rb);
-    lk();
+    music_lock();
     m->abuf = 0;
     m->ring = 0;
     m->vb = 0;
@@ -647,21 +647,21 @@ static void close_stream(Mus *m)
     m->fd = -1;
     m->close_req = 0;
     m->st = ST_FREE;
-    ul();
+    music_unlock();
     glue_log("mus: closed str %d: %u frames, %d loops, %u underruns\n", str_no, frames, loops, under);
 }
 
-static int pump(Mus *m)
+static int pump_raw_ring(Mus *m)
 {
     int done = 0;
     while (ring_free(m) >= FRAME && !m->dec_end && done < 4) {
         u32 pos = 0;
         int n = 0, end = 0, rem = 0;
-        refill(m);
+        refill_stream(m);
         sceAtracGetNextDecodePosition(m->id, &pos);
         /* ATRAC decodes on the ME: no MIST task in between (me.c) */
         me_lock();
-        int r = sceAtracDecodeData(m->id, (u16 *)dec, &n, &end, &rem);
+        int r = sceAtracDecodeData(m->id, (u16 *)decoded_frames, &n, &end, &rem);
         me_unlock();
         if (r < 0) {
             if ((u32)r == PSP_ATRAC_ERROR_NODATA_IN_BUFFER) {
@@ -690,15 +690,15 @@ static int pump(Mus *m)
         }
         for (int i = 0; i < take; i++) {
             u32 w = (m->wr + i) & (RING - 1);
-            m->ring[2 * w] = dec[2 * (first + i)];
-            m->ring[2 * w + 1] = dec[2 * (first + i) + 1];
+            m->ring[2 * w] = decoded_frames[2 * (first + i)];
+            m->ring[2 * w + 1] = decoded_frames[2 * (first + i) + 1];
         }
         m->wr += take;
         m->frames += take;
         done++;
         if (jmp) {
             m->loops++;
-            jump(m, m->ls);
+            seek_stream(m, m->ls);
         } else if (end) {
             m->dec_end = 1;
         }
@@ -713,7 +713,7 @@ static int dec_thread(SceSize a, void *argp)
     while (run) {
         int worked = 0;
         for (int i = 0; i < NP; i++) {
-            Mus *m = &P[i];
+            Mus *m = &players[i];
             if (m->close_req) {
                 close_stream(m);
                 worked = 1;
@@ -728,7 +728,7 @@ static int dec_thread(SceSize a, void *argp)
             case ST_READY:
             case ST_PLAY:
             case ST_FADE:
-                if (m->raw ? pump_raw(m) : m->vgs ? pump_vgs(m) : pump(m)) {
+                if (m->raw ? pump_raw(m) : m->vgs ? pump_vgs(m) : pump_raw_ring(m)) {
                     worked = 1;
                 }
                 if (!m->close_req && m->st == ST_PRIME && (m->wr - m->rd >= RING / 2 || m->dec_end)) {
@@ -744,11 +744,12 @@ static int dec_thread(SceSize a, void *argp)
         /* sound.txt "probe BLK STR SEC [LS LE]": a stream without the game */
         if (probe_sec && probe_pl < 0) {
             probe_pl = 0;
-            do_prep(NS - 1, probe_blk, probe_no, OUT_RATE, probe_le > probe_ls ? 4 : 0, probe_le, probe_ls, probe_le);
+            prepare_stream(NS - 1, probe_blk, probe_no, OUT_RATE, probe_le > probe_ls ? 4 : 0, probe_le, probe_ls,
+                           probe_le);
             probe_t0 = sceKernelGetSystemTimeLow();
         }
         if (probe_pl == 0 && map[NS - 1] >= 0) {
-            Mus *m = &P[map[NS - 1]];
+            Mus *m = &players[map[NS - 1]];
             if (m->st == ST_READY) {
                 cB[NS - 1] = 0;
                 mus_state(NS - 1, 1);
@@ -762,7 +763,8 @@ static int dec_thread(SceSize a, void *argp)
         if (!worked) {
             int nonraw = 0;
             for (int i = 0; i < NP; i++) {
-                if (P[i].st != ST_FREE && P[i].st != ST_ENDED && P[i].st != ST_DEAD && !P[i].raw) {
+                if (players[i].st != ST_FREE && players[i].st != ST_ENDED && players[i].st != ST_DEAD &&
+                    !players[i].raw) {
                     nonraw = 1;
                 }
             }
@@ -775,15 +777,15 @@ static int dec_thread(SceSize a, void *argp)
         }
     }
     for (int i = 0; i < NP; i++) {
-        if (P[i].id >= 0 || P[i].fd >= 0) {
-            close_stream(&P[i]);
+        if (players[i].id >= 0 || players[i].fd >= 0) {
+            close_stream(&players[i]);
         }
     }
     return 0;
 }
 
 /* ---- feeder thread ---- */
-static float gain_of(int slot)
+static float slot_gain(int slot)
 {
     int c = cB[slot];
     return c <= -904 ? 0.f : 0.75f * powf(10.f, c / 200.f);
@@ -792,20 +794,20 @@ static float gain_of(int slot)
 /* the streams' mix of n frames (n <= BLK) added into out with saturation: the SAS thread calls it on its buffer
  * (snd.c), so music needs no audio channel of its own (device: the audio driver mixes every channel in
  * software in its interrupt, and the separate feeder thread cost ~0.5 ms a frame). Returns the active streams. */
-static u32 mx_rounds, mx_under, mx_peak, mx_samples;
-static u64 mx_sq, mx_cnt;
+static u32 mix_rounds, mix_underruns, mix_peak, mix_sample_count;
+static u64 mix_square_sum, mix_square_count;
 /* raw streams mixed this round (mus_post), for the level stats */
 static int raw_active;
 
 /* P2: the raw streams' part of the mixer job (snd.c, before the mix; unc = the mixer runs on the ME) */
 void mus_job(MeMixJob *j, int unc)
 {
-    mus_unc = unc;
+    music_state_uncached = unc;
     if (!run || !mus_raw_ok) {
         return;
     }
     for (int i = 0; i < NP; i++) {
-        Mus *m = &P[i];
+        Mus *m = &players[i];
         MeMusIn *in = &MI[i];
         int st = m->st;
         m->jst = st;
@@ -821,7 +823,7 @@ void mus_job(MeMixJob *j, int unc)
             in->h0[c][0] = m->h0[c][0];
             in->h0[c][1] = m->h0[c][1];
         }
-        float g1 = st == ST_FADE ? 0.f : gain_of(m->slot);
+        float g1 = st == ST_FADE ? 0.f : slot_gain(m->slot);
         in->g0 = (s32)(m->g * 32768.f);
         in->g1 = (s32)(g1 * 32768.f);
         m->gnext = g1;
@@ -839,12 +841,12 @@ void mus_post(void)
         return;
     }
     for (int i = 0; i < NP; i++) {
-        Mus *m = &P[i];
+        Mus *m = &players[i];
         int st = m->jst;
         if (!MI[i].play || !m->raw) {
             continue;
         }
-        const volatile MeMusSt *t = ms_of(m);
+        const volatile MeMusSt *t = mixer_state_of(m);
         if (t->on != m->on) {
             continue;
         }
@@ -858,10 +860,10 @@ void mus_post(void)
         if (t->miss) {
             if (m->dec_end && st == ST_PLAY) {
                 m->st = ST_ENDED;
-                vstate(m->slot, 0);
+                set_voice_state(m->slot, 0);
             } else if (st == ST_PLAY) {
                 m->under++;
-                mx_under++;
+                mix_underruns++;
             }
         }
         if (st == ST_FADE) {
@@ -881,13 +883,13 @@ int mus_mix(s16 *out, int n)
         return 0;
     }
     for (int i = 0; i < NP; i++) {
-        Mus *m = &P[i];
+        Mus *m = &players[i];
         int st = m->st;
         if ((st != ST_PLAY && st != ST_FADE) || m->paused || m->raw) {
             continue;
         }
         active++;
-        float g1 = st == ST_FADE ? 0.f : gain_of(m->slot), g0 = m->g;
+        float g1 = st == ST_FADE ? 0.f : slot_gain(m->slot), g0 = m->g;
         int avail = (int)(m->wr - m->rd), k = avail < n ? avail : n;
         /* gain ramp in Q15 integers (the float lerp with a divide per sample was ~0.9 ms a frame on the device) */
         {
@@ -907,10 +909,10 @@ int mus_mix(s16 *out, int n)
             /* the game sees the voice end */
             if (m->dec_end && st == ST_PLAY) {
                 m->st = ST_ENDED;
-                vstate(m->slot, 0);
+                set_voice_state(m->slot, 0);
             } else if (st == ST_PLAY) {
                 m->under++;
-                mx_under++;
+                mix_underruns++;
             }
         }
         if (st == ST_FADE) {
@@ -918,28 +920,29 @@ int mus_mix(s16 *out, int n)
         }
     }
     /* the level stats (with the SAS mix) on every 8th call only */
-    if ((active || raw_active) && (mx_rounds & 7) == 0) {
+    if ((active || raw_active) && (mix_rounds & 7) == 0) {
         for (int k = 0; k < n * 2; k++) {
             int v = out[k];
             u32 mg = v < 0 ? -v : v;
-            mx_sq += (u64)(v * v);
-            if (mg > mx_peak) {
-                mx_peak = mg;
+            mix_square_sum += (u64)(v * v);
+            if (mg > mix_peak) {
+                mix_peak = mg;
             }
         }
-        mx_cnt += n * 2;
+        mix_square_count += n * 2;
     }
-    mx_rounds++;
-    if ((mx_samples += n) >= 5 * 44100) {
+    mix_rounds++;
+    if ((mix_sample_count += n) >= 5 * 44100) {
         int pl = 0;
         for (int i = 0; i < NP; i++) {
-            pl += P[i].st == ST_PLAY;
+            pl += players[i].st == ST_PLAY;
         }
         glue_log("mus: 5s: playing %d | rms %u peak %u (with SAS) | underruns %u | cB %d %d %d %d\n", pl,
-                 mx_cnt ? (u32)sqrt((double)mx_sq / (double)mx_cnt) : 0, mx_peak, mx_under, cB[0], cB[1], cB[2], cB[3]);
-        mx_samples = 0;
-        mx_sq = mx_cnt = 0;
-        mx_peak = mx_under = 0;
+                 mix_square_count ? (u32)sqrt((double)mix_square_sum / (double)mix_square_count) : 0, mix_peak,
+                 mix_underruns, cB[0], cB[1], cB[2], cB[3]);
+        mix_sample_count = 0;
+        mix_square_sum = mix_square_count = 0;
+        mix_peak = mix_underruns = 0;
     }
     return active;
 }
@@ -949,29 +952,29 @@ void mus_movie_start(const char *path)
 {
     snprintf(mov_path, sizeof mov_path, "%s", path);
     cB[MOV] = 0;
-    do_prep(MOV, 0, -1, OUT_RATE, 0, 0, 0, 0);
+    prepare_stream(MOV, 0, -1, OUT_RATE, 0, 0, 0, 0);
     if (map[MOV] >= 0) {
-        P[map[MOV]].paused = 0;
+        players[map[MOV]].paused = 0;
     }
 }
 /* samples played so far, or -1 before the start; *ended = the stream ran out (or never opened) */
 int mus_movie_pos(int *ended)
 {
     int pl = map[MOV];
-    *ended = pl < 0 || P[pl].st == ST_DEAD || P[pl].st == ST_ENDED;
+    *ended = pl < 0 || players[pl].st == ST_DEAD || players[pl].st == ST_ENDED;
     if (pl < 0) {
         return -1;
     }
-    if (P[pl].st == ST_READY) {
+    if (players[pl].st == ST_READY) {
         mus_state(MOV, 1);
     }
-    return P[pl].st >= ST_PLAY ? (int)P[pl].rd : -1;
+    return players[pl].st >= ST_PLAY ? (int)players[pl].rd : -1;
 }
 void mus_movie_pause(int on)
 {
     int pl = map[MOV];
     if (pl >= 0) {
-        P[pl].paused = on;
+        players[pl].paused = on;
     }
 }
 void mus_movie_stop(void)
@@ -1022,14 +1025,14 @@ int mus_init(void)
             return 0;
         }
     }
-    sceKernelCreateLwMutex(&mx, "re4_mus", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, 0);
-    dec = memalign(64, FRAME * 4);
-    if (!dec) {
+    sceKernelCreateLwMutex(&music_mutex, "re4_mus", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, 0);
+    decoded_frames = memalign(64, FRAME * 4);
+    if (!decoded_frames) {
         return 0;
     }
     for (int i = 0; i < NP; i++) {
-        P[i].fd = -1;
-        P[i].id = -1;
+        players[i].fd = -1;
+        players[i].id = -1;
     }
     SceUID f = glue_switch_open("sound.txt");
     if (f >= 0) {

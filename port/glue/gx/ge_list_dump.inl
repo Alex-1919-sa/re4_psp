@@ -1,9 +1,9 @@
 /* gedump.txt: walk one finished frame's GE list (CALLs followed) every 120 frames and log what the GE
  * executes: commands per opcode, redundant state writes, vertices by vertex type / weights / lights / texture format,
- * texture flushes, CLUT loads, matrix uploads. Included by gx.c; gedump_frame() runs after the frame's sceGuSync. */
-/* gd_nocopy: nocopy.txt probe (ge_lit_set without the overbright light copies) */
-static int gd_on, gd_cnt, gd_nocopy, gd_nolight;
-static void gd_log_vt(const char *what, const u32 *v, int n)
+ * texture flushes, CLUT loads, matrix uploads. Included by gx.c; ge_dump_frame() runs after the frame's sceGuSync. */
+/* ge_probe_no_light_copies: nocopy.txt probe (ge_set_lights without the overbright light copies) */
+static int ge_dump_on, ge_dump_frame_count, ge_probe_no_light_copies, ge_probe_no_lights;
+static void ge_dump_vertex_type(const char *what, const u32 *v, int n)
 {
     char b[400];
     int o = snprintf(b, sizeof b, "gedump: %s", what);
@@ -14,10 +14,10 @@ static void gd_log_vt(const char *what, const u32 *v, int n)
     }
     glue_log("%s\n", b);
 }
-static void gedump_frame(const u32 *start)
+static void ge_dump_frame(const u32 *start)
 {
     /* every ~120 frames: lists alternate main frame / OSD, so up to 240 calls */
-    if (!gd_on || ++gd_cnt < 240) {
+    if (!ge_dump_on || ++ge_dump_frame_count < 240) {
         return;
     }
     static u32 last[256], set[256], ncmd[256], nred[256];
@@ -171,7 +171,7 @@ static void gedump_frame(const u32 *start)
 #undef GD_ADD
                 st = (st + mx - 1) & ~(mx - 1);
                 u32 ix = (vtype >> 11) & 3, isz = ix == 1 ? 1 : ix == 2 ? 2 : ix == 3 ? 4 : 0;
-                u32 vb = st * n; /* indexed: upper bound (shared vertices counted per index) */
+                u32 vb = st * n; /* indexed: upper bound_textures (shared vertices counted per index) */
                 if ((vaddr & 0x1FFFFFFF) >= 0x04000000 && (vaddr & 0x1FFFFFFF) < 0x04800000) {
                     b_vram[1] += vb;
                 } else {
@@ -284,7 +284,7 @@ done:
     if (cmds < 500) {
         return; /* the OSD's own short list: wait for the main one */
     }
-    gd_cnt = 0;
+    ge_dump_frame_count = 0;
     glue_log("gedump: %u cmds, %u calls, %u prims (%u under 12 verts), %u verts, %u indexed, %u normals, %u colours, "
              "%u 2D\n",
              cmds, calls, prims, small_prims, v_total, v_idx, v_nrm, v_col, v_through);
@@ -300,8 +300,8 @@ done:
         "gedump: lint bad vertex addr %u, bad index addr %u, bad texture addr %u, empty prims %u, call overflow %u\n",
         l_vaddr, l_iaddr, l_tex, l_empty, l_deep);
 #undef GD_OK
-    gd_log_vt("verts by bone weights:", vt_w, 9);
-    gd_log_vt("lit verts by lights on:", vt_lights, 5);
+    ge_dump_vertex_type("verts by bone weights:", vt_w, 9);
+    ge_dump_vertex_type("lit verts by lights on:", vt_lights, 5);
     glue_log("gedump: lit verts with two GE lights at one position (overbright copy): %u; alpha-tested verts %u\n",
              v_duplight, v_ate);
     for (u32 k = 0; k < nbw; k++) {
@@ -312,7 +312,8 @@ done:
     glue_log("gedump: textured %u: unswizzled %u, no mip levels %u, texture in main RAM %u, 256+ size %u; blended %u; "
              "CLUT words loaded %u\n",
              v_tex, v_unswz, v_nomip, v_ram_tex, v_big, v_blend, clut_words);
-    gd_log_vt("verts by texture format (0 565 1 5551 2 4444 3 8888 4 T4 5 T8 8 DXT1 9 DXT3 10 DXT5):", psm_v, 16);
+    ge_dump_vertex_type("verts by texture format (0 565 1 5551 2 4444 3 8888 4 T4 5 T8 8 DXT1 9 DXT3 10 DXT5):", psm_v,
+                        16);
     { /* top opcodes and redundant writes */
         char b[600];
         int o = snprintf(b, sizeof b, "gedump: opcode count/redundant:");

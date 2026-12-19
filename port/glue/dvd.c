@@ -16,8 +16,9 @@ static SceUID disc = -1;
 static SceUID disc2 = -1;
 #define D2 0x80000000u /* flag on a startAddr / offset: the byte lives in disc 2 */
 #define DVD_STATE_CANCELED 10
-static u32 nent1;            /* entries of disc 1's FST; nent = nent1 + disc 2's extra files */
-static u32 *x_start, *x_len; /* per extra entry (e - nent1): disc 2 offset, length */
+static u32 disc1_entry_count; /* entries of disc 1's FST; nent = disc1_entry_count + disc 2's extra files */
+static u32 *extra_entry_offset,
+    *extra_entry_length; /* per extra entry (e - disc1_entry_count): disc 2 offset, length */
 static DVDDiskID disk_id;
 static u32 nent, fst_size;
 static int installed_assets;
@@ -123,7 +124,8 @@ static void dvd_disc2_close(void)
     disc2 = -1;
 }
 
-/* disc 2 (optional): append the files whose path disc 1 lacks as entries nent1... (callers hold no lock: start-up only)
+/* disc 2 (optional): append the files whose path disc 1 lacks as entries disc1_entry_count... (callers hold no lock:
+ * start-up only)
  */
 static void dvd_open_disc2(void)
 {
@@ -176,7 +178,7 @@ static void dvd_open_disc2(void)
         return;
     }
     u32 extra = 0;
-    char **nn = realloc(names, (nent1 + n2) * sizeof *names);
+    char **nn = realloc(names, (disc1_entry_count + n2) * sizeof *names);
     u32 *xs = calloc(n2, 4), *xl = calloc(n2, 4);
     if (!nn || !xs || !xl) {
         if (nn) {
@@ -198,23 +200,23 @@ static void dvd_open_disc2(void)
             continue; /* directories: not opened by the game */
         }
         u32 j;
-        for (j = 1; j < nent1; j++) {
+        for (j = 1; j < disc1_entry_count; j++) {
             if (names[j] && !strcmp(names[j], nm2[i])) {
                 break;
             }
         }
-        if (j < nent1) {
+        if (j < disc1_entry_count) {
             continue;
         }
-        names[nent1 + extra] = nm2[i];
+        names[disc1_entry_count + extra] = nm2[i];
         nm2[i] = 0;
         xs[extra] = be32(f2 + i * 12 + 4) | D2;
         xl[extra] = be32(f2 + i * 12 + 8);
         extra++;
     }
-    x_start = xs;
-    x_len = xl;
-    nent = nent1 + extra;
+    extra_entry_offset = xs;
+    extra_entry_length = xl;
+    nent = disc1_entry_count + extra;
     glue_log("dvd: disc 2 %s: %u extra files\n", p, extra);
     for (u32 i = 1; i < n2; i++) {
         free(nm2[i]);
@@ -320,7 +322,7 @@ static int dvd_open_disc(void)
     if (!build_names(fst, names, 1, nent, "", nent * 12)) {
         glue_fatal("Disc FST names could not be built\n");
     }
-    nent1 = nent;
+    disc1_entry_count = nent;
     dvd_open_disc2();
     glue_log("dvd: %.4s%.2s disc %u, %u entries\n", disk_id.gameName, disk_id.company, disk_id.diskNumber, nent);
     glue_unlock();
@@ -372,28 +374,28 @@ s32 DVDConvertPathToEntrynum(const char *path)
     return -1;
 }
 
-static u32 ov_size(u32 e);
+static u32 converted_size(u32 e);
 BOOL DVDFastOpen(s32 entry, DVDFileInfo *fi)
 {
     dvd_open_disc();
-    if (entry <= 0 || (u32)entry >= nent || ((u32)entry < nent1 && fst[entry * 12])) {
+    if (entry <= 0 || (u32)entry >= nent || ((u32)entry < disc1_entry_count && fst[entry * 12])) {
         return 0;
     }
     memset(fi, 0, sizeof *fi);
     if (installed_assets) {
         fi->startAddr = (u32)entry;
-        fi->length = ov_size((u32)entry);
+        fi->length = converted_size((u32)entry);
         return fi->length != 0;
     }
-    if ((u32)entry >= nent1) {
-        fi->startAddr = x_start[entry - nent1];
-        fi->length = x_len[entry - nent1];
+    if ((u32)entry >= disc1_entry_count) {
+        fi->startAddr = extra_entry_offset[entry - disc1_entry_count];
+        fi->length = extra_entry_length[entry - disc1_entry_count];
     } else {
         fi->startAddr = be32(fst + entry * 12 + 4);
         fi->length = be32(fst + entry * 12 + 8);
     }
     /* a converted file can be larger (rooms: decompressed) */
-    u32 cl = ov_size((u32)entry);
+    u32 cl = converted_size((u32)entry);
     if (cl) {
         fi->length = cl;
     }
@@ -420,14 +422,14 @@ void *DVDGetFSTLocation(void)
  * files (PPSSPP many more), so the least recently used one is closed when another is needed. One semaphore covers the
  * handle cache and the disc image, which three threads read (the DVD worker, the game thread's opens, gx.c's sidecar
  * loads). */
-static s8 *ov_st;   /* per entry: 0 = not checked, -1 = no converted file, 1 = converted */
-static u32 *ov_len; /* per converted entry: its size */
+static s8 *converted_state;   /* per entry: 0 = not checked, -1 = no converted file, 1 = converted */
+static u32 *converted_length; /* per converted entry: its size */
 #define NFD 6
 static struct {
     int key;
     SceUID fd;
     u32 used;
-} fdc[NFD];
+} fd_cache[NFD];
 static u32 fd_tick, fd_opens, fd_retry;
 static SceUID fd_sema = -1;
 static void fd_lock(void)
@@ -443,32 +445,32 @@ static SceUID fd_get(int key, const char *path)
 {
     int slot = -1;
     for (int i = 0; i < NFD; i++) {
-        if (fdc[i].fd > 0 && fdc[i].key == key) {
-            fdc[i].used = ++fd_tick;
-            return fdc[i].fd;
+        if (fd_cache[i].fd > 0 && fd_cache[i].key == key) {
+            fd_cache[i].used = ++fd_tick;
+            return fd_cache[i].fd;
         }
     }
     for (int tries = 0; tries < 3; tries++) {
         slot = -1;
         for (int i = 0; i < NFD; i++) {
-            if (fdc[i].fd <= 0) {
+            if (fd_cache[i].fd <= 0) {
                 slot = i;
                 break;
             }
-            if (slot < 0 || fdc[i].used < fdc[slot].used) {
+            if (slot < 0 || fd_cache[i].used < fd_cache[slot].used) {
                 slot = i;
             }
         }
-        if (fdc[slot].fd > 0) {
-            sceIoClose(fdc[slot].fd);
-            fdc[slot].fd = 0;
+        if (fd_cache[slot].fd > 0) {
+            sceIoClose(fd_cache[slot].fd);
+            fd_cache[slot].fd = 0;
         }
         SceUID f = sceIoOpen(path, PSP_O_RDONLY, 0);
         fd_opens++;
         if (f >= 0) {
-            fdc[slot].key = key;
-            fdc[slot].fd = f;
-            fdc[slot].used = ++fd_tick;
+            fd_cache[slot].key = key;
+            fd_cache[slot].fd = f;
+            fd_cache[slot].used = ++fd_tick;
             return f;
         }
         if ((u32)f == 0x80010002u) {
@@ -479,9 +481,9 @@ static SceUID fd_get(int key, const char *path)
         glue_log("dvd: open %s failed %08x, closing handles (%u opens, %u retries)\n", path, (unsigned)f, fd_opens,
                  fd_retry);
         for (int i = 0; i < NFD; i++) {
-            if (fdc[i].fd > 0 && tries) {
-                sceIoClose(fdc[i].fd);
-                fdc[i].fd = 0;
+            if (fd_cache[i].fd > 0 && tries) {
+                sceIoClose(fd_cache[i].fd);
+                fd_cache[i].fd = 0;
             }
         }
         sceKernelDelayThread(2000);
@@ -495,7 +497,7 @@ void glue_dvd_stats(u32 *opens, u32 *retries)
     *retries = fd_retry;
 }
 
-static const char *ov_dir = "disc/";
+static const char *converted_dir = "disc/";
 /* GE sidecars (port/tools/gemodel.py): <converted file>.ge holds the model display lists of that file as GE-ready
  * geometry. Its index (sorted {k1, k2, offset, size}) stays in memory from the file's first open; gx.c reads an entry
  * the first time a part is drawn (glue_ge_find). */
@@ -513,10 +515,10 @@ static int ge_nside;
 static void fd_forget(int key) /* caller holds fd_lock */
 {
     for (int i = 0; i < NFD; i++) {
-        if (fdc[i].fd > 0 && fdc[i].key == key) {
-            sceIoClose(fdc[i].fd);
-            fdc[i].fd = 0;
-            fdc[i].key = 0;
+        if (fd_cache[i].fd > 0 && fd_cache[i].key == key) {
+            sceIoClose(fd_cache[i].fd);
+            fd_cache[i].fd = 0;
+            fd_cache[i].key = 0;
             return;
         }
     }
@@ -579,7 +581,7 @@ int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
                 /* the shared entry store of index-only (version 4) sidecars: every entry once */
                 static char pak[320];
                 if (!pak[0]) {
-                    snprintf(pak, sizeof pak, "%s%sge.pak", glue_root, ov_dir);
+                    snprintf(pak, sizeof pak, "%s%sge.pak", glue_root, converted_dir);
                 }
                 SceUID f = !b ? -1 : ge_side[s].pak ? fd_get(GE_PAK_KEY, pak) : fd_get(0x40000000 + s, ge_side[s].path);
                 if (f < 0 || sceIoLseek(f, (SceOff)r[2], PSP_SEEK_SET) < 0 || sceIoRead(f, b, r[3]) != (int)r[3]) {
@@ -608,18 +610,18 @@ int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
 }
 
 /* the converted file of entry e: its handle, or < 0 (none); caller holds fd_lock */
-static SceUID ov_fd(u32 e)
+static SceUID converted_fd(u32 e)
 {
-    if (!ov_st) {
-        ov_st = calloc(nent, 1);
-        ov_len = calloc(nent, sizeof *ov_len);
+    if (!converted_state) {
+        converted_state = calloc(nent, 1);
+        converted_length = calloc(nent, sizeof *converted_length);
     }
-    if (ov_st[e] < 0) {
+    if (converted_state[e] < 0) {
         return -1;
     }
     char path[320];
-    snprintf(path, sizeof path, "%s%s%s", glue_root, ov_dir, names[e]);
-    if (!ov_st[e] && (gx_dbg & 0x4000)) { /* test: slow file opens (0..50 ms) */
+    snprintf(path, sizeof path, "%s%s%s", glue_root, converted_dir, names[e]);
+    if (!converted_state[e] && (gx_dbg & 0x4000)) { /* test: slow file opens (0..50 ms) */
         static u32 rs;
         if (!rs) {
             rs = 4242u + ((u32)gx_dbg >> 16) * 31337u;
@@ -628,11 +630,11 @@ static SceUID ov_fd(u32 e)
         sceKernelDelayThread((rs >> 16) % 50000);
     }
     SceUID f = fd_get((int)e, path);
-    if (ov_st[e]) {
+    if (converted_state[e]) {
         return f;
     }
     if (f < 0) {
-        ov_st[e] = -1;
+        converted_state[e] = -1;
         size_t l = strlen(names[e]);
         if (l > 4 && (!strcmp(names[e] + l - 4, ".das") || !strcmp(names[e] + l - 4, ".drs") ||
                       !strcmp(names[e] + l - 4, ".dat"))) {
@@ -641,16 +643,16 @@ static SceUID ov_fd(u32 e)
         return -1;
     }
     SceOff end = sceIoLseek(f, 0, PSP_SEEK_END);
-    ov_len[e] = end > 0 ? (u32)end : 0;
-    ov_st[e] = 1;
+    converted_length[e] = end > 0 ? (u32)end : 0;
+    converted_state[e] = 1;
     glue_log("dvd: converted %s\n", names[e]);
     ge_open(path);
     return fd_get((int)e, path); /* ge_open may have closed it */
 }
-static u32 ov_size(u32 e)
+static u32 converted_size(u32 e)
 {
     fd_lock();
-    u32 n = ov_fd(e) >= 0 ? ov_len[e] : 0;
+    u32 n = converted_fd(e) >= 0 ? converted_length[e] : 0;
     fd_unlock();
     return n;
 }
@@ -660,23 +662,23 @@ static int read_entry(u32 start, void *dst, u32 len, u32 off)
     if (installed_assets) {
         e = start;
     } else if (start & D2) {
-        for (e = nent1; e < nent; e++) {
-            if (x_start[e - nent1] == start && x_len[e - nent1] != 0) {
+        for (e = disc1_entry_count; e < nent; e++) {
+            if (extra_entry_offset[e - disc1_entry_count] == start && extra_entry_length[e - disc1_entry_count] != 0) {
                 break;
             }
         }
     } else {
-        for (e = 1; e < nent1; e++) {
+        for (e = 1; e < disc1_entry_count; e++) {
             if (!fst[e * 12] && be32(fst + e * 12 + 4) == start && be32(fst + e * 12 + 8) != 0) {
                 break;
             }
         }
-        if (e == nent1) {
+        if (e == disc1_entry_count) {
             e = nent;
         }
     }
     fd_lock();
-    SceUID f = e < nent ? ov_fd(e) : -1;
+    SceUID f = e < nent ? converted_fd(e) : -1;
     int r;
     if (f >= 0) {
         if (sceIoLseek(f, (SceOff)off, PSP_SEEK_SET) < 0) {
@@ -704,21 +706,21 @@ static int read_entry(u32 start, void *dst, u32 len, u32 off)
         }
     }
     fd_unlock();
-    /* VRAM texture copies made from this memory are stale (gx_tex.h) */
+    /* VRAM texture copies made from this memory are stale (gx/texture_binding.inl) */
     glue_tex_range_written(dst, len);
     return r;
 }
 
 /* ------------------------------------------------------------------ the read worker */
 #define NQ 64
-static DVDFileInfo *q[NQ];
+static DVDFileInfo *read_queue[NQ];
 static DVDCBCallback q_cancel[NQ];
 static u8 q_canceled[NQ];
-static u32 qh, qt;
+static u32 queue_head, queue_tail;
 static DVDFileInfo *active_fi;
 static DVDCBCallback active_cancel;
 static int active_canceled;
-static SceUID qsem = -1;
+static SceUID queue_sema = -1;
 
 void re4_fpu_noexc(void);
 static int worker(SceSize a, void *p)
@@ -727,22 +729,22 @@ static int worker(SceSize a, void *p)
     (void)p;
     re4_fpu_noexc();
     for (;;) {
-        sceKernelWaitSema(qsem, 1, 0);
+        sceKernelWaitSema(queue_sema, 1, 0);
         glue_lock();
-        u32 qi = qh % NQ;
-        DVDFileInfo *fi = qh != qt ? q[qi] : 0;
-        DVDCBCallback cancel = qh != qt ? q_cancel[qi] : 0;
-        int canceled = qh != qt ? q_canceled[qi] : 0;
+        u32 qi = queue_head % NQ;
+        DVDFileInfo *fi = queue_head != queue_tail ? read_queue[qi] : 0;
+        DVDCBCallback cancel = queue_head != queue_tail ? q_cancel[qi] : 0;
+        int canceled = queue_head != queue_tail ? q_canceled[qi] : 0;
         if (fi) {
-            q[qi] = 0;
+            read_queue[qi] = 0;
             q_cancel[qi] = 0;
             q_canceled[qi] = 0;
             active_fi = fi;
             active_cancel = cancel;
             active_canceled = canceled;
         }
-        if (qh != qt) {
-            qh++;
+        if (queue_head != queue_tail) {
+            queue_head++;
         }
         glue_unlock();
         if (!fi) {
@@ -784,13 +786,13 @@ BOOL DVDReadAsyncPrio(DVDFileInfo *fi, void *addr, s32 length, s32 offset, DVDCa
 {
     (void)prio;
     dvd_open_disc();
-    if (qsem < 0) {
-        qsem = sceKernelCreateSema("re4_dvdq", 0, 0, NQ, 0);
+    if (queue_sema < 0) {
+        queue_sema = sceKernelCreateSema("re4_dvdq", 0, 0, NQ, 0);
         SceUID t = sceKernelCreateThread("re4_dvd", worker, 0x12, 32 * 1024, PSP_THREAD_ATTR_USER, 0);
         sceKernelStartThread(t, 0, 0);
     }
     glue_lock();
-    if (qt - qh >= NQ) {
+    if (queue_tail - queue_head >= NQ) {
         glue_unlock();
         return 0;
     }
@@ -800,12 +802,12 @@ BOOL DVDReadAsyncPrio(DVDFileInfo *fi, void *addr, s32 length, s32 offset, DVDCa
     fi->cb.state = 1;
     fi->cb.transferredSize = 0;
     fi->callback = callback;
-    u32 qi = qt++ % NQ;
-    q[qi] = fi;
+    u32 qi = queue_tail++ % NQ;
+    read_queue[qi] = fi;
     q_cancel[qi] = 0;
     q_canceled[qi] = 0;
     glue_unlock();
-    sceKernelSignalSema(qsem, 1);
+    sceKernelSignalSema(queue_sema, 1);
     return 1;
 }
 s32 DVDReadPrio(DVDFileInfo *fi, void *addr, s32 length, s32 offset, s32 prio)
@@ -822,9 +824,9 @@ u32 DVDGetTransferredSize(DVDFileInfo *fi) { return fi->cb.transferredSize; }
 BOOL DVDCancelAsync(DVDCommandBlock *cb, DVDCBCallback callback)
 {
     glue_lock();
-    for (u32 n = qh; n < qt; n++) {
+    for (u32 n = queue_head; n < queue_tail; n++) {
         u32 qi = n % NQ;
-        if (q[qi] && &q[qi]->cb == cb) {
+        if (read_queue[qi] && &read_queue[qi]->cb == cb) {
             q_cancel[qi] = callback;
             q_canceled[qi] = 1;
             glue_unlock();

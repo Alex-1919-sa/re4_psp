@@ -18,22 +18,22 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 
-typedef struct { u32 flags; } GeHead;
-typedef struct { u32 nw,nvert,nidx,vb_off,idx_off,pi_off; u16 mats[8]; } SkBatch;
-typedef struct { u32 nb_full,nb_lod,pad[2]; SkBatch b[5]; } SkHead;
+typedef struct { u32 flags; } GeometryHeader;
+typedef struct { u32 nw,nvert,nidx,vb_off,idx_off,pi_off; u16 mats[8]; } SkinBatch;
+typedef struct { u32 nb_full,nb_lod,pad[2]; SkinBatch b[5]; } SkinHeader;
 struct SkPacket;
 typedef struct { u32 *draw; } GpuSkin;
-typedef struct DlEnt {
+typedef struct GeometryEntry {
     struct SkPacket *packets;
-    SkHead *sk;
+    SkinHeader *sk;
     GpuSkin gpu[5];
     GpuSkin *gpu_skin;
-    GeHead *h;
-} DlEnt;
+    GeometryHeader *h;
+} GeometryEntry;
 static struct { const u8 *pal; u32 mi,frame,frac; } ge_bone[8];
-static u32 st_frames,st_tris,st_tk[2],st_bk[2];
-static u32 sk_packet_bytes,sk_packet_builds,sk_packet_hits,sk_packet_fallback;
-static u32 sk_batches,sk_bone_up,sk_bone_skip;
+static u32 stat_frames,stat_tris,stat_tris_by_kind[2],stat_bytes_by_kind[2];
+static u32 skin_packet_bytes,skin_packet_builds,skin_packet_hits,skin_packet_fallbacks;
+static u32 skin_batch_count,skin_bones_sent,skin_bones_skipped;
 static unsigned alloc_live,alloc_bad_free,call_count;
 static const void *last_call;
 static void *allocs[32];
@@ -65,14 +65,14 @@ enum { BASE=0x10000000u,CALL=0x0a000000u,BOFS=0x2a000000u,RET=0x0b000000u,
 static u32 phys(const void *p) { return (u32)(uintptr_t)p & 0x0fffffffu; }
 static u32 base_word(u32 a) { return BASE|((a>>8)&0x000f0000u); }
 static u32 reconstruct(u32 b,u32 c) { return ((b&0x000f0000u)<<8)|(c&0x00ffffffu); }
-static void make_draw(u32 out[8],const SkBatch *b,u32 q) {
+static void make_draw(u32 out[8],const SkinBatch *b,u32 q) {
     u32 ia=0x04001000u+q*0x1000u,va=0x04002000u+q*0x1000u;
     out[0]=VTYPE|(0x00001300u+q);
     out[1]=base_word(ia);out[2]=IADDR|(ia&0xffffffu);
     out[3]=base_word(va);out[4]=VADDR|(va&0xffffffu);
     out[5]=PRIM|(3u<<16)|b->nidx;out[6]=RET;out[7]=0;
 }
-static int verify_draw(const u32 *d,const SkBatch *b,u32 q) {
+static int verify_draw(const u32 *d,const SkinBatch *b,u32 q) {
     u32 ia=0x04001000u+q*0x1000u,va=0x04002000u+q*0x1000u;
     return OP(d[0])==0x12 && d[1]==base_word(ia) && d[2]==(IADDR|(ia&0xffffffu)) &&
         d[3]==base_word(va) && d[4]==(VADDR|(va&0xffffffu)) &&
@@ -81,7 +81,7 @@ static int verify_draw(const u32 *d,const SkBatch *b,u32 q) {
 
 /* Interpret the actual packet, including the native draw CALL target and live
  * palette sublist. local[] mirrors the header's per-slot deduplication rule. */
-static int interpret(SkPacket *p,DlEnt *e,const u8 *pal,u32 lod,u32 expected_live_word) {
+static int interpret(SkPacket *p,GeometryEntry *e,const u8 *pal,u32 lod,u32 expected_live_word) {
     u32 first=lod?e->sk->nb_full:0,end=lod?first+e->sk->nb_lod:e->sk->nb_full;
     const u32 *pw=(const u32 *)pal;u32 np=pw[1],nwords=1,pre[8];
     for(unsigned j=0;j<8;j++)pre[j]=0xffffu;
@@ -94,7 +94,7 @@ static int interpret(SkPacket *p,DlEnt *e,const u8 *pal,u32 lod,u32 expected_liv
     const u32 *w=p->commands;u32 pos=0,cur_slot=0xffffffffu,local[8],slot_matrix[8];
     for(unsigned j=0;j<8;j++)local[j]=slot_matrix[j]=0xffffu;
     for(u32 q=first;q<end;q++) {
-        const SkBatch *b=e->sk->b+q;
+        const SkinBatch *b=e->sk->b+q;
         for(u32 j=0;j<b->nw;j++) if(b->mats[j]!=0xffffu) {
             u32 mi=b->mats[j]<np?b->mats[j]:0;
             if(local[j]==mi) continue;
@@ -130,9 +130,9 @@ static int interpret(SkPacket *p,DlEnt *e,const u8 *pal,u32 lod,u32 expected_liv
 int main(void) {
     static u32 palette[4+4*16] __attribute__((aligned(64)));
     static u32 draws[5][8] __attribute__((aligned(64)));
-    static SkHead sk __attribute__((aligned(64)));
-    static GeHead head={1};
-    static DlEnt ent;
+    static SkinHeader sk __attribute__((aligned(64)));
+    static GeometryHeader head={1};
+    static GeometryEntry ent;
     memset(&ent,0,sizeof ent);memset(&sk,0,sizeof sk);memset(palette,0,sizeof palette);
     palette[0]=0x4e494b53u;palette[1]=4;
     for(u32 mi=0;mi<4;mi++) {
@@ -151,9 +151,9 @@ int main(void) {
 
     SkPacket *near=sk_packet_get(&ent,(const u8 *)palette,0);
     CHECK(near,"build near packet");
-    u32 builds=sk_packet_builds;
+    u32 builds=skin_packet_builds;
     CHECK(sk_packet_get(&ent,(const u8 *)palette,0)==near,"cache hit preserves packet identity");
-    CHECK(sk_packet_builds==builds && sk_packet_hits==1,"cache hit counter/build count");
+    CHECK(skin_packet_builds==builds && skin_packet_hits==1,"cache hit counter/build count");
     CHECK(near->batches==3 && near->triangles==6 && near->bones==4 && near->skipped==3,"near packet stats");
     CHECK(interpret(near,&ent,(const u8 *)palette,0,0),"near BASE/CALL/BOFS/RET and draw ordering");
     CHECK(near->mask==7 && near->tail[0]==1 && near->tail[1]==0 && near->tail[2]==0,"near tail shadow");
@@ -171,7 +171,7 @@ int main(void) {
     CHECK(near->commands[count-1]==RET && !memcmp(near_words,near->commands,count*4),"packet stays immutable as palette changes");
 
     for(u32 j=0;j<8;j++){ge_bone[j].pal=(const u8 *)0x1234;ge_bone[j].mi=99;ge_bone[j].frame=3;ge_bone[j].frac=4;}
-    st_frames=42;call_count=0;last_call=NULL;
+    stat_frames=42;call_count=0;last_call=NULL;
     CHECK(sk_packet_emit(&ent,(const u8 *)palette,0,7)==1,"emit near packet");
     CHECK(call_count==1 && last_call==near->commands,"near CALL emitted");
     for(u32 j=0;j<8;j++) {
@@ -181,18 +181,18 @@ int main(void) {
     CHECK(sk_packet_emit(&ent,(const u8 *)palette,1,9)==1 && last_call==far->commands,"emit far packet");
     CHECK(ge_bone[0].mi==2 && ge_bone[1].mi==1 && ge_bone[0].frac==9,"far ge_bone tail state");
 
-    u32 old_bytes=sk_packet_bytes,old_fallback=sk_packet_fallback,old_calls=call_count;
+    u32 old_bytes=skin_packet_bytes,old_fallback=skin_packet_fallbacks,old_calls=call_count;
     static u32 other_palette[4+4*16] __attribute__((aligned(64)));
     memcpy(other_palette,palette,sizeof palette);
-    sk_packet_bytes=SK_PACKET_BUDGET;
+    skin_packet_bytes=SK_PACKET_BUDGET;
     CHECK(sk_packet_emit(&ent,(const u8 *)other_palette,0,0)==0,"budget exhaustion falls back");
-    CHECK(sk_packet_fallback==old_fallback+1 && call_count==old_calls,"budget fallback emits no stale packet");
-    sk_packet_bytes=old_bytes;
+    CHECK(skin_packet_fallbacks==old_fallback+1 && call_count==old_calls,"budget fallback emits no stale packet");
+    skin_packet_bytes=old_bytes;
 
-    sk_packets_reset_index();
+    skin_packets_reset_index();
     for(u32 i=0;i<SK_PACKET_HASH;i++) CHECK(sk_packet_index[i]==NULL,"index reset before free");
-    sk_packets_free(&ent);
-    CHECK(ent.packets==NULL && sk_packet_bytes==0,"free returns packet budget");
+    skin_packets_free(&ent);
+    CHECK(ent.packets==NULL && skin_packet_bytes==0,"free returns packet budget");
     CHECK(!alloc_live && !alloc_bad_free,"no leaked/double-freed packet allocations");
     puts("skin packet semantic checks passed");
     return 0;

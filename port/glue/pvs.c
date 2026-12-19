@@ -21,8 +21,8 @@ typedef struct {
     u32 pad[2];
 } PvsHead;
 
-static u8 *pvs_buf;
-static PvsHead *pvs_h;
+static u8 *pvs_file;
+static PvsHead *pvs_header;
 static PvsCell *pvs_cells;
 static u32 *pvs_sets;
 static int pvs_room = -1, pvs_mode = -1; /* mode: 0 off, 1 on, 2 dry */
@@ -31,9 +31,9 @@ u32 re4_pvs_hidden_n, re4_pvs_tested_n;
 
 static void pvs_load(int room)
 {
-    free(pvs_buf);
-    pvs_buf = 0;
-    pvs_h = 0;
+    free(pvs_file);
+    pvs_file = 0;
+    pvs_header = 0;
     pvs_room = room;
     char p[192];
     snprintf(p, sizeof p, "%sdisc/pvs/r%03x.pvs", glue_root, room & 0xFFF);
@@ -45,12 +45,12 @@ static void pvs_load(int room)
     sceIoLseek(f, 0, PSP_SEEK_SET);
     u8 *b = n > (int)sizeof(PvsHead) ? malloc(n) : 0;
     if (b && sceIoRead(f, b, n) == n && ((PvsHead *)b)->magic == 0x31535650) {
-        pvs_buf = b;
-        pvs_h = (PvsHead *)b;
+        pvs_file = b;
+        pvs_header = (PvsHead *)b;
         pvs_cells = (PvsCell *)(b + sizeof(PvsHead));
-        pvs_sets = (u32 *)(pvs_cells + pvs_h->nx * pvs_h->nz);
-        glue_log("pvs: r%03x %ux%u cells, %u targets, %u sets, %d KB\n", room & 0xFFF, pvs_h->nx, pvs_h->nz,
-                 pvs_h->nbits, pvs_h->nsets, n >> 10);
+        pvs_sets = (u32 *)(pvs_cells + pvs_header->nx * pvs_header->nz);
+        glue_log("pvs: r%03x %ux%u cells, %u targets, %u sets, %d KB\n", room & 0xFFF, pvs_header->nx, pvs_header->nz,
+                 pvs_header->nbits, pvs_header->nsets, n >> 10);
     } else {
         free(b);
         glue_log("pvs: r%03x: no bake (%s)\n", room & 0xFFF, b ? "bad file" : "missing or out of memory");
@@ -58,13 +58,13 @@ static void pvs_load(int room)
     sceIoClose(f);
 }
 
-static PvsCell *pvs_at(f32 x, f32 z)
+static PvsCell *pvs_cell_at(f32 x, f32 z)
 {
-    int i = (int)((x - pvs_h->x0) / pvs_h->cell), k = (int)((z - pvs_h->z0) / pvs_h->cell);
-    if (x < pvs_h->x0 || z < pvs_h->z0 || i >= pvs_h->nx || k >= pvs_h->nz) {
+    int i = (int)((x - pvs_header->x0) / pvs_header->cell), k = (int)((z - pvs_header->z0) / pvs_header->cell);
+    if (x < pvs_header->x0 || z < pvs_header->z0 || i >= pvs_header->nx || k >= pvs_header->nz) {
         return 0;
     }
-    return &pvs_cells[k * pvs_h->nx + i];
+    return &pvs_cells[k * pvs_header->nx + i];
 }
 
 /* 1: the box (centre c, half size r in x / z, y from c[1] - r to c[1] + r) cannot be seen from cam */
@@ -92,16 +92,16 @@ int re4_pvs_hidden(int room, const f32 cam[3], const f32 c[3], f32 r)
     if (room != pvs_room) {
         pvs_load(room);
     }
-    if (!pvs_h) {
+    if (!pvs_header) {
         return 0;
     }
     re4_pvs_tested_n++;
-    PvsCell *v = pvs_at(cam[0], cam[2]);
+    PvsCell *v = pvs_cell_at(cam[0], cam[2]);
     if (!v || v->set < 0 || cam[1] < v->cy0 || cam[1] > v->cy1) {
         return 0;
     }
-    const u32 *vis = pvs_sets + v->set * ((pvs_h->nbits + 31) >> 5);
-    f32 cs = pvs_h->cell;
+    const u32 *vis = pvs_sets + v->set * ((pvs_header->nbits + 31) >> 5);
+    f32 cs = pvs_header->cell;
     for (f32 z = c[2] - r;; z += cs) {
         if (z > c[2] + r) {
             z = c[2] + r;
@@ -110,7 +110,7 @@ int re4_pvs_hidden(int room, const f32 cam[3], const f32 c[3], f32 r)
             if (x > c[0] + r) {
                 x = c[0] + r;
             }
-            PvsCell *t = pvs_at(x, z);
+            PvsCell *t = pvs_cell_at(x, z);
             if (!t || t->bit < 0 || c[1] - r < t->y0 || c[1] + r > t->y1) {
                 return 0;
             }

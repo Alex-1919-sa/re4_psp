@@ -30,7 +30,7 @@ static inline f32 shadowRate(Vec* pos, Vec* lpos, f32 range)
 // a shadow sprite (texture 0x13) per joint plus interpolated blobs between flagged joints; alpha
 // scales with the light's red component, Shd_color and the distance rate. Disp_flg 0x02000000 or
 // Shd_color 0xFF disables it.
-int re4_lite_no_foot_shadow = 0;   // PSP: foot shadows are back (native quads, nr.h nr_shadow_quad)
+int re4_lite_no_foot_shadow = 0;   // PSP: foot shadows are back (native quads, gx/foot_shadows.inl nr_shadow_quad)
 
 extern "C" u32 re4_meoff;   // me.c: round 2 switches (docs/agent_meoff.md)
 void DrawFootShadow(cModel* pMod)
@@ -233,7 +233,7 @@ void DrawFootShadow(cModel* pMod)
 }
 
 // Draws one flat shadow quad of half-size `size` at pos (floor height) with the given alpha.
-// PSP: one native textured quad, black with the sprite's alpha x `alpha` (the GX TEV setup it replaces), nr.h nr_shadow_quad.
+// PSP: one native textured quad, black with the sprite's alpha x `alpha` (the GX TEV setup it replaces), gx/foot_shadows.inl nr_shadow_quad.
 extern "C" void nr_shadow_quad(const void* tex, const f32 v[3][4], f32 x, f32 y, f32 z, f32 size, f32 alpha);
 void drawShadowParts(GXTexObj* tex, Vec* pos, f32 size, f32 alpha)
 {

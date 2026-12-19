@@ -418,7 +418,7 @@ PATCHES = {
                               ("    if (!collision_sphere_hexahedron(&sph, h)) {\n        return 0xFFFF;\n    }\n    CameraGetLookVecInverse", "    if (!re4_cull(&sph, h, data)) {\n        return 0xFFFF;\n    }\n    CameraGetLookVecInverse", 2),
                               ("        if (!collision_sphere_hexahedron(&sph, h)) {\n            return 0xFFFF;", "        if (!re4_cull(&sph, h, data)) {\n            return 0xFFFF;", 1)],
     "src/game/trans.cpp": [('#include "shape.h"\n', '#include "shape.h"\nextern "C" void glue_gx_model_arrays(int mode, const void* model);\nextern "C" void glue_gx_view_model(const f32 v[3][4], const f32 m[3][4]);\n', 1),
-                           # (2026-11-13: the commonModelTrans patches went with the GX model path; models are native, nr.h)
+                           # (2026-11-13: the commonModelTrans patches went with the GX model path; models are native, gx/model_renderer.inl)
                            # GE skinning (2026-11-12): a model flagged by gemodel.py (cModelData flags bit 28, read by nothing else) is skinned by the
                            # GE: the blended matrices (MakeWeightPalette's ROMtx at re4_lc) are copied into the normal buffer (magic + count + n x 0x30)
                            # and no CPU skinning runs (gx.c dl_draw sets them as GE bone matrices). gxdbg 0x4000 keeps the CPU position skinning
