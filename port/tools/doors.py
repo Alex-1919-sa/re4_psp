@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the G3.2 door tests (port/tools/checks/G3.2-doors-*.{input,json}) from the converted rooms in build/disc_snd/st1.
+"""Generate the G3.2 door tests (port/tools/checks/G3.2-doors-*.{input,json}) from the converted rooms in build/disc_act/st1.
 A door is a type-1 AEV area (sce_at.h / sce_at.cpp sceAtFunc_door): a quad or cylinder, trigger bit 2 (walk in) or bit 3
 (action button), a destination room + arrival position. Leon is teleported to the arrival point of the matching door
 in the destination room (it sits next to this door), turned to face it, walks in and presses A (the door fires on the action key).
@@ -9,7 +9,7 @@ import glob, json, math, os, struct, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "port/tools/checks")
-ST1 = os.path.join(ROOT, "build/disc_snd/st1")
+ST1 = os.path.join(ROOT, "build/disc_act/st1")
 GAP = 800          # frames per hop: load + fade (the 120-frame stop filter) + walk
 PRE = 3400         # plain start: codec and manual closed, Leon in r101 (same prelude as G2.2)
 # plain start with ENEMY SET off (menu: DOWN x8, RIGHT, START): villagers that notice Leon bar r101's doors to r100 and r103
@@ -84,7 +84,7 @@ def build(D, start, hops):
         ev, t = list(PLAIN), PRE
     else:
         import conv, rooms
-        stages = rooms.read_stages(bytearray(conv.Disc(rooms.DISC1).file("debug/roominfo.dat")))
+        stages = rooms.read_stages(rooms.roominfo())
         keys = rooms.build(stages, start >> 8, stages[start >> 8].index(start)) + ["DOWN"] * 4 + ["RIGHT"]   # row 8: ENEMY SET off
         ev = ["%d %s 4" % (rooms.FIRST + rooms.GAP * i, k) for i, k in enumerate(keys)]
         t0 = rooms.FIRST + rooms.GAP * len(keys) + 30

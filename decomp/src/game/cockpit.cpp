@@ -114,6 +114,15 @@ void LifeMeter::roomInit()
     IdSys.unitPtr(0x40, IDC_LIFE_METER)->be_flag &= ~8;
     IdSys.unitPtr(0x41, IDC_LIFE_METER)->be_flag &= ~8;
     IdSys.unitPtr(0x42, IDC_LIFE_METER)->be_flag &= ~8;
+    // PSP port 2026-12-16: the PS2 life meter table (the port's only data since 2026-12-04) has six name plates,
+    // 0x40..0x45. The GameCube code hid three, so 0x43..0x45 drew over "Leon" (junk glyphs, no plate edge).
+    for (int id = 0x43; id <= 0x45; id++) {
+        ID_UNIT* name = IdSys.unitPtr(id, IDC_LIFE_METER);
+        name->be_flag &= ~8;
+        if (pG->pl_type == id - 0x40) {
+            name->be_flag |= 8;
+        }
+    }
     switch (pG->pl_type) {
     case 0:
         IdSys.unitPtr(0x40, IDC_LIFE_METER)->be_flag |= 8;
@@ -513,11 +522,27 @@ void ActionButton::move()
             id = 0;
             break;
         }
+#if RE4_PSP
+        // core.dat is the PS2 file: its icon groups as the PS2 executable picks them (SLUS_211.34 0x1AF100).
+        // Prompt 6 (Ashley) uses the PS2 layout 2 icon (circle), because the PSP has no R2.
+        static const u8 ps2_id[17] = {0, 20, 12, 3, 4, 7, 19, 0, 0, 10, 11, 6, 5, 2, 21, 22, 14};
+        id = m_disp_flag < 17 ? ps2_id[m_disp_flag] : 0;
+#endif
         IdSys.kill(0xFF, IDC_ACT_BUTTON);
         IdSys.set((ID_FILE_HEADER*) CORE_ARC(CORE_ACTION_BUTTON_ID), 1, IDC_ACT_BUTTON, 0x13, 5, 0);
         IdSys.set((ID_FILE_HEADER*) CORE_ARC(CORE_ACTION_BUTTON_ID), 0xF0, IDC_ACT_BUTTON, 0x13, 5, 0);
         if (m_disp_flag != 0) {
             IdSys.set((ID_FILE_HEADER*) CORE_ARC(CORE_ACTION_BUTTON_ID), id, IDC_ACT_BUTTON, 0x13, 5, 0);
+#if RE4_PSP
+            // SLUS_211.34 0x1AF250: the label ("Left" under the stick) has one texture per language; the file defaults to
+            // another language. 0 = English, the only language of this port.
+            u8 label = id == 5 ? 15 : id == 6 ? 16 : id == 13 ? 17 : id == 14 ? 18 : id == 22 ? 0xF1 : 0xFF;
+            if (label != 0xFF) {
+                ID_UNIT* u = IdSys.unitPtr(label, IDC_ACT_BUTTON);
+                u->tex_flag |= 2;
+                u->texNo = 0;
+            }
+#endif
         }
     }
     m_disp_flag_old = m_disp_flag;

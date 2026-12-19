@@ -110,6 +110,10 @@ void* roomInfoAddr;
 s8 system_vcnt;
 
 static void systemScreenInit();
+#if RE4_PSP
+extern "C" void re4_mov_draw_band(void);   // port/glue/mov.c
+int EvtMovieOn();                       // event.cpp
+#endif
 
 // Program entry: systemStartInit, then on every soft reset restores the reset-keep block (pRK),
 // starts the title task and runs the frame loop until systemResetCheck sees the next soft reset.
@@ -172,6 +176,11 @@ RESTART:
             if (!SysFlagChk(pG, SYS_TRANS_STOP) || (StaFlagChk(pG, STA_SUB_SCRN))) {
                 IdSys.trans();
             }
+#if RE4_PSP
+            if (EvtMovieOn()) {
+                re4_mov_draw_band();   // a cutscene's movie covers the screen (event.cpp): no 3D scene
+            } else
+#endif
             if (!SysFlagChk(pG, SYS_TRANS_STOP)) {
                 Trans();
             }

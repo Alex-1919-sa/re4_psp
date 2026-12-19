@@ -9,7 +9,6 @@
 #include <ctype.h>
 #include <stdio.h>
 #include "glue.h"
-#include "resources.h"
 
 static const char *paths[] = {"", "host0:/re4.gcm", "umd0:/re4.gcm", 0};   /* "" = <glue_root>re4.gcm */
 static SceUID disc = -1;
@@ -216,7 +215,12 @@ s32 DVDConvertPathToEntrynum(const char *path)
         while (first < end) {
             u32 mid = first + (end - first) / 2;
             int order = strcmp(names[mid], low);
-            if (order == 0) return (s32)mid;
+            if (order == 0) {
+                static u8 *seen;   /* PSP port: test log (PS2-only asset trace, 2026-12-17): each opened path once */
+                if (!seen) seen = calloc(nent, 1);
+                if (seen && !seen[mid]) { seen[mid] = 1; glue_log("dvd: open %s\n", names[mid]); }
+                return (s32)mid;
+            }
             if (order < 0) first = mid + 1;
             else end = mid;
         }
@@ -443,6 +447,7 @@ static int read_entry(u32 start, void *dst, u32 len, u32 off)
         if (r >= 0 && (u32)r < len) { memset((u8 *)dst + r, 0, len - (u32)r); r = (int)len; }
     }
     fd_unlock();
+    glue_tex_range_written(dst, len);           /* VRAM texture copies made from this memory are stale (gx_tex.h) */
     return r;
 }
 
@@ -534,7 +539,11 @@ BOOL DVDCancelAsync(DVDCommandBlock *cb, DVDCBCallback callback)
     }
     if (active_fi && &active_fi->cb == cb) { active_cancel = callback; active_canceled = 1; glue_unlock(); return 1; }
     glue_unlock();
-    return 0;
+    /* 2026-12-16: a block with no read in flight (the game cancels a request between two pieces) gets its callback
+     * at once, as the SDK does for an ended block. Without it the request waited for the callback for ever and held
+     * the DVD queue: every later background read (the map's room models) never started. */
+    if (callback) callback(0, cb);
+    return 1;
 }
 s32 DVDCancelAll(void) { return 0; }
 DVDDiskID *DVDGetCurrentDiskID(void) { dvd_open_disc(); return &disk_id; }

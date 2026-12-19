@@ -150,7 +150,7 @@ void sp_PosRand_trans_1a(cEspSeqHead* head, cEspSeqTbl* gen);
 // the room id read through the struct view of pG (global.h pG) right after the "x:/soft/room/" template copy: the
 // pG load then depends on the copy's stores and the target's store order (word 1 last, `stw r9,4(r30)` right before
 // `lwz r9,pG`) follows; the plain G_ROOM_ID read is a fixed scalar the stores do not order
-#define G_ROOM_ID_S (*(u16*) &pG->stage_no)
+#define G_ROOM_ID_S (G_ROOM_ID)
 
 // The model an effect generator hangs on: the db_mod slot of its Parent_no, else the viewer's
 // model 0.

@@ -32,6 +32,7 @@ ROUND = 0.04                                     # "round" mode: tolerance at mo
 TOP = int(os.environ.get("MESHVIEW_TOP", "40"))                                        # models per run, biggest first
 OUT = os.path.join(HERE, "..", "..", "build", "meshview")
 models = []
+TEXPRE = ""             # lod_export.py: texture name prefix of one of its parallel parts
 HDR = []                                         # (file, model no, part no, 0x20-byte part header) for hairstudy.py
 WORKS = {}                                       # (id(data), model offset) -> (big-endian copy of the room file, its TPL offset)
 TPLS = {}                                        # disc file -> [(TPL offset, texture count, big-endian copy of it)]
@@ -164,7 +165,7 @@ def texture(snap, tb, tid):
             for x in range(w):
                 flat += bytes(px[y * pw + x][:4])
         os.makedirs(os.path.join(OUT, "tex"), exist_ok=True)
-        name = "tex/%d.png" % len([k for k in TEXPNG if TEXPNG[k]])
+        name = "tex/%s%d.png" % (TEXPRE, len([k for k in TEXPNG if TEXPNG[k]]))
         png(os.path.join(OUT, name), w, h, flat)
         TEXRGBA[name] = (w, h, bytes(flat))
         TEXPNG[key] = name
@@ -256,7 +257,7 @@ def export(m):
         rgb = [255] * len(rgb)
     lod = [[], [], [], [], []]                   # per part (4: hybrid far mesh)
     room, hmodel, hthin = f.split("/")[-1].split(".")[0], None, []
-    mj = os.path.join(ROOT, "..", "LOD-tool", "meshes", "%s_%d.json" % (room, no))
+    mj = os.path.join(ROOT, "build", "lod_ps2", "meshes", "%s_%d.json" % (room, no))
     vp = os.path.join(ROOT, "build", "viewpaths", room + ".json")
     if LOD and HYBRID and os.path.isfile(mj) and os.path.isfile(vp):
         hg = json.load(open(vp))["models"].get("%s_%d" % (room, no))

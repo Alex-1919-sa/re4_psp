@@ -3,7 +3,7 @@
 port/glue/occl.c draws them on the GE each frame from the predicted next camera (fog-encoded depth, 128 x 64) and
 skips characters behind them.
 
-usage: occl.py ROOM [ROOM...] [--disc DIR] [--min-area M2]     e.g. occl.py r101     (default disc: build/disc_snd)
+usage: occl.py ROOM [ROOM...] [--disc DIR] [--min-area M2]     e.g. occl.py r101     (default disc: build/disc_act)
 
 Ground: the scenario collision's floor triangles, GROUND_DROP lower. Occluders as pvs.occluders(): the room's SMD works with the LOD tool's mesh export, cutout parts (colour + mask pair,
 alpha tested) left out except their floor triangles (blended ground layers), parts with transparent texels left out, triangles under MIN_AREA dropped (both conservative: less
@@ -70,7 +70,7 @@ def export(room, disc, min_area):
 
 def main():
     args = sys.argv[1:]
-    disc = os.path.join(pvs.ROOT, "build", "disc_snd")
+    disc = os.path.join(pvs.ROOT, "build", "disc_act")
     min_area = MIN_AREA
     if "--disc" in args:
         i = args.index("--disc")

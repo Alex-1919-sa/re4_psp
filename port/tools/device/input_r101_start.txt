@@ -1,0 +1,12 @@
+# Debug room boot, dismiss the manual, then r101 at the New Game spawn (PCSX2 reference view); aim from 780.
+120 START
+360 START 4
+420 RIGHT 4
+432 RIGHT 4
+444 RIGHT 4
+480 A 4
+510 B 4
+540 A 4
+660 TP -51510 165 21834 2.33
+680 SU 4
+780 R 200

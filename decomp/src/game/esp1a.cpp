@@ -59,9 +59,9 @@ void cEsp1a::move()
             CameraGetUpVec(cam, &up);
             PSVECCrossProduct(&look, &up, &side);
             PSVECScale(&look, &w->Move_vec, -w->Dist.z);
-            PSVECScale(&side, &tmp, w->Dist.x * fRand1_1());
+            PSVECScale(&side, &tmp, w->Dist.x * EspRand1_1());
             PSVECAdd(&w->Move_vec, &tmp, &w->Move_vec);
-            PSVECScale(&up, &tmp, w->Dist.y * fRand1_1());
+            PSVECScale(&up, &tmp, w->Dist.y * EspRand1_1());
             PSVECAdd(&w->Move_vec, &tmp, &w->Move_vec);
             if (parent != pEffParentWorld) {
                 PSMTXInverse(parent->mat, inv);

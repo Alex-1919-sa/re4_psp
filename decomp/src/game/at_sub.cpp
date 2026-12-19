@@ -17,19 +17,24 @@ Vec BoxTmp[16];
 #define SQ_DIST(a, b) \
     (((a)->x - (b)->x) * ((a)->x - (b)->x) + ((a)->y - (b)->y) * ((a)->y - (b)->y) + ((a)->z - (b)->z) * ((a)->z - (b)->z))
 
+static inline bool surfaceCross(Vec* out, Vec* from, Vec* to, f32 d0, f32 d1)
+{
+    if (d0 * d1 < 0.0f) {
+        f32 a0 = fabsf(d0);
+        f32 a1 = fabsf(d1);
+        InterVectorXYZ(out, from, to, a1 / (a0 + a1));
+        return true;
+    }
+    return false;
+}
+
 // Segment point1 -> point2 against the plane through `a` with normal `n`: 1 and the crossing
 // point in *out when the ends lie on opposite sides; else *out = point2 and 0.
 int At_surface_line_ck(Vec* cross, Vec* a, Vec* norm, Vec* point1, Vec* point2)
 {
-    f32 d0;
-    f32 d1;
-
-    d0 = At_surface_point_rel(a, norm, point1);
-    d1 = At_surface_point_rel(a, norm, point2);
-    if (d0 * d1 < 0.0f) {
-        f32 a0 = fabsf(d0);
-        f32 a1 = fabsf(d1);
-        InterVectorXYZ(cross, point1, point2, a1 / (a0 + a1));
+    f32 d0 = At_surface_point_rel(a, norm, point1);
+    f32 d1 = At_surface_point_rel(a, norm, point2);
+    if (surfaceCross(cross, point1, point2, d0, d1)) {
         return 1;
     }
     if (cross) {
@@ -500,45 +505,56 @@ static f32 At_line_rate(f32 a, f32 b)
     return b / a;
 }
 
-// Gathers the triangle's vertices / normal / attribute and runs At_poly_sphere_ck2.
+static u32 sphereTriangleContact(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r, u32 flag, f32 d0, f32 d, bool* edgeCandidate);
+
 u32 At_poly_sphere_ck(cSat* atp, SAT_POLY* poly, Vec* pos0, Vec* pos1, f32 r, u32 flag, u32 mask)
 {
-    Vec tri[3];
-    Vec n;
-    u32 attr;
-
-    tri[0].x = atp->vtx[poly->v[0]].x;
-    tri[0].y = atp->vtx[poly->v[0]].y;
-    tri[0].z = atp->vtx[poly->v[0]].z;
-    tri[1].x = atp->vtx[poly->v[1]].x;
-    tri[1].y = atp->vtx[poly->v[1]].y;
-    tri[1].z = atp->vtx[poly->v[1]].z;
-    tri[2].x = atp->vtx[poly->v[2]].x;
-    tri[2].y = atp->vtx[poly->v[2]].y;
-    tri[2].z = atp->vtx[poly->v[2]].z;
-    n.x = atp->norm_p[poly->m_Normal].x;
-    n.y = atp->norm_p[poly->m_Normal].y;
-    n.z = atp->norm_p[poly->m_Normal].z;
-    attr = Get_poly_attr(poly);
-    return At_poly_sphere_ck2(tri, &n, attr, pos0, pos1, r, flag, mask);
+    return At_poly_sphere_ck_masked(atp, poly, pos0, pos1, r, flag, At_line_reject_mask(flag, mask), 0);
 }
 
-// Swept sphere (oldPos -> pos, radius r) against a front-facing triangle: a sphere ending
-// within r of the plane over the face is pushed out along the normal, a rim contact along the
-// nearest edge; *pos is adjusted in place. Same attribute filter as the line test. Returns the
-// attribute word (0 = no contact).
+// PSP port: load the other vertices only after the attribute and back-face tests pass.
+u32 At_poly_sphere_ck_masked(cSat* atp, SAT_POLY* poly, Vec* pos0, Vec* pos1, f32 r, u32 flag, u32 reject, bool* edgeCandidate)
+{
+    u32 attr = Get_poly_attr(poly);
+    if (attr & reject) {
+        return 0;
+    }
+    Vec tri[3];
+    tri[0] = atp->vtx[poly->v[0]];
+    Vec n = atp->norm_p[poly->m_Normal];
+    f32 plane = PSVECDotProduct(&n, &tri[0]);
+    f32 d0 = PSVECDotProduct(&n, pos0) - plane;
+    if (d0 < 0.0f) {
+        return 0;
+    }
+    f32 d = PSVECDotProduct(&n, pos1) - plane;
+    tri[1] = atp->vtx[poly->v[1]];
+    tri[2] = atp->vtx[poly->v[2]];
+    return sphereTriangleContact(tri, &n, attr, pos0, pos1, r, flag, d0, d, edgeCandidate);
+}
+
+// Swept sphere against a front-facing triangle. Returns the contact kind and adjusts pos.
 u32 At_poly_sphere_ck2(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r, u32 flag, u32 mask)
+{
+    if (attr & At_line_reject_mask(flag, mask)) {
+        return 0;
+    }
+    f32 plane = PSVECDotProduct(n, tri);
+    f32 d0 = PSVECDotProduct(n, oldPos) - plane;
+    if (d0 < 0.0f) {
+        return 0;
+    }
+    f32 d = PSVECDotProduct(n, pos) - plane;
+    return sphereTriangleContact(tri, n, attr, oldPos, pos, r, flag, d0, d, 0);
+}
+
+static u32 sphereTriangleContact(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r, u32 flag, f32 d0, f32 d, bool* edgeCandidate)
 {
     Vec hp;
     Vec nn;
-    f32 d;
     u32 hit;
     u32 i;
 
-    if (PSVECDotProduct(n, oldPos) - PSVECDotProduct(n, tri) < 0.0f) {
-        return 0;
-    }
-    d = PSVECDotProduct(n, pos) - PSVECDotProduct(n, tri);
     {
         // `hit = 99` after the fabsf (a volatile asm, so the `li` cannot move above it); the
         // rim-hit `hit = 1` of the else arm jumps into the surface-hit arm's copy (`goto hit1`),
@@ -548,7 +564,7 @@ u32 At_poly_sphere_ck2(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r,
         if (ad > r) {
             Vec hp2;
 
-            if (At_surface_line_ck(&hp, tri, n, oldPos, pos)) {
+            if (surfaceCross(&hp, oldPos, pos, d0, d)) {
                 hit = 0;
                 nn = *n;
                 hp2 = hp;
@@ -569,6 +585,9 @@ u32 At_poly_sphere_ck2(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r,
             hp2 = hp;
             if (At_poly_point_rel(tri, &nn, &hp2) == 0) {
                 if (flag & SAT_EDGE_CANCEL) {
+                    if (edgeCandidate) {
+                        *edgeCandidate = true;
+                    }
                     hit = 0;
                 } else {
                     for (i = 0; i < 3; i++) {
@@ -603,32 +622,6 @@ u32 At_poly_sphere_ck2(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r,
             }
         }
     }
-    if (hit != 0) {
-        if (SEck == 0) {
-            if ((flag & SAT_TYPE_PL) && (attr & SAT_ATTR_PL_NOHIT)) {
-                hit = 0;
-            } else if ((flag & SAT_TYPE_EM) && (attr & SAT_ATTR_EM_NOHIT)) {
-                hit = 0;
-            } else if ((flag & SAT_TYPE_ROUTE) && (attr & SAT_ATTR_ROUTE_NOHIT)) {
-                hit = 0;
-            } else if ((attr & SAT_ATTR_ONLY_SEE_HIT) && !(flag & SAT_TYPE_SEE)) {
-                hit = 0;
-            } else if ((flag & SAT_TYPE_SEE) && (attr & SAT_ATTR_SEE_NOHIT)) {
-                hit = 0;
-            } else if ((flag & SAT_TYPE_SMALL) && (attr & SAT_ATTR_SMALL_NOHIT)) {
-                hit = 0;
-            }
-        } else {
-            if ((flag & SAT_TYPE_MIDDLE) && (attr & EAT_ATTR_MIDDLE_NOHIT)) {
-                hit = 0;
-            } else if ((flag & SAT_TYPE_SMALL) && (attr & EAT_ATTR_SMALL_NOHIT)) {
-                hit = 0;
-            }
-        }
-        if (mask & attr) {
-            hit = 0;
-        }
-    }
     switch (hit) {
     case 0:
         break;
@@ -661,8 +654,12 @@ static f32 At_zero_one(f64 a)
 }
 
 // The attribute word of a polygon, read as two u16 halves (SAT_POLY::m_Status).
+// PSP port: the original joins the halves in big-endian order; little-endian needs the whole word.
 u32 Get_poly_attr(SAT_POLY* poly)
 {
+#ifdef __psp__
+    return poly->m_Status;
+#endif
     return (((u16*) poly)[8] << 16) | ((u16*) poly)[9];
 }
 

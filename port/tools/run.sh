@@ -10,7 +10,7 @@ pkill -9 -f "PPSSPPSDL.*--log=build/run"; cp build/link/EBOOT.PBP $G/
 INI=~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini
 if [ -n "$CORE" ]; then cp $INI $INI.re4bak; sed -i '' "s/^CPUCore = .*/CPUCore = $CORE/" $INI; fi   # CORE=2: IR interpreter (catches bad accesses)
 LOG=build/run/${2:-pp}.log; mkdir -p build/run; rm -f $LOG
-sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini  # frame/audio dumps filled the disk (51 GB of AVI, 2026-11-11)
+sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" -e "s/^GameVolume = .*/GameVolume = 0/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini  # frame/audio dumps filled the disk (51 GB of AVI, 2026-11-11)
 (/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL --loglevel=${LOGLVL:-4} --windowed --log=$LOG $G/EBOOT.PBP > /dev/null 2>&1 &)
 sleep ${1:-30}
 W=$(build/bin/winid);  # the emulator window (not a dialog)

@@ -67,6 +67,7 @@ void PenClothFixClear(cModel* m, CLOTH_INFO* pInfo, int no);
 void PenClothMove(cModel* m, CLOTH_INFO* pInfo);
 void PenClothMove2(cModel* m, CLOTH_INFO* pInfo);
 void PenClothMove3(cModel* m, CLOTH_INFO* c);
+void PenClothKeep3(cModel* m, CLOTH_INFO* c);   // PSP port (P1): the in-between frame of a 15 Hz PenClothMove3
 PenAtWork* penClothAtMake(cModel* m, CLOTH_AT_SET* at, int n);
 int penClothAtCk(Vec* pos, Vec* up, PenAtWork* wk);
 int penClothAtCkBorder(Vec* pos, Vec* up, PenAtWork* wk);

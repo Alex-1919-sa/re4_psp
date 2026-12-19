@@ -6,11 +6,13 @@
 #include "model.h"
 #include "motion.h"
 #include "em.h"
+#include "player.h"
 #include "math_sub.h"
 #include "db_log.h"
 
 void ikCalc(cParts* root, cParts* joint, cParts* eff);
 static void heel2toe(Mtx m, cParts* p, Vec* pos);
+extern "C" u32 re4_r2off;
 
 #define IK_FLAGS(p) ((p)->motParts.flags)
 #define BIND_X(p) (p->lt_inv_mat[0][3])
@@ -322,7 +324,11 @@ void InverseKinematics(cModel* pEm, int arm_flag)
         joint = p->pList;
         eff = joint->pList;
         PSMTXMultVec(pEm->mat, &eff->pos, &target);
-        if (!em->checkStatus(EM_STATUS_IK_OFF) && !(IK_FLAGS(p) & 0x200)) {
+        // PSP port 2026-12-07: enemies skip the foot floor query (SatMgr.getFloor, collision world): the feet follow the
+        // motion's targets. The solve below must still run: the leg angles exist only as IK output (skipping the whole IK
+        // left enemy legs pointing up). Leon and the partner keep it. r2off 0x40000000: enemy floor queries back on.
+        if (!em->checkStatus(EM_STATUS_IK_OFF) && !(IK_FLAGS(p) & 0x200) &&
+            (pEm == (cModel*) pPL || pEm == (cModel*) pSUB || (re4_r2off & 0x40000000))) {
             if (!(em->atari.m_flag & 0x100)) {
                 floorY = target.y - eff->pos.y;
             } else if (IK_FLAGS(p) & 0x800) {

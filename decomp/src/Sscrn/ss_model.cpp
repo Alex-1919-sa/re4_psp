@@ -166,7 +166,13 @@ void tel00ModelInit(cModel* m, u32* arc)
     m->modelInit(PL_ARC(4), PL_ARC(5));
     m->addModel(ssModInfoMgr.create(PL_ARC(10), PL_ARC(5)));
     m->addModel(ssModInfoMgr.create(SS_ARC_PTR(wk->pTermDat, 10), SS_ARC_PTR(wk->pTermDat, 11)));
+#if RE4_PSP
+    // PSP port: the PS2 layout (2026-12-17). PS2 ss_term.dat has no face texture file (sub-file 13 is the motion); the
+    // face textures are sub-file 16 of the loaded ss_ocNNN.dat (two variants: ss_oc302..305 differ).
+    m->addModel(ssModInfoMgr.create(SS_ARC_PTR(wk->pTermDat, 12), SS_ARC_PTR(wk->pTelDat, 16)));
+#else
     m->addModel(ssModInfoMgr.create(SS_ARC_PTR(wk->pTermDat, 12), SS_ARC_PTR(wk->pTermDat, 13)));
+#endif
     m->addModel(ssModInfoMgr.create(PL_ARC(9), PL_ARC(7)));
     ssModelLight(m);
 }

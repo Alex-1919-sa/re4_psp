@@ -111,6 +111,8 @@ static void r100_mes_gaikotu_bgm_up();
 // Room init for the village approach where Leon leaves the police car. The room is built before or
 // after the officers' death depending on Room_flg bit 10. The Japanese version hides the hanging
 // corpses built from the Ganado module.
+// PSP port (PS2 room data, 2026-12-04): every ROOM_ARC_PTR index is 2 lower than on GC (the PS2 archive has no
+// SHD/EVS head entries); checked against st1_0.rel (pRoom = pG+0x48)
 void R100Init()
 {
     cObj* o;
@@ -143,9 +145,9 @@ void R100Init()
             cEm* pe = &em;
 
             em.subArc = (PlArc*) m->pData;
-            W->smd = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x31), ROOM_ARC_PTR(pG->pRoom, 0x32), &pos, &rot, 0x10, 1);
+            W->smd = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x2F), ROOM_ARC_PTR(pG->pRoom, 0x30), &pos, &rot, 0x10, 1);
             W->smd->be_flag |= 0x1000;
-            SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x33), PL_ARC_PTR(pe->subArc, 0x255), &pos, &rot, 0x10, 1)->be_flag |= 0x1000;
+            SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x31), PL_ARC_PTR(pe->subArc, 0x255), &pos, &rot, 0x10, 1)->be_flag |= 0x1000;
             SetSstDispFlag(0x12, 1);
         }
     }
@@ -191,11 +193,11 @@ void R100Init()
             // hoisted above it, and the address stays `0x378(pe)`): a member store is a struct store
             // and a reference setter folds the address into the frame.
             *(PlArc**) ((u8*) pe + 0x378) = (PlArc*) EmReadSearch(0x12, 0, 0);
-            EvtMgr.SetBin("em/pl07/pl0700a.bin", ROOM_ARC_PTR(pG->pRoom, 0x26), 0, 2);
-            EvtMgr.SetBin("em/pl07/pl0700.bin", ROOM_ARC_PTR(pG->pRoom, 0x24), 0, 2);
-            EvtMgr.SetBin("em/pl07/pl0700.tpl", ROOM_ARC_PTR(pG->pRoom, 0x25), 0, 2);
-            EvtMgr.SetBin("obj/objmodel/obm2a00.bin", ROOM_ARC_PTR(pG->pRoom, 0x1D), 0, 2);
-            EvtMgr.SetBin("obj/objmodel/obm2a00.tpl", ROOM_ARC_PTR(pG->pRoom, 0x1E), 0, 2);
+            EvtMgr.SetBin("em/pl07/pl0700a.bin", ROOM_ARC_PTR(pG->pRoom, 0x24), 0, 2);
+            EvtMgr.SetBin("em/pl07/pl0700.bin", ROOM_ARC_PTR(pG->pRoom, 0x22), 0, 2);
+            EvtMgr.SetBin("em/pl07/pl0700.tpl", ROOM_ARC_PTR(pG->pRoom, 0x23), 0, 2);
+            EvtMgr.SetBin("obj/objmodel/obm2a00.bin", ROOM_ARC_PTR(pG->pRoom, 0x1B), 0, 2);
+            EvtMgr.SetBin("obj/objmodel/obm2a00.tpl", ROOM_ARC_PTR(pG->pRoom, 0x1C), 0, 2);
         }
     }
     EvtMgr.SetFunc("evt_r100s03_func", (void*) Evt_R100S03_Func);
@@ -211,7 +213,7 @@ void R100Init()
         rot.x = 0.0f;
         rot.y = 0.812328577f;
         rot.z = 0.0f;
-        o = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x1D), ROOM_ARC_PTR(pG->pRoom, 0x1E), &pos, &rot, 0x10, 1);
+        o = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x1B), ROOM_ARC_PTR(pG->pRoom, 0x1C), &pos, &rot, 0x10, 1);
         W->car = o;
         if (o == 0) {
             pLog->err(0, 0, "R100Init : set failed");
@@ -241,7 +243,7 @@ void R100Init()
         rot.x = 0.0f;
         rot.y = -1.50098312f;
         rot.z = 0.0f;
-        o = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x1F), ROOM_ARC_PTR(pG->pRoom, 0x20), &pos, &rot, 0x10, 1);
+        o = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x1D), ROOM_ARC_PTR(pG->pRoom, 0x1E), &pos, &rot, 0x10, 1);
         W->carSub = o;
         if (o == 0) {
             pLog->err(0, 0, "R100Init : set failed");
@@ -267,31 +269,31 @@ void R100Init()
         rot.x = 0.0f;
         rot.y = 0.812328577f;
         rot.z = 0.0f;
-        o = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x24), ROOM_ARC_PTR(pG->pRoom, 0x25), &pos, &rot, 0x10, 1);
+        o = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x22), ROOM_ARC_PTR(pG->pRoom, 0x23), &pos, &rot, 0x10, 1);
         W->cop[0] = o;
         if (o == 0) {
             pLog->err(0, 0, "R100Init : set failed");
             return;
         }
-        info = ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x27), ROOM_ARC_PTR(pG->pRoom, 0x28));
+        info = ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x25), ROOM_ARC_PTR(pG->pRoom, 0x26));
         if (info) {
             o->addModel(info);
         }
         W->cop[0]->ot_type = 4;
-        MotionSetCore(o, &o->Motion, ROOM_ARC_PTR(pG->pRoom, 0x2B), 0, 0, 5, 0);
+        MotionSetCore(o, &o->Motion, ROOM_ARC_PTR(pG->pRoom, 0x29), 0, 0, 5, 0);
         o->setNoSuspend(0);
-        o2 = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x26), ROOM_ARC_PTR(pG->pRoom, 0x25), &pos, &rot, 0x10, 1);
+        o2 = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x24), ROOM_ARC_PTR(pG->pRoom, 0x23), &pos, &rot, 0x10, 1);
         W->cop[1] = o2;
         if (o2 == 0) {
             pLog->err(0, 0, "R100Init : set failed");
             return;
         }
-        info = ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x29), ROOM_ARC_PTR(pG->pRoom, 0x2A));
+        info = ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x27), ROOM_ARC_PTR(pG->pRoom, 0x28));
         if (info) {
             o2->addModel(info);
         }
         W->cop[1]->ot_type = 4;
-        MotionSetCore(o2, &o2->Motion, ROOM_ARC_PTR(pG->pRoom, 0x2C), 0, 0, 5, 0);
+        MotionSetCore(o2, &o2->Motion, ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, 0, 5, 0);
         o2->setNoSuspend(0);
     }
     SceAtSetEnable(0xA, 0);
@@ -383,15 +385,15 @@ void R100Main()
         if (W->cnt != 0) {
             W->cnt--;
             if (W->cnt == 0) {
-                MotionSetCore(W->cop[0], &W->cop[0]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x2B), 0, 10, 5, 0);
-                MotionSetCore(W->cop[1], &W->cop[1]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x2C), 0, 10, 5, 0);
+                MotionSetCore(W->cop[0], &W->cop[0]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x29), 0, 10, 5, 0);
+                MotionSetCore(W->cop[1], &W->cop[1]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, 10, 5, 0);
             }
         } else if (StaFlagChk(pG, STA_PL_DONT_FIRE) && (Key.trg & 0x80) && W->cop[0] && W->cop[1]) {
             if (pG->Room_flg[2] & 0x40000000) {
-                MotionSetCore(W->cop[0], &W->cop[0]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x35), 0, 10, 5, 0);
+                MotionSetCore(W->cop[0], &W->cop[0]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x33), 0, 10, 5, 0);
                 W->se = SndCall(6, 6, &W->cop[0]->pos, 0, 0, 0);
             } else {
-                MotionSetCore(W->cop[1], &W->cop[1]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x36), 0, 10, 5, 0);
+                MotionSetCore(W->cop[1], &W->cop[1]->Motion, ROOM_ARC_PTR(pG->pRoom, 0x34), 0, 10, 5, 0);
                 W->se = SndCall(6, 5, &W->cop[0]->pos, 0, 0, 0);
             }
             W->cnt = (u32) MotionGetMaxFrame(&W->cop[0]->Motion);
@@ -736,7 +738,7 @@ static void r100_HouseEvent()
     SpfFlagOff(pG, SPF_PL);
     DpfFlagOff(pG, DPF_PL);
     pPL->setNoSuspend(1);
-    pPL->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x34), 10, 0, 1, 0);
+    pPL->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x32), 10, 0, 1, 0);
     SndStrReq(1, 0x22, 0x80000003, 0, 0, 0.0f);
     CamCtrl.CutCall(0xA);
     SceSetEventCancel(1, (TaskFunc) r100_HouseEvent_exit, 0, -1, 1);
@@ -1039,15 +1041,15 @@ void r100_trap_set()
     if (pG->game_cnt == 0) {
         em = EmSetFromList2(6, 1);
         if (em != errEm) {
-            ((cEmGanado*) em)->setEvtMotion(ROOM_ARC_PTR(pG->pRoom, 0x2E), 0, 0, 0);
+            ((cEmGanado*) em)->setEvtMotion(ROOM_ARC_PTR(pG->pRoom, 0x2C), 0, 0, 0);
         }
         em = EmSetFromList2(7, 1);
         if (em != errEm) {
-            ((cEmGanado*) em)->setEvtMotion(ROOM_ARC_PTR(pG->pRoom, 0x2F), 0, 0, 0);
+            ((cEmGanado*) em)->setEvtMotion(ROOM_ARC_PTR(pG->pRoom, 0x2D), 0, 0, 0);
         }
         em = EmSetFromList2(8, 1);
         if (em != errEm) {
-            ((cEmGanado*) em)->setEvtMotion(ROOM_ARC_PTR(pG->pRoom, 0x30), 0, 0, 0);
+            ((cEmGanado*) em)->setEvtMotion(ROOM_ARC_PTR(pG->pRoom, 0x2E), 0, 0, 0);
         }
     }
 }

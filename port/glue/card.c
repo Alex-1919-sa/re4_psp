@@ -1,13 +1,9 @@
-/* card.c - the GameCube memory card (CARD*) as one PSP save data (the system save dialog, AUTOSAVE / AUTOLOAD):
- * the virtual card is kept in RAM (directory table + the card files) and written whole as RE4PSP00/CARD0000/DATA.BIN
- * when a card file is closed, deleted or the card is unmounted. The game's own state machine (its slot screens) drives
- * it; every call completes at once. Save data is stored as the game wrote it (PSP byte order, read back by the PSP
- * only). One virtual card in slot A. */
-#ifndef _PSP_FW_VERSION
-#define _PSP_FW_VERSION 661   /* the full SceUtilitySavedataParam (key, idList...) the firmware expects */
-#endif
+/* card.c - the GameCube memory card (CARD*) as one file, save.bin in the game's folder: the virtual card is kept in RAM
+ * (directory table + the card files) and written whole after every change. The game's own state machine (its slot screens)
+ * drives it; every call completes at once. Save data is stored as the game wrote it (PSP byte order, read back by the PSP
+ * only). One virtual card in slot A.
+ * 2026-12-19: was the system's save data utility; the PSP refused the call (80110388) while the game showed "Save Successful". */
 #include <pspiofilemgr.h>
-#include <psputility.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -15,8 +11,7 @@
 
 enum { OK = 0, WRONGDEVICE = -2, NOCARD = -3, NOFILE = -4, IOERROR = -5, EXIST = -7, NOENT = -8, INSSPACE = -9, NAMETOOLONG = -12 };
 #define SECTOR 0x2000
-#define BLOCKS 100      /* shortcut: 100 usable blocks (800 KB; a game save is 8, the system file 1), the image must fit IMGMAX */
-#define IMGMAX 0x100000
+#define BLOCKS 100      /* shortcut: 100 usable blocks (800 KB; a game save is 8, the system file 1) */
 #define NFILES 64       /* shortcut: 64 directory entries (the game needs 21), the real card has 127 */
 #define STATSZ 0x6C     /* CARDStat */
 
@@ -27,89 +22,53 @@ static Ent dir[NFILES];
 static u8 *fdata[NFILES];      /* the contents of each used card file */
 static int loaded, dirty, last_result;
 
-int glue_volatile_suspend(void);
-void glue_volatile_resume(void);
-void glue_gx_dialog_begin(void), glue_gx_dialog_end(void);   /* gx.c: the frame around a system dialog update */
-static const char GAME[] = "RE4PSP00", SAVE[] = "CARD0000", FILE_[] = "DATA.BIN";
+static void save_path(char *p, int n, const char *name) { snprintf(p, n, "%s%s", glue_root, name); }
 
-/* run the save data utility in mode AUTOSAVE or AUTOLOAD; returns its result (0 = ok). The volatile partition (ARAM)
- * is given back to the system for the duration: the dialog does not start while it is locked. */
-static int sd_run(int mode, void *buf, u32 size, u32 *got)
+/* save.tmp first, then in place of save.bin: a full stick or a pulled battery leaves the old save. 0 = written */
+static int card_flush(void)
 {
-    SceUtilitySavedataParam p;
-    int val = 0;
-    memset(&p, 0, sizeof p);
-    p.base.size = sizeof p;
-    sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &val);
-    p.base.language = val;
-    sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_UNKNOWN, &val);
-    p.base.buttonSwap = val;
-    p.base.graphicsThread = 0x11; p.base.accessThread = 0x13; p.base.fontThread = 0x12; p.base.soundThread = 0x10;
-    p.mode = mode;
-    p.overwrite = 1;
-    strcpy(p.gameName, GAME); strcpy(p.saveName, SAVE); strcpy(p.fileName, FILE_);
-    p.dataBuf = buf; p.dataBufSize = size; p.dataSize = size;
-    if (mode == PSP_UTILITY_SAVEDATA_AUTOSAVE) {
-        strcpy(p.sfoParam.title, "Resident Evil 4");
-        strcpy(p.sfoParam.savedataTitle, "RE4 Lite save data");
-        strcpy(p.sfoParam.detail, "Virtual memory card of the Resident Evil 4 PSP port.");
-        p.sfoParam.parentalLevel = 1;
-    }
-    if (glue_volatile_suspend() < 0) return -2;
-    if (sceUtilitySavedataInitStart(&p) < 0) { glue_volatile_resume(); return -1; }
-    for (int quit = 0; !quit;) {
-        int st = sceUtilitySavedataGetStatus();
-        glue_gx_dialog_begin();
-        if (st == PSP_UTILITY_DIALOG_VISIBLE) sceUtilitySavedataUpdate(1);
-        else if (st == PSP_UTILITY_DIALOG_QUIT) sceUtilitySavedataShutdownStart();
-        else if (st == PSP_UTILITY_DIALOG_NONE) quit = 1;
-        glue_gx_dialog_end();
-    }
-    glue_volatile_resume();
-    if (got) *got = p.dataSize;
-    return p.base.result;
+    if (!dirty) return OK;
+    char tmp[160], bin[160];
+    save_path(tmp, sizeof tmp, "save.tmp"); save_path(bin, sizeof bin, "save.bin");
+    SceUID f = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    int ok = f >= 0 && sceIoWrite(f, dir, sizeof dir) == sizeof dir;
+    u32 n = sizeof dir;
+    for (int i = 0; ok && i < NFILES; i++)
+        if (dir[i].used) { ok = sceIoWrite(f, fdata[i], dir[i].length) == (int)dir[i].length; n += dir[i].length; }
+    if (f >= 0 && sceIoClose(f) < 0) ok = 0;
+    if (ok) { sceIoRemove(bin); ok = sceIoRename(tmp, bin) >= 0; }
+    glue_log("card: %s: %u bytes %s\n", bin, n, ok ? "saved" : "NOT SAVED");
+    if (!ok) return IOERROR;    /* the card stays dirty: the next change tries again */
+    dirty = 0;
+    return OK;
 }
 
-static void card_flush(void)
+/* the card from one file; 0 = not there or cut short (then nothing is kept) */
+static int card_read(const char *name)
 {
-    if (!dirty) return;
-    u32 n = sizeof dir;
-    for (int i = 0; i < NFILES; i++) if (dir[i].used) n += dir[i].length;
-    u8 *img = malloc(n);
-    if (!img) return;
-    memcpy(img, dir, sizeof dir);
-    u8 *q = img + sizeof dir;
-    for (int i = 0; i < NFILES; i++) if (dir[i].used) { memcpy(q, fdata[i], dir[i].length); q += dir[i].length; }
-    int r = sd_run(PSP_UTILITY_SAVEDATA_AUTOSAVE, img, n, 0);
-    glue_log("card: saved %u bytes, result %08x\n", n, r);
-    if (r == 0) dirty = 0;      /* on failure the card stays dirty: the next close tries again */
-    free(img);
+    char p[160];
+    save_path(p, sizeof p, name);
+    SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f < 0) return 0;
+    int ok = sceIoRead(f, dir, sizeof dir) == sizeof dir;
+    for (int i = 0; ok && i < NFILES; i++) {
+        if (!dir[i].used) continue;
+        ok = dir[i].length <= BLOCKS * SECTOR && (fdata[i] = malloc(dir[i].length)) && sceIoRead(f, fdata[i], dir[i].length) == (int)dir[i].length;
+    }
+    sceIoClose(f);
+    glue_log("card: %s %s\n", p, ok ? "loaded" : "is damaged");
+    if (!ok) {
+        for (int i = 0; i < NFILES; i++) { free(fdata[i]); fdata[i] = 0; }
+        memset(dir, 0, sizeof dir);
+    }
+    return ok;
 }
 
 static void dir_load(void)
 {
     if (loaded) return;
     loaded = 1;
-    SceUID d = sceIoDopen("ms0:/PSP/SAVEDATA/RE4PSP00CARD0000");   /* no save data yet: an empty card, no dialog */
-    if (d < 0) d = sceIoDopen("ef0:/PSP/SAVEDATA/RE4PSP00CARD0000");
-    if (d < 0) return;
-    sceIoDclose(d);
-    u8 *img = malloc(IMGMAX);
-    u32 got = 0;
-    if (!img) return;
-    int r = sd_run(PSP_UTILITY_SAVEDATA_AUTOLOAD, img, IMGMAX, &got);
-    glue_log("card: loaded %u bytes, result %08x\n", got, r);
-    if (r == 0 && got >= sizeof dir) {
-        u8 *q = img + sizeof dir;
-        memcpy(dir, img, sizeof dir);
-        for (int i = 0; i < NFILES; i++) {
-            if (!dir[i].used) continue;
-            if (q + dir[i].length > img + got || !(fdata[i] = malloc(dir[i].length))) { dir[i].used = 0; continue; }
-            memcpy(fdata[i], q, dir[i].length);
-            q += dir[i].length;
-        }
-    }
-    free(img);
+    if (!card_read("save.bin")) card_read("save.tmp");      /* stopped between the two steps of card_flush */
 }
 static int find(const char *name)
 {
@@ -128,7 +87,7 @@ s32 CARDProbeEx(s32 chan, s32 *memSize, s32 *sectorSize)
     return OK;
 }
 s32 CARDMountAsync(s32 chan, void *work, void *detach, void *attach) { (void)work; (void)detach; (void)attach; dir_load(); return done(chan ? NOCARD : OK, 0, chan); }
-s32 CARDUnmount(s32 chan) { (void)chan; card_flush(); return OK; }
+s32 CARDUnmount(s32 chan) { (void)chan; return card_flush(); }
 s32 CARDGetResultCode(s32 chan) { (void)chan; return last_result; }
 s32 CARDCheckAsync(s32 chan, void *cb) { return done(OK, cb, chan); }
 s32 CARDFreeBlocks(s32 chan, s32 *bytes, s32 *files)
@@ -167,16 +126,16 @@ s32 CARDDeleteAsync(s32 chan, const char *name, void *cb)
     if (i < 0) return done(NOFILE, cb, chan);
     free(fdata[i]); fdata[i] = 0;
     dir[i].used = 0;
-    dirty = 1; card_flush();
-    return done(OK, cb, chan);
+    dirty = 1;
+    return done(card_flush(), cb, chan);
 }
 s32 CARDFormatAsync(s32 chan, void *cb)
 {
     dir_load();
     for (int i = 0; i < NFILES; i++) { free(fdata[i]); fdata[i] = 0; }
     memset(dir, 0, sizeof dir);
-    dirty = 1; card_flush();
-    return done(OK, cb, chan);
+    dirty = 1;
+    return done(card_flush(), cb, chan);
 }
 s32 CARDOpen(s32 chan, const char *name, void *fi)
 {
@@ -186,7 +145,7 @@ s32 CARDOpen(s32 chan, const char *name, void *fi)
     x->chan = chan; x->fileNo = i; x->offset = 0; x->length = dir[i].length; x->iBlock = 0;
     return OK;
 }
-s32 CARDClose(void *fi) { (void)fi; card_flush(); return OK; }
+s32 CARDClose(void *fi) { (void)fi; return card_flush(); }
 s32 CARDReadAsync(void *fi, void *buf, s32 len, s32 off, void *cb)
 {
     FileInfo *x = fi;
@@ -202,7 +161,7 @@ s32 CARDWriteAsync(void *fi, const void *buf, s32 len, s32 off, void *cb)
     if (off < 0 || (u32)(off + len) > dir[x->fileNo].length) return done(IOERROR, cb, x->chan);
     memcpy(fdata[x->fileNo] + off, buf, len);
     dirty = 1;
-    return done(OK, cb, x->chan);
+    return done(card_flush(), cb, x->chan);
 }
 s32 CARDGetStatus(s32 chan, s32 fileNo, void *stat)
 {

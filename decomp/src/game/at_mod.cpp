@@ -144,6 +144,85 @@ static int atCollect()
     return atNe <= AT_MAX && atNo <= AT_MAX;
 }
 
+#ifdef RE4_PSP
+extern "C" int glue_at_body_batch;
+extern "C" void glue_log(const char*, ...);
+
+// Reject only sphere pairs separated along at least one horizontal axis.
+// The padding covers the scalar near-zero distance rule and rounding at contact.
+static unsigned atSeparatedFour(cModel* mover, cModel* const* bodies)
+{
+    struct __attribute__((aligned(16))) {
+        f32 dx[4], dz[4], limit[4];
+    } lanes;
+    for (int lane = 0; lane < 4; ++lane) {
+        const cAtariInfo& body = bodies[lane]->atari;
+        lanes.dx[lane] = body.m_Pos.x - mover->atari.m_Pos.x;
+        lanes.dz[lane] = body.m_Pos.z - mover->atari.m_Pos.z;
+        lanes.limit[lane] = fabsf(body.m_radius2 + mover->atari.m_radius2) + 0.01f;
+    }
+    f32 result[4] __attribute__((aligned(16)));
+    asm volatile(
+        "lv.q C000, 0(%1)\n"
+        "lv.q C010, 16(%1)\n"
+        "lv.q C020, 32(%1)\n"
+        "vabs.q C000, C000\n"
+        "vabs.q C010, C010\n"
+        "vmax.q C000, C000, C010\n"
+        "vslt.q C000, C020, C000\n"
+        "sv.q C000, 0(%0)\n"
+        : : "r"(result), "r"(&lanes) : "memory");
+    unsigned separated = 0;
+    for (int lane = 0; lane < 4; ++lane) {
+        if (result[lane] != 0.0f) separated |= 1u << lane;
+    }
+    if (glue_at_body_batch == 2) {
+        unsigned reference = 0;
+        for (int lane = 0; lane < 4; ++lane) {
+            if (fabsf(lanes.dx[lane]) > lanes.limit[lane] || fabsf(lanes.dz[lane]) > lanes.limit[lane]) {
+                reference |= 1u << lane;
+            }
+        }
+        static unsigned comparisons, mismatches;
+        ++comparisons;
+        if (reference != separated && ++mismatches == 1) {
+            glue_log("atari: VFPU mask %x, scalar mask %x at comparison %u\n", separated, reference, comparisons);
+        }
+        if ((comparisons & 8191) == 0) {
+            glue_log("atari: %u VFPU masks checked, %u mismatches\n", comparisons, mismatches);
+        }
+        return reference;
+    }
+    return separated;
+}
+
+static void atCheckBatched(cModel* mover, cModel* const* bodies, int count)
+{
+    int i = 0;
+    while (i + 4 <= count && !(mover->atari.m_flag & 2)) {
+        const unsigned separated = atSeparatedFour(mover, bodies + i);
+        const int end = i + 4;
+        for (unsigned lane = 0; i < end; ++lane) {
+            cModel* body = bodies[i++];
+            if (body == mover || !atOn(body)) {
+                continue;
+            }
+            if ((body->atari.m_flag & 2) || !(separated & (1u << lane))) {
+                // A response can write either body and their linked models. Read
+                // live centers again before rejecting any subsequent pair.
+                __em_at_core(mover, body);
+                break;
+            }
+        }
+    }
+    for (; i < count; ++i) {
+        if (bodies[i] != mover && atOn(bodies[i])) {
+            __em_at_core(mover, bodies[i]);
+        }
+    }
+}
+#endif
+
 void EmAtCheck(cModel* pMod)
 {
     cEm* m;
@@ -157,10 +236,18 @@ void EmAtCheck(cModel* pMod)
     if (atCollect()) {
         int i;
         for (i = 0; i < atNe; i++) if (atOn(atEm[i])) atEm[i]->atari.getPos(atEm[i], &atEm[i]->atari.m_Pos);
-        for (i = 0; i < atNe; i++) if (atEm[i] != pMod && atOn(atEm[i])) __em_at_core(pMod, atEm[i]);
+#ifdef RE4_PSP
+        if (glue_at_body_batch) atCheckBatched(pMod, atEm, atNe);
+        else
+#endif
+            for (i = 0; i < atNe; i++) if (atEm[i] != pMod && atOn(atEm[i])) __em_at_core(pMod, atEm[i]);
         for (i = 0; i < atNe; i++) if (atOn(atEm[i])) atEm[i]->atari.m_oldPos = atEm[i]->atari.m_Pos;
         for (i = 0; i < atNo; i++) if (atOn(atObj[i])) atObj[i]->atari.getPos(atObj[i], &atObj[i]->atari.m_Pos);
-        for (i = 0; i < atNo; i++) if (atObj[i] != pMod && atOn(atObj[i])) __em_at_core(pMod, atObj[i]);
+#ifdef RE4_PSP
+        if (glue_at_body_batch) atCheckBatched(pMod, atObj, atNo);
+        else
+#endif
+            for (i = 0; i < atNo; i++) if (atObj[i] != pMod && atOn(atObj[i])) __em_at_core(pMod, atObj[i]);
         for (i = 0; i < atNo; i++) if (atOn(atObj[i])) atObj[i]->atari.m_oldPos = atObj[i]->atari.m_Pos;
         PartsWorldPosCalc(pMod);
         pMod->atari.m_stat &= ~1;
@@ -544,10 +631,18 @@ u32 At_em_sphere_sphere_ck(cModel* pMod, cModel* pMod2)
     if (pa.y > pb.y + hh) {
         return 0;
     }
-    PSVECSubtract(&pb, &pa, &d);
+    d.x = pb.x - pa.x;
     d.y = 0.0f;
-    dist = RootSumSquare3(&d);
+    d.z = pb.z - pa.z;
     rr = pMod->atari.m_radius2 + pMod2->atari.m_radius2;
+    const f32 distanceSquared = d.x * d.x + d.z * d.z;
+    // Keep SQRTF's near-zero rule and its rounded contact test at the boundary.
+    // If the squared distance exceeds the rounded radius squared, it also
+    // exceeds its exact value. The rounded square root cannot be below rr.
+    if (rr <= 0.0f || (distanceSquared > 0.00001f && distanceSquared > rr * rr)) {
+        return 0;
+    }
+    dist = SQRTF(distanceSquared);
     if (dist < rr) {
         if (dist < 0.1f) {
             d.x += 0.1f;

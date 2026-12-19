@@ -1,6 +1,9 @@
 // game/objBull: object id 0x3E, the bulldozer of the island chase (D:/Bio4/Prog/objBull.cpp). The
 // room script follows its scripted route through the ck* queries.
 #include "atari.h"
+
+// PSP port (PS2 room data, 2026-12-04): r30f's PS2 archive puts the models and motions first (CAM at 0x29): the
+// collision table 5 is 0x2A, motions are GC - 0x1B (PS2 main ELF 0x141048-0x142638)
 #include "atari_init.h"
 #include "light.h"
 #include "dmg.h"
@@ -677,20 +680,20 @@ void objBullSatSet(cObjBull* pObj, int mode)
         w->pSat->setEnable();
         w->pSat->setCoord(&pos, &rot);
     } else {
-        w->pSat = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 5), 0, &pos, &rot, 1);
+        w->pSat = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, &pos, &rot, 1);
     }
     if (w->pEat) {
         w->pEat->setEnable();
         w->pEat->setCoord(&pos, &rot);
     } else {
-        w->pEat = EatMgr.create(ROOM_ARC_PTR(pG->pRoom, 5), 0, &pos, &rot, 7);
+        w->pEat = EatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, &pos, &rot, 7);
     }
     if (mode) {
         if (w->pSat2) {
             w->pSat2->setEnable();
             w->pSat2->setCoord(&pos, &rot);
         } else {
-            w->pSat2 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 5), 0, &pos, &rot, 8);
+            w->pSat2 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, &pos, &rot, 8);
         }
     }
 }
@@ -1083,9 +1086,9 @@ void Sub_bull_drive(cEm* pEm)
     case 0:
         pEm->atari.off();
         if (pEm->r_no_3) {
-            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 50), 0, 0, 5, 0);
+            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x17), 0, 0, 5, 0);
         } else {
-            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 50), 0, 3, 5, 0);
+            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x17), 0, 3, 5, 0);
         }
         ((cSubChar*) pEm)->m_Work0 = (u8) ((u32) Rnd() % 100);
         pEm->r_no_2++;
@@ -1111,7 +1114,7 @@ void Sub_bull_operation(cEm* pEm)
     switch (pEm->r_no_2) {
     case 0:
         pEm->atari.off();
-        MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 51), 0, 3, 1, 0);
+        MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x18), 0, 3, 1, 0);
         pEm->r_no_2++;
     case 1:
         SubBullSeat(pEm);
@@ -1134,7 +1137,7 @@ void Sub_bull_lookback(cEm* pEm)
     switch (pEm->r_no_2) {
     case 0:
         pEm->atari.off();
-        MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 66), 0, 3, 1, 0);
+        MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x27), 0, 3, 1, 0);
         parts = pEm->getPartsPtr(3);
         if (pEm->r_no_3) {
             SndStop(((cSubChar*) pEm)->m_StopSe, 0);
@@ -1163,7 +1166,7 @@ void Sub_bull_look(cEm* pEm)
     switch (pEm->r_no_2) {
     case 0:
         pEm->atari.off();
-        MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 67), 0, 3, 1, 0);
+        MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x28), 0, 3, 1, 0);
         pEm->r_no_2++;
     case 1:
         SubBullSeat(pEm);
@@ -1213,11 +1216,11 @@ void Sub_dm_bull(cEm* pEm)
         }
         LifeDownSet(pEm, dmg, 0);
         if ((s16) pG->ashley_life <= 0) {
-            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 53), 0, 3, 1, 0);
+            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x1A), 0, 3, 1, 0);
             SndStop(((cSubChar*) pEm)->m_StopSe, 0);
             ((cSubChar*) pEm)->m_StopSe = SndCall(8, 0xD, &pEm->pList->world, pEm->id, 0, 0);
         } else {
-            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 52), 0, 3, 1, 0);
+            MotionSetCore(pEm, &pEm->Motion, ROOM_ARC_PTR(pG->pRoom, 0x19), 0, 3, 1, 0);
             pEm->dmg.m_Timer = 1;
             SndStop(((cSubChar*) pEm)->m_StopSe, 0);
             ((cSubChar*) pEm)->m_StopSe = SndCall(8, 9, &pEm->pList->world, pEm->id, 0, 0);

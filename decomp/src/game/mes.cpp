@@ -177,6 +177,7 @@ void MessageFont::create(int char_w, int char_h, TEXPalette* addr, u8* size)
             }
         } else {
             GXInitTexObj(&t->tex, th->data, th->width, th->height, th->format, 0, 0, 0);
+            GXInitTexObjLOD(&t->tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
         }
         PSMTXScale(t->mtx, 1.0f, 1.0f, 1.0f);
     }
@@ -1229,6 +1230,17 @@ int Message::code07()
 // Code 08 (wait for input): with choices, up/down (or left/right with attr 0x00100000) move the
 // cursor with sounds, A confirms (m_sel = choice + 1), B cancels (m_sel = -1 or the last choice
 // with 0x00200000); without choices A/B continues; the blinking next cursor is shown.
+#if RE4_PSP  // the PS2 texts stack their choices, the GameCube's stood side by side: up / left = previous, down / right = next (2026-12-19)
+#define SEL_PREV_V 0x09000000
+#define SEL_NEXT_V 0x06000000
+#define SEL_PREV_H 0x09000000
+#define SEL_NEXT_H 0x06000000
+#else
+#define SEL_PREV_V 0x01000000
+#define SEL_NEXT_V 0x02000000
+#define SEL_PREV_H 0x08000000
+#define SEL_NEXT_H 0x04000000
+#endif
 int Message::code08()
 {
     int ret = 2;
@@ -1281,12 +1293,12 @@ int Message::code08()
             }
         } else if (attrCk(0x00800000)) {
             s8 old = m_cur;
-            if (Key.trg & 0x01000000) {
+            if (Key.trg & SEL_PREV_V) {
                 m_cur--;
                 if (m_cur < 0) {
                     m_cur = m_selTbl_size - 1;
                 }
-            } else if (Key.trg & 0x02000000) {
+            } else if (Key.trg & SEL_NEXT_V) {
                 m_cur++;
                 if (m_cur >= m_selTbl_size) {
                     m_cur = 0;
@@ -1305,12 +1317,12 @@ int Message::code08()
             }
         } else {
             s8 old = m_cur;
-            if (Key.trg & 0x08000000) {
+            if (Key.trg & SEL_PREV_H) {
                 m_cur--;
                 if (m_cur < 0) {
                     m_cur = m_selTbl_size - 1;
                 }
-            } else if (Key.trg & 0x04000000) {
+            } else if (Key.trg & SEL_NEXT_H) {
                 m_cur++;
                 if (m_cur >= m_selTbl_size) {
                     m_cur = 0;
@@ -1375,7 +1387,11 @@ int Message::code0a()
     if (m_pMque >= m_queue + 0x100) {
         return 2;
     }
+#if RE4_PSP
+    d = digit ? m_number / digit : 0;   // a number message with no number set yet (r405, 2026-12-19): the compiled division traps, the GameCube's did not
+#else
     d = m_number / digit;
+#endif
     if (d > 9) {
         d = 0;
     }

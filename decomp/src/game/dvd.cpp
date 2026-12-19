@@ -380,6 +380,9 @@ int DvdReadN(const char* name, void* dst, int a, int b, int c, int mode, const c
     return Dvd.ReadReq();
 }
 
+#if RE4_PSP
+extern "C" void glue_gx_drain(void);
+#endif
 // Exchanges `size` bytes between MRAM and ARAM in 64 KB pieces through the DVD scratch buffers
 // (synchronous DMAs), after letting a running read finish its current piece.
 void MemorySwap(void* mram, void* aram, u32 size)
@@ -394,6 +397,11 @@ void MemorySwap(void* mram, void* aram, u32 size)
             Dvd.pCur_queue->Read();
         }
     }
+#if RE4_PSP
+    // PSP port: the GE may still read textures / vertices / lists of the last frames from this memory
+    // (GXDrawDone does not block here)
+    glue_gx_drain();
+#endif
     rest = ALIGN32(size);
     q = (u32) aram;
     OSReport("MemorySwap Mram:%08x Aram:%08x Size:%08x\n", mram, q, size);
@@ -1158,12 +1166,16 @@ void cDvd::Init()
 #line 98 "D:/Bio4/Prog/dvd.cpp"
 void cDvd::SizeTableRead()
 {
+#if RE4_PSP
+    pSizeTbl = 0;   // PSP port: etc/sizetbl.dat (GC file sizes) is not on the PS2 disc and nothing reads pSizeTbl
+#else
     int req = DVD_READ_N("etc/sizetbl.dat", 0, 0, 0, 0, 5);
     int r = Dvd.ReadCheck(req, 0, 0, &pSizeTbl);
 
     if (req < 0 || r < 0) {
         pSizeTbl = 0;
     }
+#endif
 }
 
 // Task entry: the DVD read pump.

@@ -39,6 +39,7 @@
 #include "gx_sub.h"
 #include "trans_lit.h"
 #include "shape.h"
+extern "C" int re4_bone_wb_flush(void);   // me.c: the GE skin palettes' batched writeback (round 2)
 
 #line 1 "D:/Bio4/Prog/trans.cpp"
 
@@ -54,7 +55,13 @@ void SetDrawTmpBufType(int type);   // game/TmpBuf.cpp (C++)
 extern "C" int glue_dbg_flags(void);  // gxdbg.txt, read once by the glue
 #ifdef __psp__
 extern "C" f32 glue_scenery_far;
+extern "C" int re4_w1_on;
 extern "C" int glue_scenelight_ambient;
+// PS2 baked room colours (ps2swap FLAG_PS2_BAKED in the BIN flags): drawn unlit, so no per-model light selection
+static inline int sceneNoLights(cModel* m)
+{
+    return m->kindid == 2 && !StaFlagChk(pG, STA_SUB_SCRN) && (glue_scenelight_ambient || (m->pModelInfo->model_addr->flags & 0x08000000));   // sub screen: own lights (trans_lit.cpp)
+}
 #endif
 
 // The renderer's view of pG+0x184..0x4F14: the stage counters, the skinning matrix palette, the
@@ -414,13 +421,24 @@ void Trans()
         func((cModel*) cur);
     }
     ProcessTickGet(5, "objTrans");
-    DCStoreRangeNoSync(primStart, (u8*) pG->prim_base - primStart);
+    // me.c: the skin palettes' writeback (one WritebackAll covers the prims too)
+    if (!re4_bone_wb_flush()) {
+        DCStoreRangeNoSync(primStart, (u8*) pG->prim_base - primStart);
+    }
 }
 
 // Picks the lights for an enemy model that will be drawn (LightMgr.setModel2), honouring the
 // player / partner / enemy hide flags of Disp_flg.
+const u8* LightBakedEnv();   // trans_lit.cpp: the cut's baked lights (PS2 rooms) make the per-model selection unneeded
+
+extern "C" u32 re4_r2off;
 void lightSetEm(cModel* m)
 {
+    // 2026-12-18: characters keep the per-model pick under baked lights: natLightBaked adds their point lights (torches).
+    // r2off bit 0x20000000: off (baked light only, as before)
+    if (LightBakedEnv() && (re4_r2off & 0x20000000)) {
+        return;
+    }
     if ((m->be_flag & 3) != 3) {
         return;
     }
@@ -444,6 +462,15 @@ void lightSetEm(cModel* m)
 // other objects 0x10000000 hide them).
 void lightSetObj(cModel* m)
 {
+    if (LightBakedEnv()) {
+        if (re4_r2off & 0x20000000) {
+            return;
+        }
+        // PS2 baked scenery takes the room ambient only (natLightCompute): no lights to pick
+        if (m->kindid == 2 && m->pModelInfo && !StaFlagChk(pG, STA_SUB_SCRN) && (m->pModelInfo->model_addr->flags & 0x08000000)) {
+            return;
+        }
+    }
     if ((m->be_flag & 3) != 3) {
         return;
     }
@@ -518,6 +545,8 @@ extern "C" void re4_occl_note(int room, const f32 (*v)[4], f32 proj11, u32 frame
 extern "C" u32 re4_r2off;
 extern "C" int re4_occl_hidden(int room, const f32 (*v)[4], const f32* c, const f32* h);
 extern "C" int re4_occl_dry;
+extern "C" int re4_occl_enabled(void);
+extern "C" u32 re4_smalloff;
 static u32 re4_pvs_frame;
 static int re4_pvs_nhid;
 static cModel* re4_pvs_hid[128]; // Dry-run candidates for the triangle/ID dump.
@@ -613,6 +642,9 @@ void ModelTrans(cModel* m)
     if (m->kindid == 0 && !isBit(m->be_flag, 0x1000)) {
         Vec c;
         re4_occl_note(pG->room_id, pG->Camera.v_mat, pG->Camera.ProjMat[1][1], pG->Frame_cnt);
+        if (!(re4_smalloff & 0x10) && !re4_occl_enabled()) {
+            goto occl_done;   // P5: occlusion off (no occl.txt): no frustum test, no bone box (the AddOt cull below still culls)
+        }
         if (li->PartsNo > 0) {
             LIGHT_POS(m, li, c);
         } else {
@@ -758,7 +790,7 @@ occl_done:
         }
         if (m->kindid == 0) {
             lightSetEm(m);
-        } else if (m->kindid == 2 && glue_scenelight_ambient) {
+        } else if (sceneNoLights(m)) {
             /* sceneambient.txt: static scenery uses room ambient without selecting per-model lights */
         } else {
             lightSetObj(m);
@@ -767,7 +799,7 @@ occl_done:
         if (DbgFlagChk(pG, DBG_LIGHT_TOOL)) {
             if (m->kindid == 0) {
                 lightSetEm(m);
-            } else if (m->kindid == 2 && glue_scenelight_ambient) {
+            } else if (sceneNoLights(m)) {
                 /* debug-light path obeys the same scenery lighting mode */
             } else {
                 lightSetObj(m);
@@ -947,12 +979,17 @@ int commonScreenMatSub(cModel* m, cModelInfo* info)
 }
 
 // Per parts: world matrix x bind matrix into the parts' weight matrix (the skinning palette base).
+extern "C" u32 re4_meoff;   // me.c: round 2 switches (docs/agent_meoff.md)
 void calcWeightMat(cModel* m)
 {
     Mtx inv;
     Mtx tmp;
     u32 i = 0;
     cPartsWk* p;
+
+    if (__builtin_expect(re4_meoff & 0x100, 0)) {   // knockout (meoff 0x100, measurement only): no skin palette math
+        return;
+    }
 
     PSMTXInverse(m->pList->mat, inv);
     for (p = (cPartsWk*) m->pList; p != 0; p = p->next) {
@@ -970,6 +1007,13 @@ void calcWeightMat(cModel* m)
 // 255 palette entries). Returns the count.
 int MakeWeightPaletteExt(cWeightExt* w0, int n)
 {
+    if (__builtin_expect(re4_meoff & 0x100, 0)) {   // knockout (meoff 0x100, measurement only): no blend; valid GE words (zeros hung the GE, dev_meoff_1_k1)
+        static Mtx id = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+        for (int i = 0; re4_bone_out && i < n; i++) {
+            re4BoneWords(id, re4_bone_out + i * 16, i);
+        }
+        return n;
+    }
     GxWork* gx = GXWORK();
     int cnt = 0;
     int i;
@@ -1022,6 +1066,13 @@ int MakeWeightPaletteExt(cWeightExt* w0, int n)
 // last weight takes the remainder). Returns the count.
 int MakeWeightPalette(cWeight* w0, int n)
 {
+    if (__builtin_expect(re4_meoff & 0x100, 0)) {   // knockout (meoff 0x100, measurement only): no blend; valid GE words (zeros hung the GE, dev_meoff_1_k1)
+        static Mtx id = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+        for (int i = 0; re4_bone_out && i < n; i++) {
+            re4BoneWords(id, re4_bone_out + i * 16, i);
+        }
+        return n;
+    }
     GxWork* gx = GXWORK();
     int cnt;
     int i;
@@ -1112,7 +1163,11 @@ void Render()
 
     g_prev_tpl_addr = (void*) -1;
     g_prev_add_tpl_addr = (void*) -1;
+    re4_bone_wb_flush();   // PSP port: palettes made outside objTrans (me.c) reach RAM before the GE reads them
     GXSetCurrentGXThread();
+    // PSP port 2026-12-19: the 18 m draw distance (nr.h W1) was approved for the village. It hit every room with fog: r228's
+    // doorway ended in a fog wall (the game's fog ends at 207 m), r222's cutscene lost geometry. Stage 1 only, no cutscenes.
+    re4_w1_on = (pG->room_id >> 8) == 1 && !StaFlagChk(pG, STA_EVENT);
     if (SysFlagChk(pG, SYS_SCISSOR_ON)) {
         StaFlagOn(pG, STA_SCISSOR);
         SetScissorState();
@@ -1202,13 +1257,14 @@ extern "C" int nr_cull(const f32 mv[3][4], const void* d, const void* tpl, const
 extern "C" int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void* d, const void* tpl, const void* atpl, u32 color, int scale, const void* pal);
 extern "C" void nr_model_state(int zmode, int cull, int blend);   // port/glue/gx.c: z, cull, blend straight on the GE
 extern "C" void nr_model_blend(int blend);
+extern "C" f32 re4_cs_fac[2];   // the cut's PS2 colour factors, TevScaleGroup 0 / 1 (light.cpp setEnv)
 extern "C" void nr_model_done(void);
 static int NatModelRender(cModel* m)
 {
     nr_enabled();   // the per-120-frame log
     CameraCurrentProjection();
     int g = m->TevScaleGroup;
-    int scale = (g == 0 || g == 1) ? gxCsScale[g] : g == 4 ? 0 : g == 5 ? 1 : 2;
+    int scale = (int) ((g == 0 || g == 1 ? re4_cs_fac[g] : g == 5 ? 1.0f : g == 6 ? 2.0f : 0.5f) * 4.0f);   // PS2 calc_src_col
     nr_model_state(m->z_mode, DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0, -1);   // PSP: GE state, no GX setters
     int drawn = 0, lit = 0, sk;
     nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
@@ -1525,6 +1581,13 @@ static __attribute__((noinline, cold)) void nb_verify(NbMod* r)
 // pass A changes no light state, and this runs before pass D's first draw. r2off bit 0x8000: computed in pass A (old).
 static void nb_lights_all()
 {
+    if (__builtin_expect(re4_meoff & 0x2000, 0)) {   // measurement only (meoff 0x2000): the light selection twice, results dropped
+        for (int i = 0; i < nb_nm; i++) {
+            if (nb_m[i].lit != -3) continue;
+            u32 mask; GXColor amb, mat; int self = 0;
+            if (LightModelCompute(nb_m[i].m, &mask, &amb, &mat, &self) == 1) LightModelSave(nb_l + nb_nl, mask);
+        }
+    }
     for (int i = 0; i < nb_nm; i++) {
         NbMod* r = &nb_m[i];
         if (r->lit != -3) {
@@ -1567,7 +1630,7 @@ void ModelBatchDraw()
         nb_proj = 1;
     }
     int g = m->TevScaleGroup;
-    int scale = (g == 0 || g == 1) ? gxCsScale[g] : g == 4 ? 0 : g == 5 ? 1 : 2;
+    int scale = (int) ((g == 0 || g == 1 ? re4_cs_fac[g] : g == 5 ? 1.0f : g == 6 ? 2.0f : 0.5f) * 4.0f);   // PS2 calc_src_col
     int cull = DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0;
     nr_set_texchg(m->pTexChg ? m->pTexChg->tbl : 0, m->pTexChg ? m->pTexChg->num : 0);
     nr_pvs_cur = 0;
@@ -2945,6 +3008,7 @@ void SpecularInit(TEXPalette* spec, TEXPalette* ind, TEXPalette* ind2, TEXPalett
         td = TEXGet(spec, i);
         h = td->textureHeader;
         GXInitTexObj(&Specular[i], h->data, h->width, h->height, h->format, h->wrapS, h->wrapT, 0);
+        GXInitTexObjLOD(&Specular[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
     calcTplAddr(ind);
     n = ind->numDescriptors;
@@ -2952,6 +3016,7 @@ void SpecularInit(TEXPalette* spec, TEXPalette* ind, TEXPalette* ind2, TEXPalett
         td = TEXGet(ind, i);
         h = td->textureHeader;
         GXInitTexObj(&IndTex[i], h->data, h->width, h->height, h->format, 0, 0, 0);
+        GXInitTexObjLOD(&IndTex[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
     calcTplAddr(ind2);
     n2 = ind2->numDescriptors;
@@ -2959,6 +3024,7 @@ void SpecularInit(TEXPalette* spec, TEXPalette* ind, TEXPalette* ind2, TEXPalett
         td = TEXGet(ind2, i);
         h = td->textureHeader;
         GXInitTexObj(&IndTex[n + i], h->data, h->width, h->height, h->format, 0, 0, 0);
+        GXInitTexObjLOD(&IndTex[n + i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
     CalcTplAddrC8(thermo);
     td = TEXGet(thermo, 0);
@@ -2978,6 +3044,7 @@ void GlobalIlmTexInit(TEXPalette* tpl)
         TEXDescriptor* td = TEXGet(tpl, i);
         TEXHeader* h = td->textureHeader;
         GXInitTexObj(&GlobalIlmTex[i], h->data, h->width, h->height, h->format, h->wrapS, h->wrapT, 0);
+        GXInitTexObjLOD(&GlobalIlmTex[i], (GXTexFilter) h->minFilter, (GXTexFilter) h->magFilter, 0.0f, 0.0f, h->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
 }
 

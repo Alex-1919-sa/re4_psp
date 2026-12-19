@@ -58,7 +58,9 @@ void R118Init()
     cModel* m;
     int zero = 0;
 
+#if !RE4_PSP   // the port maps the scissored band to the whole screen (gx.c); off = squashed picture with black bars
     SysFlagOff(pG, SYS_SCISSOR_ON);
+#endif
 #line 47 "D:/Bio4/Prog/r118.cpp"
     r118_work = (R118Work*) MEM_CALLOC(sizeof(R118Work), 1, 0xd);
 

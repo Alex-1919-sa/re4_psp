@@ -19,6 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # ------------------------------------------------------------------ disc
 class Disc:
     def __init__(self, path):
+        if os.environ.get("RE4_NO_GC") == "1":   # PS2-only build check (maintainer 2026-12-17: no GameCube assets)
+            raise RuntimeError("RE4_NO_GC=1: GameCube disc image opened: %s" % path)
         self.f = open(path, "rb")
         hdr = self.read(0, 0x440)
         self.id = hdr[:6].decode("latin-1")
@@ -66,6 +68,9 @@ def a_size(code):
     return array.array(code).itemsize
 
 
+E, O = ">", "<"     # source / converted byte order of the entry converters; ps2body.py flips them (PS2 LE -> GC BE)
+
+
 def sw32(d, o, n=1):
     _swap(d, o, n, "I")
 
@@ -75,22 +80,29 @@ def sw16(d, o, n=1):
 
 
 def be32(d, o):
-    return struct.unpack_from(">I", d, o)[0]
+    return struct.unpack_from(E + "I", d, o)[0]
 
 
 def be16(d, o):
-    return struct.unpack_from(">H", d, o)[0]
+    return struct.unpack_from(E + "H", d, o)[0]
 
 
 # ------------------------------------------------------------------ formats
 def ps2_t4(gx0):
     """--ps2: (palette, T4 texels) registered for a valid CMPR slot, else None."""
-    if not PS2_SWAP[0]:
+    if not (PS2_SWAP[0] or PS2_T4[0]):
         return None
     import ps2swap
     r = ps2swap.T4.get(gx0)
     ps2swap.STATS["t4_used"] = ps2swap.STATS.get("t4_used", 0) + (r is not None)
     return r
+
+
+def ps2_fx(gx0):
+    """--ps2: an effect-pack texture with a T4 entry (ps2swap.T4_FX): T4 on any path. 2026-12-05: etc/core.das is not a
+    3D path (cap 512, no T4), so its glows / flames stayed DXT1 with 1-bit alpha: hard discs around the torches."""
+    import ps2swap
+    return (PS2_SWAP[0] or PS2_T4[0]) and gx0 in ps2swap.T4_FX
 
 
 def tpl(d, base=0, fit=True):
@@ -114,6 +126,8 @@ def tpl(d, base=0, fit=True):
     # until both sides fit; single-level ones are resampled like the 512 case
     fitted = {}
     cap = TEX_CAP if fit and CUR_PATH.split("/")[0] in ("em", "st1", "st2", "st3", "st4") else texconv.GE_MAX   # 3D only; menus / HUD keep 512
+    if cap == TEX_CAP and CUR_PATH.startswith("em/pl"):
+        cap = max(cap, PL_CAP)
     # half size (user 2026-11-20): every enemy texture, and the ground (rooms' colour + mask pairs, both halves)
     half, top = set(), CUR_PATH.split("/")[0]
     order0 = [be32(d, base + desc + 8 * i) for i in range(count)]
@@ -121,7 +135,14 @@ def tpl(d, base=0, fit=True):
         if not (fit and th):
             continue
         if top == "em":
-            half.add(th)
+            # 2026-12-05: not the colour + mask pairs of player / partner models (plNN): Leon's PS2 hair (128 x 64 colour
+            # + strand mask) at 64 x 32 lost the strand tips and drew as a solid cap
+            pair = i + 1 < count and order0[i + 1] and be32(d, base + th + 4) == 14 and be32(d, base + order0[i + 1] + 4) in (0, 1) \
+                and d[base + th:base + th + 4] == d[base + order0[i + 1]:base + order0[i + 1] + 4]
+            mask = i > 0 and order0[i - 1] and be32(d, base + th + 4) in (0, 1) and be32(d, base + order0[i - 1] + 4) == 14 \
+                and d[base + th:base + th + 4] == d[base + order0[i - 1]:base + order0[i - 1] + 4]
+            if not (CUR_PATH.split("/")[-1].startswith("pl") and (pair or mask)):
+                half.add(th)
         elif top.startswith("st") and i + 1 < count and order0[i + 1]:
             a, b = base + th, base + order0[i + 1]
             if be32(d, a + 4) == 14 and be32(d, b + 4) in (0, 1) and d[a:a + 4] == d[b:b + 4]:
@@ -172,7 +193,7 @@ def tpl(d, base=0, fit=True):
                 pairs.append((a, b))
                 masks[b] = bytes(d[base + db:base + db + texconv.level_size(wb, hb, fb)])
                 cols[a] = bytes(d[base + da:base + da + texconv.level_size(wa, ha, 14)])
-    mipcap = cap == TEX_CAP
+    mipcap = cap != texconv.GE_MAX
     # T4 only for data blocks whose every header is a single-level CMPR of one size and none is a pair colour (a shared
     # block converted under one header would be read as DXT1 / DXT3 source by another)
     pairs_col = {a for a, _b in pairs}
@@ -182,7 +203,7 @@ def tpl(d, base=0, fit=True):
         h, w, fmt, data = be16(d, o), be16(d, o + 2), be32(d, o + 4), be32(d, o + 8)
         if fmt != 14 or (d[o + 0x22] != 0 and not T4_GCMIP) or th in pairs_col or t4_dim.setdefault(data, (w, h)) != (w, h):
             t4_bad.add(data)
-    t4_done = set()
+    t4_done = {}                             # data offset -> sidecar key (texels + palette)
     for th in heads:                         # texels -> GE layout (texconv.py), each data block once
         o = base + th
         h, w, fmt, data = be16(d, o), be16(d, o + 2), be32(d, o + 4), be32(d, o + 8)
@@ -192,14 +213,13 @@ def tpl(d, base=0, fit=True):
             nconv = texconv.texture(d, base + data, w, h, fmt, min(d[o + 0x22] + 1, 11), len(d))
             if not nconv and size0 and len(gx0) == size0:
                 gemodel.texture(gx0, w, h, fmt)   # level 0 stays GX here: a padded GE copy in the sidecar
-            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and mipcap and len(gx0) == size0 and data not in t4_bad:
+            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and (mipcap or ps2_fx(gx0)) and len(gx0) == size0 and data not in t4_bad:
                 # single-level 3D CMPR -> swizzled T4 in place (same size), its palette in the sidecar; the glue binds
                 # T4 when it finds the palette. TEX_MIPS=1: the old DXT1 mip levels.
                 r = (ps2_t4(gx0) if TEX_T4 else None) or (texconv.cmpr_t4(gx0, w, h) if TEX_T4 else None)
                 if r and len(r[1]) == size0:
                     d[base + data:base + data + size0] = r[1]
-                    gemodel.texture_clut(r[1], w, h, r[0], *(texconv.t4_mips([tuple(c) for c in r[0]], r[1], w, h) if T4_MIPS else (0, b"")))
-                    t4_done.add(data)
+                    t4_done[data] = gemodel.texture_clut(r[1], w, h, r[0], *(texconv.t4_mips([tuple(c) for c in r[0]], r[1], w, h) if T4_MIPS else (0, b"")))
                 elif TEX_MIPS:
                     nmip, mips = texconv.cmpr_mips(gx0, w, h)
                     if nmip:
@@ -240,7 +260,7 @@ def tpl(d, base=0, fit=True):
         sw32(d, o + 4, 2)                    # format, data
         if ch in clut_fmt:
             struct.pack_into("<I", d, o + 4, clut_fmt[ch])
-    tex_stamp(d, base, heads)
+    tex_stamp(d, base, heads, t4_done)
     return d
 
 
@@ -248,7 +268,7 @@ TEX_STAMP = 0x58455447                       # 'GTEX' (port/glue/gx_tex.h TEX_ST
 GE_PSM = {0: 4, 1: 5, 2: 5, 3: 2, 4: 0, 5: 2, 6: 3, 8: 4, 9: 5, 14: 8}   # GX format -> GE psm (gx_tex.h gx_tile)
 
 
-def tex_stamp(d, base, heads):
+def tex_stamp(d, base, heads, keys={}):
     """2026-11-26: each image header's minFilter / magFilter / LODBias words (unused on the PSP) carry TEX_STAMP, the FNV-1a of
     the converted level-0 block (the sidecar k1 of its T4 palette, mips, side copy or pair: no texel hashing at run time) and the
     level-0 GE descriptor psm | swizzled << 4 | native << 5 | pw / 4 << 6 | ph / 4 << 18 (the glue's tex_native rule)."""
@@ -266,7 +286,7 @@ def tex_stamp(d, base, heads):
         native = fmt == 14 or pw * bpp // 8 % 16 == 0
         swz = fmt != 14 and ph % 8 == 0
         desc = GE_PSM[fmt] | int(swz) << 4 | int(native) << 5 | (pw // 4) << 6 | (ph // 4) << 18
-        struct.pack_into("<III", d, o + 0x14, TEX_STAMP, gemodel.fnv(bytes(d[base + data:base + data + size0])), desc)
+        struct.pack_into("<III", d, o + 0x14, TEX_STAMP, keys.get(data) or gemodel.fnv(bytes(d[base + data:base + data + size0])), desc)
         gemodel.STATS["tex_stamped"] = gemodel.STATS.get("tex_stamped", 0) + 1
 
 
@@ -310,6 +330,7 @@ def fnt(d):
 # ------------------------------------------------------------------ once per file
 CUR_FILE = [""]         # the disc path being converted (SLOT_CONV)
 CUR_PATH = ""
+PL_CAP = 256    # em/pl* (Leon, Ashley): +49 KB for Leon (user, 2026-12-19)
 TEX_CAP = int(os.environ.get("TEX_CAP", "128"))   # largest texture side after conversion (see tpl)
 T4_MIPS = os.environ.get("T4_MIPS", "1") == "1"   # T4 mip levels (texconv.t4_mips; r103 plank moire, 2026-11-20)
 TEX_MIPS = os.environ.get("TEX_MIPS", "0") == "1"   # offline DXT1 mip levels for single-level 3D CMPR textures (sidecar; no gain, 2026-11-13)
@@ -445,6 +466,8 @@ NEUTRAL = set()                              # tags whose data reads the same in
 TAGS = {}                                    # tag -> entries seen (--tags)
 KEEP_SND = [False]                           # --snd: nested sound pairs are kept (keep_nests); default: cut
 PS2_SWAP = [False]                           # --ps2: ps2swap.hakase rebuilds .das / .drs bodies from the PS2 files
+PS2_T4 = [False]                             # image "ps2" (ps2body): the ps2swap T4 registry is live too (2026-12-05: it was
+                                             # read only under --ps2, so PS2 textures went T4 from DXT1 with 1-bit alpha)
 NEST_HOOK = [None]                           # --snd: fn(buf, nest_ofs, slot) -> bool, sndconv.nest_in_place
 
 
@@ -583,8 +606,9 @@ def esl(d):
 
 
 def sound(d):
-    """Sound-only containers (*.snd, bgm/*.dat): the header with every part skipped; the data is dropped."""
-    return hakase(d)[:0x400]
+    """Sound-only containers (*.snd, bgm/*.dat): the header with every part skipped; the data is dropped. With KEEP_SND
+    (the ps2 run: ss/cmn/title.snd = header + the PS2 title banks as a nest at 0x400, 2026-12-17) the nests stay."""
+    return hakase(d) if KEEP_SND[0] else hakase(d)[:0x400]
 
 
 def roominfo(d):
@@ -612,7 +636,10 @@ def room(d):
     sys.path.insert(0, os.path.join(ROOT, "decomp", "tools", "motion"))
     import yz2
     size = be32(d, 0x24)
-    raw, packed, used = yz2.decode(bytes(d), 0x400)
+    if bytes(d[0x400:0x404]) == b"PS2B":        # ps2body.Ps2Disc: the PS2 room body, already GC-shaped, not packed
+        raw = bytes(d[0x420:0x400 + size])      # the sound nest (ps2snd.add_nest) follows the body
+    else:
+        raw, packed, used = yz2.decode(bytes(d), 0x400)
     b = bytearray(raw) + bytearray(-len(raw) & 0x1F)
     nf, nc, ns = len(FIELDS), len(CUTS), len(STRIPPED)
     body(b, 0, len(raw))
@@ -694,7 +721,7 @@ def smd(d, base, size):
     for k in range(n):
         e = w + 0x48 * k
         bid, tid, mid, wno = d[e + 0x24], d[e + 0x25], d[e + 0x26], d[e + 0x27]
-        sc = max(abs(v) for v in struct.unpack_from(">3f", d, e + 0x18))
+        sc = max(abs(v) for v in struct.unpack_from(E + "3f", d, e + 0x18))
         if bid != 0xFF and sc == sc and sc < 1e4:
             bscale[bid] = max(bscale.get(bid, 0), sc)
         fl = be32(d, e + 0x44)
@@ -822,7 +849,7 @@ def motion(d, base, size):
     (motion.cpp's byte-wise key readers then read native order). A few motions on the disc have joints whose key
     block runs past the entry: those blocks are left alone (the game reads the same bytes either way)."""
     nj = d[base + 2]
-    kinds = struct.unpack_from(">%dH" % nj, d, base + 3)
+    kinds = struct.unpack_from(E + "%dH" % nj, d, base + 3)
     sw16(d, base)
     sw16(d, base + 3, nj)                    # odd offset: _swap handles any alignment
     o = base + ((3 + 3 * nj + 3) & ~3)
@@ -830,19 +857,24 @@ def motion(d, base, size):
         sw32(d, base + 4)
         return
     sw32(d, o)
-    ofs = struct.unpack_from(">%dI" % nj, d, o + 4)
+    ofs = struct.unpack_from(E + "%dI" % nj, d, o + 4)
     sw32(d, o + 4, nj)
     end = base + size
     for i in range(nj):
         fields = FCC.get(kinds[i] >> 12)
         p = base + ofs[i]
-        if fields is None or not once(d, p):
+        if fields is not None and not once(d, p):
+            if (id(d), p) in KEY7 and kinds[i] >> 12 == 5:   # a layout-5 block another joint shares, repacked already
+                d[base + 3 + 2 * i + 1] = (d[base + 3 + 2 * i + 1] & 0x0F) | 0x70
+            continue
+        if fields is None:
             continue
         ks = sum(fields)
+        p0, axes = p, 0
         for _ in range(3):
             if p + 2 > end:
                 break
-            k = struct.unpack_from(">H", d, p)[0]
+            k = struct.unpack_from(E + "H", d, p)[0]
             if p + 2 + 2 * k + ks * k > end:
                 break
             sw16(d, p, 1 + k)
@@ -854,6 +886,27 @@ def motion(d, base, size):
                     elif fs == 2:
                         sw16(d, p)
                     p += fs
+            axes += 1
+        if O == "<" and kinds[i] >> 12 == 5 and axes == 3 and KEY7_ON:
+            key7(d, p0)
+            KEY7.add((id(d), p0))
+            d[base + 3 + 2 * i + 1] = (d[base + 3 + 2 * i + 1] & 0x0F) | 0x70   # kind (native LE, high byte): layout 7
+
+
+KEY7 = set()
+KEY7_ON = os.environ.get("RE4_KEY7", "0") != "0"   # opt-in until the device A/B (2026-12-06)
+
+
+def key7(d, p):
+    """2026-12-06: key layout 5 (native) -> 7 (motion.cpp HermiteInterpolation7): per axis {u16 n, u16 frame[n],
+    {s16 value, in, out}[n]} -> {u16 n, {u16 frame, s16 value, in, out}[n]}, the same size; the frame search and the key
+    then share a cache line"""
+    for _ in range(3):
+        n = struct.unpack_from("<H", d, p)[0]
+        fr = bytes(d[p + 2:p + 2 + 2 * n])
+        ks = bytes(d[p + 2 + 2 * n:p + 2 + 8 * n])
+        d[p + 2:p + 2 + 8 * n] = b"".join(fr[2 * j:2 * j + 2] + ks[6 * j:6 * j + 6] for j in range(n))
+        p += 2 + 8 * n
 
 
 def ope_seq(d, base, size):
@@ -913,7 +966,7 @@ def sat_file(d, o, end):
     nFloor, nSlope, nWall, nBlock; Vec vtx[nVertex], nrm[nNormal], edge[nEdge]; SAT_POLY[nPolygon] (u16 x8, u32
     status); then the cSatBlock tree: {Vec min, size; u16 nFloor, nSlope, nWall, flag; u32 next (relative, 0 =
     last); flag bit0 ? a child block : u16 idx[nFloor + nSlope + nWall]}."""
-    nv, nn, ne, _, npoly = struct.unpack_from(">5H", d, o + 2)
+    nv, nn, ne, _, npoly = struct.unpack_from(E + "5H", d, o + 2)
     if o + 0x14 + 12 * (nv + nn + ne) + 0x14 * npoly > end:
         raise ValueError("SAT file at %#x: tables run past the entry" % o)
     sw16(d, o + 2, 9)
@@ -932,7 +985,7 @@ def sat_blocks(d,p,end):
     while todo:
         b = todo.pop()
         while b + 0x24 <= end and once(d, b):
-            nf, ns, nw, fl = struct.unpack_from(">4H", d, b + 0x18)
+            nf, ns, nw, fl = struct.unpack_from(E + "4H", d, b + 0x18)
             nxt = be32(d, b + 0x20)
             sw32(d, b, 6)
             sw16(d, b + 0x18, 4)
@@ -955,12 +1008,12 @@ def sat_file10(d,o,end):
     Core slot 0x0D contains this format. Graphics export must not discard it.
     """
     if end-o<16: raise ValueError("short SAT 0x10 header")
-    nv,nn,np,nf,ns,nw,nb=struct.unpack_from('>7H',d,o+2)
+    nv,nn,np,nf,ns,nw,nb=struct.unpack_from(E + '7H',d,o+2)
     p=o+16+12*(nv+nn)
     if nf+ns+nw!=np or p>end or np>(end-p)//12:
         raise ValueError("SAT 0x10 tables past the entry")
     for i in range(np):
-        a,b,c,normal=struct.unpack_from('>4H',d,p+i*12)
+        a,b,c,normal=struct.unpack_from(E + '4H',d,p+i*12)
         if max(a,b,c)>=nv or normal>=nn: raise ValueError("SAT 0x10 triangle index")
     sw16(d,o+2,7);sw32(d,o+16,3*(nv+nn))
     for i in range(np):
@@ -1039,7 +1092,7 @@ def uwf(d, base, size):
             raise ValueError("UWF at %#x: %d units" % (base, n))
         sw32(d, u + 0x14, 17)
         sw32(d, u + rot, 3)
-        offs = struct.unpack_from(">6I", d, u + ofs)
+        offs = struct.unpack_from(E + "6I", d, u + ofs)
         sw32(d, u + ofs, 6)
         p0 = offs[0]
         if p0 and p0 + 8 <= size and once(d, base + p0):
@@ -1065,7 +1118,7 @@ def lit(d, base, size):
     ncut = be16(d, base)
     if 4 + 4 * ncut > size:
         raise ValueError("LIT at %#x: %d cuts" % (base, ncut))
-    offs = struct.unpack_from(">%dI" % ncut, d, base + 4)
+    offs = struct.unpack_from(E + "%dI" % ncut, d, base + 4)
     sw16(d, base)
     sw32(d, base + 4, ncut)
     for o in sorted(set(offs)):
@@ -1105,7 +1158,7 @@ def cam(d, base, size):
     o += 0x10 * na
     for i in range(na):
         a = o + 0x30 * i
-        nv, pv = struct.unpack_from(">iI", d, a + 0x28)
+        nv, pv = struct.unpack_from(E + "iI", d, a + 0x28)
         sw32(d, a + 4)
         sw32(d, a + 0x20, 4)
         if pv and once(d, base + pv) and 0 <= nv and pv + 12 * nv <= size:
@@ -1113,9 +1166,9 @@ def cam(d, base, size):
     o += 0x30 * na
     for i in range(nc):
         c = o + 0x34 * i
-        n = struct.unpack_from(">i", d, c + 0x20)[0]
+        n = struct.unpack_from(E + "i", d, c + 0x20)[0]
         pf = be32(d, c + 0x10)
-        arrs = struct.unpack_from(">4I", d, c + 0x24)
+        arrs = struct.unpack_from(E + "4I", d, c + 0x24)
         sw32(d, c + 4, 5)                        # offset, frame ofs, floor ratio
         sw32(d, c + 0x20, 5)                     # n, the four array offsets
         if n <= 0:
@@ -1147,15 +1200,17 @@ def efm_tables(d, base, size, oid, oobj):
     offs = [be32(d, t + 4 + 4 * i) for i in range(k)]
     sw32(d, t, 1 + k)
     ents = sorted(set(o for o in offs if o))
-    for j, o in enumerate(ents):
+    # every block's start: a block ends at the next one. The PS2 files' models are appended behind all entries (ps2body.eff_be);
+    # "up to the next entry" gave them a negative size, only the last entry's model was converted (2026-12-19: barrel debris)
+    starts = sorted({t + o for o in ents} | {t + o + x for o in ents for x in struct.unpack_from(E + "5I", d, t + o)[1:4] if x}
+                    | {base + size})
+    for o in ents:
         e = t + o
         if not once(d, e):
             continue
-        parts = struct.unpack_from(">5I", d, e)
+        parts = struct.unpack_from(E + "5I", d, e)
         sw32(d, e, 5)
-        end = (t + ents[j + 1]) if j + 1 < len(ents) else base + size
-        subs = sorted(x for x in parts[1:] if x)
-        bound = lambda x: min([e + y for y in subs if y > x] + [end])
+        bound = lambda x: min(y for y in starts if y > e + x)
         om, ot, omot = parts[1], parts[2], parts[3]
         try:
             if om and once(d, e + om):
@@ -1205,7 +1260,7 @@ def eff_scripts(d, base, size):
     """The effect pack's est / sst / path tables (ESP_EFF_HEADER, header already swapped): id lists (SstList: u32 n;
     {u16 no, u16 type, u32 Flg}[n]) and offset tables (SstData: u32 n; u32 ofs[n] from the table) of cEspSeqHead
     blocks (est, sst) and Path blocks (2026-11-20: effects back; was core laser est only)."""
-    hd = struct.unpack_from("<11I", d, base + 4)
+    hd = struct.unpack_from(O + "11I", d, base + 4)
     for oid, oofs, fn in ((hd[1], hd[7], esp_seq), (hd[2], hd[8], esp_seq), (hd[3], hd[9], esp_path)):
         if oid and oid + 4 <= size and once(d, base + oid):
             n = be32(d, base + oid)
@@ -1244,11 +1299,11 @@ def tex_pack(d, base, size):
     (from the table) of TPLs / TexAnms (u32 x2, u16 numTex)."""
     ver = be32(d, base)
     if ver == 3:
-        oid, otpl, oanm = struct.unpack_from(">3I", d, base + 4)
+        oid, otpl, oanm = struct.unpack_from(E + "3I", d, base + 4)
         sw32(d, base, 4)
     elif ver == 0xB:
         oid = be32(d, base + 4)
-        otpl, oanm = struct.unpack_from(">2I", d, base + 0x18)
+        otpl, oanm = struct.unpack_from(E + "2I", d, base + 0x18)
         oobjid, oobj = be32(d, base + 0x14), be32(d, base + 0x2C)
         sw32(d, base, 12)
         eff_scripts(d, base, size)
@@ -1503,6 +1558,8 @@ ENTRY["ITM"] = itm
 ENTRY["SHD"] = shd
 ENTRY["SAT"] = sat
 ENTRY["EAT"] = sat
+ENTRY["MHT"] = sat                           # map_obj*.dat: the map screen's floor tables (cSatHeader)
+ENTRY["MAP"] = lambda d, base, size: body(d, base, size)   # map_obj*.dat: one room of the map, a body of its own
 ENTRY["FCV"] = motion
 ENTRY["SEQ"] = seq
 
@@ -1529,7 +1586,7 @@ def convert_path(disc, path, out):
     for pat, fn in CONVERTERS:
         if not fnmatch.fnmatch(path, pat):
             continue
-        DONE.clear(); gemodel.begin_file(); gemodel.SCALE.clear(); SKIPPED.clear()
+        DONE.clear(); KEY7.clear(); gemodel.begin_file(); gemodel.SCALE.clear(); SKIPPED.clear()
         CUTS.clear(); FIELDS.clear(); RAWTAG.clear(); STRIPPED.clear()
         CUR_FILE[0] = path; gemodel.FILE = path
         try:
@@ -1578,13 +1635,13 @@ def snd_run(discs, out):
 
 def ps2_run(disc, out, only):
     """--ps2: every .das / .drs that has a PS2 file of the same name, models and textures from the PS2 data
-    (ps2swap.py), sound nests kept as the --snd run left them in build/disc_snd (sndconv.load_map). Output to out
-    (default build/disc_ps2: a staging copy, the GameCube files in build/disc_snd stay)."""
+    (ps2swap.py), sound nests kept as the --snd run left them in build/disc_act (sndconv.load_map). Output to out
+    (default build/disc_ps2: a staging copy)."""
     import ps2swap, sndconv
     global CUR_PATH
     PS2_SWAP[0] = True
     MAP = {}
-    sndconv.load_map([disc], os.path.join(ROOT, "build", "disc_snd"), MAP)
+    sndconv.load_map([disc], os.path.join(ROOT, "build", "disc_act"), MAP)
     done = 0
     for path in sorted(disc.files):
         if not path.endswith((".das", ".drs")) or (only and not fnmatch.fnmatch(path, only)):
@@ -1603,23 +1660,65 @@ def ps2_run(disc, out, only):
     print("conv: --ps2: %d files written -> %s; ps2swap %s" % (done, out, ps2swap.STATS))
 
 
+def run_jobs(disc, a):
+    """-j N (2026-12-04): the selected files, largest first, dealt to N child conv.py runs (-j 1, exact --only lists).
+    Files are independent here (sidecars per file, gedup.py merges); --snd / --ps2 / --av / --bgm stay one process."""
+    import glob, subprocess, tempfile, time
+    paths = [p for p in disc.files if (not a.only or any(fnmatch.fnmatch(p, o) for o in a.only.split(",")))
+             and (not a.ge_only or os.path.exists(os.path.join(ROOT, "build", "disc", p) + ".ge"))]
+    paths.sort(key=lambda p: -disc.files[p][1])
+    n = max(1, min(a.jobs, len(paths)))
+    load, shards = [0] * n, [[] for _ in range(n)]
+    for p in paths:                              # greedy: next file to the least loaded job
+        k = load.index(min(load))
+        shards[k].append(p)
+        load[k] += disc.files[p][1] + (1 << 22 if p.endswith((".das", ".drs")) else 0)   # rooms cost more than their bytes
+    base = [sys.executable, os.path.abspath(__file__), a.image, "--out", a.out, "-j", "1"]
+    base += ["--strip"] * a.strip + ["--keep-snd"] * a.keep_snd + (["--snd-map", a.snd_map] if a.snd_map else [])
+    t0, logs, procs = time.time(), [], []
+    for sh in shards:
+        if sh:
+            logs.append(tempfile.TemporaryFile("w+"))
+            procs.append(subprocess.Popen(base + ["--only", ",".join(glob.escape(p) for p in sh)], stdout=logs[-1], stderr=subprocess.STDOUT))
+    print("conv: %d files over %d jobs" % (len(paths), len(procs)), flush=True)
+    while any(pr.poll() is None for pr in procs):  # progress every 30 s: the files written since the start
+        try:
+            next(pr for pr in procs if pr.poll() is None).wait(30)
+        except subprocess.TimeoutExpired:
+            outs = [os.path.join(a.out, p) for p in paths]
+            print("conv: %d of %d files, %d min" % (sum(os.path.exists(o) and os.path.getmtime(o) >= t0 for o in outs), len(paths), (time.time() - t0) / 60), flush=True)
+    rc = 0
+    for k, (pr, log) in enumerate(zip(procs, logs)):
+        log.seek(0)
+        sys.stdout.write("".join("[%d] %s\n" % (k, ln) for ln in log.read().splitlines()))
+        rc |= pr.returncode
+    return rc
+
+
 def main():
     global CUR_PATH
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
     ap.add_argument("extra", nargs="*", help="--snd only: more disc images (dedupe across all of them)")
-    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_snd"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_act"))
     ap.add_argument("--only")
+    ap.add_argument("-j", "--jobs", type=int, default=(os.cpu_count() or 1) if __name__ == "__main__" else 1, help="plain conversion: files split over this many conv.py processes (largest first; default: every CPU from the command line, 1 when lod_export / viewpaths call main() with their hooks)")
     ap.add_argument("--strip", action="store_true", help="cut the GC geometry of models drawn only from the sidecar (strip_model)")
-    ap.add_argument("--ge-only", action="store_true", help="only the files that have a .ge sidecar in build/disc_snd (reconvert models after a sidecar format change)")
+    ap.add_argument("--ge-only", action="store_true", help="only the files that have a .ge sidecar in --out (reconvert models after a sidecar format change)")
     ap.add_argument("--tags", action="store_true", help="list the container entry tags seen and their converters")
-    ap.add_argument("--keep-snd", action="store_true", help="keep sound nests as build/disc_snd has them (convert a subset straight into disc_snd)")
+    ap.add_argument("--keep-snd", action="store_true", help="keep sound nests as --out has them (convert a subset straight into it)")
+    ap.add_argument("--snd-map", help="--keep-snd: comma-separated disc images in the --snd run's order (dedupe naming), default the image")
     ap.add_argument("--snd", action="store_true", help="sound banks: nested TRANS_NEST pairs -> snd/NAME.nN.pJ.{vag,idx} + alias.tsv; .das/.drs with kept nests rewritten (LE tables, VAG offsets; sndconv.py; needs cc)")
     ap.add_argument("--ps2", action="store_true", help="models and textures of every .das / .drs from the PS2 BIO4DAT.AFS (ps2swap.py); default --out build/disc_ps2")
     ap.add_argument("--av", action="store_true", help="only the movies: movie/*.sfd -> movie/NAME.{h264,at3,idx} (avconv.py; needs ffmpeg and atracdenc)")
     ap.add_argument("--bgm", action="store_true", help="only the music streams: bgm/bio4bgm.sbb + bio4evt.sbb -> bgm/NAME_sNNN.at3 + bgm/index.tsv (sndconv.py; needs cc, ffmpeg, atracdenc)")
     a = ap.parse_args()
-    disc = Disc(a.image)
+    if a.image == "ps2":                         # the PS2 disc alone (ps2body.Ps2Disc; maintainer 2026-12-04)
+        import ps2body
+        disc = ps2body.Ps2Disc()
+        PS2_T4[0] = True
+    else:
+        disc = Disc(a.image)
     STRIP[0] = a.strip
     if a.bgm:
         import sndconv
@@ -1630,24 +1729,29 @@ def main():
         avconv.convert([disc], a.out)
         return
     if a.ps2:
-        ps2_run(disc, a.out if a.out != os.path.join(ROOT, "build", "disc_snd") else os.path.join(ROOT, "build", "disc_ps2"), a.only)
+        ps2_run(disc, a.out if a.out != os.path.join(ROOT, "build", "disc_act") else os.path.join(ROOT, "build", "disc_ps2"), a.only)
         return
     if a.snd:
         snd_run([disc] + [Disc(x) for x in a.extra], a.out)
         return
+    if a.jobs > 1 and not a.tags:
+        return run_jobs(disc, a)
     done, MAP = 0, {}
-    if a.keep_snd:                               # sound nests as the --snd run left them in build/disc_snd (like ps2_run)
+    if a.keep_snd:                               # sound nests as the --snd run left them in --out (like ps2_run)
         import sndconv
-        sndconv.load_map([disc], os.path.join(ROOT, "build", "disc_snd"), MAP)
+        sndconv.load_map([Disc(x) for x in a.snd_map.split(",")] if a.snd_map else [disc], a.out, MAP)   # the nests as --out has them
     for path in sorted(disc.files):
         if a.only and not any(fnmatch.fnmatch(path, o) for o in a.only.split(",")):   # comma-separated globs
             continue
-        if a.ge_only and not os.path.exists(os.path.join(ROOT, "build", "disc", path) + ".ge"):
+        if a.ge_only and not os.path.exists(os.path.join(a.out, path) + ".ge"):
             continue
         CUR_PATH = path
         keep = any(p == path for p, _, _ in MAP)
         KEEP_SND[0] = keep
         NEST_HOOK[0] = (lambda buf, nofs, n, path=path: sndconv.nest_in_place(buf, nofs, n, path, MAP)) if keep else None
+        if a.image == "ps2":                     # PS2 sound banks come as final nests (ps2snd.py): header to LE only
+            import ps2snd
+            KEEP_SND[0], NEST_HOOK[0] = True, lambda buf, nofs, n: ps2snd.nest_hook(buf, nofs, n)
         try:
             done += convert_path(disc, path, a.out)
         finally:

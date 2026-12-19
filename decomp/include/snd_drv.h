@@ -607,7 +607,7 @@ void Snd_voice_work_clear(void);
 void Snd_stop_voice_work(SND_VOICE* voice);
 SND_VOICE* Snd_open_voice_work_str(SND_STR* str, s8 no);
 SND_VOICE* Snd_open_voice_work_seq(SND_SEQ* seq, s8 prio);
-SND_VOICE* Snd_voice_work_open_ck(SND_SIT* info, s8 prio);
+SND_VOICE* Snd_voice_work_open_ck(SND_SIT* info, s8 prio, u16 blk);
 SND_VOICE* Snd_search_voice_work_snd_id(u32 snd_id);
 SND_VOICE* Snd_search_voice_work_seq(SND_SEQ* seq, u8 ch, u8 note);
 

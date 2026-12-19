@@ -7,6 +7,7 @@
  * as the disc has them) are decoded to RGBA8888 once and cached. TEV: the stages are reduced to "texture or not,
  * times raster colour or not, times a constant" (most of RE4's 2D and model stages fit that). Not done: lighting, fog,
  * indirect textures, EFB copies (GXCopyTex), culling. */
+#include <zlib.h>                                  /* crc32, adler32: shot_png */
 #include <pspkernel.h>
 #include <pspdisplay.h>
 #include <pspgu.h>
@@ -52,7 +53,7 @@ static u32 pc_hit, pc_miss, pc_mis;               /* model-part material cache (
 static u32 n_imm_draw, n_batch;                 /* per 120 frames: immediate draw() calls, sceGuDrawArray batches emitted for them */
 static u32 hc_mgen, hc_mcmp, hc_mfull, hc_st, hc_tex, hc_imm_same, dd_n1, dd_us1, dd_us2, di_n1, di_us1, di_us2;
 static u32 n_wb_bytes;                          /* bytes given to the counted range writebacks (prof calls line) */
-#define sceKernelDcacheWritebackRange(p, n) (n_wb++, n_wb_bytes += (n), sceKernelDcacheWritebackRange(p, n))
+#define sceKernelDcacheWritebackRange(p, n) (n_wb++, n_wb_bytes += (n), glue_wb(p, n))   /* glue.h: > 16 KB = WritebackAll */
 #define sceGeListUpdateStallAddr(q, a) (n_stall++, sceGeListUpdateStallAddr(q, a))
 #define sceKernelGetSystemTimeLow() (n_time++, sceKernelGetSystemTimeLow())
 /* #define GX_DL_DUMP 900 */   /* debug: the big cached parts of one frame */
@@ -68,6 +69,8 @@ static u32 sk_packet_bytes,sk_packet_hits,sk_packet_builds,sk_packet_fallback;
 /* ------------------------------------------------------------------ state */
 static u32 __attribute__((aligned(64))) gelist[2][128 * 1024];   /* commands (vertices: vpool) */
 static int cur_list, frame_open, swap_pending, clear_pending = 1, gu_ready;
+static int efb_copies;                          /* copy_make */
+int glue_codec_copy;                            /* id_sys.cpp IdShimmerTrans: the copy over the codec's portraits */
 static void *gx_draw_fb;                        /* the draw buffer (VRAM offset): sceGuSwapBuffers' return, gu_init's 0 first */
 void occl_pass(void *draw_fb);                  /* occl.c: occluder depth pass at the list head */
 void occl_frame_end(void);
@@ -140,7 +143,8 @@ static int wire_on;                             /* wire.txt: wireframe (GEDRAWC)
 static int osd_on = 1;                          /* on-screen stats (osd_draw); noosd.txt: off */
 int glue_mesh_level = 2;
 static u32 vt_copies, vt_bytes, vt_hits, vt_head, vt_full, t4_nomip_vram, t4_nomip_none;   /* T4 palettes found without levels: VRAM full / none offline (cumulative) */
-#define VT_EXTRA (384u * 1024u)                 /* 4 MB eDRAM: texture arena growth past 2 MB (gu_init). 2026-11-21: was 1 MB; the village used
+#define VT_EXTRA (384u * 1024u + (RE4_FB_BPP - 2u) * 2u * RE4_FB_STRIDE * RE4_FB_HEIGHT - (RE4_FB_BPP - 2u) * 100u * 1024u)   /* 8888: texture arena 200 KB smaller than with 5650 (peak ~1075 of 1544 KB), geometry 1320 KB (village needs 1266; 1120 spilled to RAM: +1 ms CPU, dev_fb32 2026-12-07) */
+                                                /* 4 MB eDRAM: texture arena growth past 2 MB (gu_init). 2026-11-21: was 1 MB; the village used
                                                     1075 of 2064 KB resident while geometry (1 MB) overflowed to main RAM: geometry now 1664 KB */
 static u32 vt_size = 0x200000u - RE4_FB_END;     /* texture arena bytes from RE4_FB_END */
 /* EFB colour copies (GXCopyTex, restored 2026-11-27): one 240 x 136 5650 target (half the PSP screen, as the GameCube's
@@ -170,10 +174,25 @@ static int ge_cycle, gem, ge_fixed, ge_busy, ge_sync_probe, fdelay_us, fog_ramp;
         st_bk[c_] += (u32)(n_) * ge_fetch_bytes(v_); } } while (0)   /* probe: c_ 1 skinned, 2 static, 3 immediate */
 #define GEDRAW(...) GEDRAWC(2, __VA_ARGS__)
 #define sceGuScissor(a_, b_, c_, d_) sceGuScissor(a_, b_, (gem == 6 || gem == 3) && ge_fixed ? (a_) + 1 : (c_), (gem == 6 || gem == 3) && ge_fixed ? (b_) + 1 : (d_))   /* gecycle 6: 1 pixel, no fill (GE split probe); 3: 6 + 7 */
+u32 re4_enemyoff;   /* enemyoff.txt (hex), docs/devlog.md: bit0 = no Ganado cap (old path), bit1 = test: kill a Ganado every 5 s */
+int re4_w1_on;                                   /* trans.cpp Render: this room and moment may use the W1 cut */
+f32 re4_w1_far = 18000.0f;                      /* W1 draw distance with fog (worldoff.txt second number, game units = mm) */
+u32 re4_worldoff;                               /* worldoff.txt (hex): world-render lever items off, bit per item (W0 1, W1 2, W2 4, W3 8; docs/devlog.md) */
 u32 re4_r2off = 0x91;                           /* r2off.txt (hex): round-2 speedups turned off, bit per item (docs/perf-steps.md round 2; A/B control = ffffffff).
                                                  * Default 0x91: lights cap 4 (1), ChannelCol cache (0x10) and cloth one-sqrt (0x80) measured no gain on the
                                                  * device (2026-11-27 leave-one-out: -0.01, -0.02, -0.03 ms), so they stay off */
+u32 re4_kernoff;                                /* kernoff.txt (hex): kernel-time cuts off, bit per item, set = old path (docs/devlog.md) */
+f32 re4_bake_l;   /* baked room colours: this cut's PS2 colour factor / the one baked in (light.cpp setEnv, ps2body PS2_FACTOR; 0 = old data) */
+u32 re4_staticoff;                              /* staticoff.txt (hex): the 2026-12-16 code-read items off, bit per item, set = old path (README):
+                                                 * 1 light registers kept between draws (L1), 2 matrix words written inline (M1),
+                                                 * 4 IK pre-pass over the IK chains only (motion.cpp / model.cpp, P1),
+                                                 * 8 no T8 reset between a DXT and a CLUT texture (ge_tex_mode, 2026-12-17). */
+u32 re4_smalloff = 0x69;                        /* smalloff.txt (hex): small speedups turned off, bit per item, set = old path (docs/devlog.md).
+                                                 * Default 0x69: P1 (+0.16 ms) and P4 (+0.07 ms) measured no gain on the device (2026-12-14), K1 not built:
+                                                 * 1 P1 cloth 15 Hz, 2 unused, 4 P2 music on the ME, 8 P4 enemy areas 15 Hz, 0x10 P5 no occl box, 0x20 K1 fibers (off
+                                                 * by default), 0x40 P4 area link lookup table */
 int glue_ltab_verify;                            /* ltabv.txt: light.cpp setModel2 checks its per-frame table against the full scan (log: ltab) */
+int glue_baked_off;                             /* nobake.txt: the game's per-model lights instead of ps2body.bake_cut's (2026-12-04) */
 static int light_slow = 1;                      /* litfast.txt: lights_select_nat for native lights (device 2026-11-27: 0.17 ms a frame SLOWER than the general path, so off) */
 static int world_light = 1;                     /* world-space lighting (VIEW = camera, WORLD = model); nolight.txt next to the EBOOT turns it off (A/B) */
 static int ge_view_id = 1;                      /* GU_VIEW holds the identity (1) or a split model's camera (0) */
@@ -183,7 +202,7 @@ static u32 ge_l_point, ge_l_dir;                /* GE light slots sent as point 
  * (the direction and the distance falloff at the sphere's centre): a GE point light costs ~60 ns per vertex, a directional one
  * next to nothing (port/devtest/gebench, PSP-2000, 2026-11-19). lit_r < 0: no bound (the next ge_lit_set lights by points). */
 static f32 nr_far_pin;                          /* farscale.txt (nr.h nr_budget_frame) */
-static f32 lit_dir_thr = 1e9f, lit_c[3], lit_r = -1.0f;   /* 2026-11-20: every non-spot light directional (was 0.25; litdir.txt 0.25 = old) */
+static f32 lit_dir_thr = 1.0f, lit_c[3], lit_r = -1.0f;   /* 2026-12-19: point only with the light inside the bound (r40b / r307 door: a lamp 0.5 m in front lit all of it as its centre, white frame); 2026-11-20..: 1e9 = every non-spot light directional */
 static u32 sk_reload, sk_compact_saved;          /* GE skinned entries expanded again for a CPU draw / bytes the compact entries save */
 static u32 sk_bone_up, sk_bone_skip;            /* bone matrices sent / skipped (the GE slot already holds that palette matrix this frame) */
 #ifndef GX_SK_PROF
@@ -211,11 +230,21 @@ static inline u32 ge_fetch_bytes(u32 vt)        /* bytes one vertex fetch reads:
     return off + ((vt >> 11 & 3) == 1 ? 1 : (vt >> 11 & 3) == 2 ? 2 : 0);
 }
 static u32 st_tk[4];                            /* triangles per GEDRAWC kind (1 skinned, 2 static, 3 immediate) and mesh blocks (0), per 120 frames */
-static u32 st_tris;                             /* triangles sent to the GE (strips: n - 2), for the on-screen stats (osd_draw) */
+static u32 st_tris, osd_me_tris, osd_nr_tris;  /* osd_*: OSD tri breakdown (12-06 device OSD 178k vs nr 32k) */                            /* triangles sent to the GE (strips: n - 2), for the on-screen stats (osd_draw) */
 static u32 st_clipped, st_draws, st_verts, st_tex, st_dl, st_frames, st_dlhit, st_dlfall, st_culled, st_cull_tris, st_lod_draws, st_lod_saved, st_dlmiss, st_dlload, st_dlhash, st_texhash;   /* st_texhash: texture keys hashed (unstamped TexObj, gx_tex.h tex_hash); st_dlhash: list keys hashed (unstamped data, gx_dl.h dl_key) */
 static int proj_dirty = 1, vp_dirty = 1;
 static int band_now, band_prev;                 /* apply_state: this / the last frame had the gameplay letterbox */
 static f32 dl_near_min = 400.0f;                /* RE4 Lite: the smallest near plane in gameplay frames (apply_state). One value for all draws: the depth mapping must match */
+/* 2026-12-18: characters nearer than dl_near_min (a cramped camera: Leon's head cut open in r30b / r307). In a frame with one
+ * (near_on, decided by the frame before) the world's depth takes 0..NEAR_X (same curve, its near clip stays dl_near_min) and
+ * NEAR_X..65535 is for what lies between the game's near plane and dl_near_min: nr_draw draws a close model a second time
+ * (near_draw) with that projection, MINZ = NEAR_X drops its pixels beyond dl_near_min. (One finer depth curve for all, near
+ * 100: r307's coplanar wall layers speckled on the device.) nearoff.txt: off */
+#define NEAR_X 57344
+#define NEAR_Z 100.0f                           /* the game's ZNEAR */
+static int near_on, near_want, near_draw, near_off = -1;
+static u32 st_near_frames, st_near_draws;
+static int ge_zmode;                            /* depth range on the GE: 0 full, 1 world 0..NEAR_X, 2 the close part */
 static int model_dirty;
 static u32 dl_mem;
 #define DL_BUDGET (11u << 20)     /* 2026-11-07: was 5 MB; the sidecars carry normals now (+33%), the village needs ~6.4 MB. The C heap is a fixed 8 MB block, so this costs no partition memory */
@@ -240,6 +269,19 @@ static int st_at_on;                            /* apply_state left the alpha te
 extern int gu_object_stack_depth;
 extern int ge_list_executed[];
 extern struct { u32 *start, *current; int parent; } *gu_list;
+/* 2026-12-19: libgu's sceGuGetMemory moves the stall address past its block at once, also while the kicks are held. It let the GE
+ * run into unfinished ME sublists, commands still in the cache and vertices not written yet; the next kick then moved the stall
+ * BACK behind the GE, which ran on past it (r102 console freeze, gestep trace; the filter and the screen copies call it). Same
+ * block and JUMP, no stall update: the next kick releases it. */
+void *list_mem(int size)
+{
+    u32 *p = gu_list->current, *q = p + 2 + ((size + 3) >> 2);
+    p[0] = 0x10000000u | (((u32)q >> 8) & 0xF0000u);
+    p[1] = 0x08000000u | ((u32)q & 0xFFFFFFu);
+    gu_list->current = q;
+    return p + 2;
+}
+#define sceGuGetMemory list_mem
 /* sceGuEnable/Disable with a constant state: the one GE word inline (2026-11-27). libgu's are 1 KB jump-table functions called
  * ~100 times a frame from the render pass (I-cache). Its gu_states bitmask is not kept: nothing here reads it (sceGuGetStatus).
  * Scissor (2) and fragment 2x (21) write more than one word: still libgu. Register numbers decoded from libgu's jump table. */
@@ -266,6 +308,8 @@ static int gx_rot_vfpu_mode;
 static u32 gx_pose_nonuniform_frame = ~0u;
 static int gx_pose_nonuniform_mode;
 int glue_sat_reuse;
+int glue_sat_cache;
+int glue_at_body_batch;
 int glue_at_vfpu; /* atvfpu.txt: 1 selects the PSP collision VFPU candidate, 2 compares and returns scalar */
 int glue_hokan_scale_only;
 u32 glue_hokan_skipped;
@@ -336,7 +380,7 @@ static void kick_end(void)
     if (nr_bbq_n) nr_bb_flush();
     if (kick_hold) {
         me_drain();                             /* ME sublists complete before the GE may pass their CALLs */
-        st_tris += me_st_tris; me_st_tris = 0;
+        st_tris += me_st_tris; osd_me_tris += me_st_tris; me_st_tris = 0;
         list_writeback();
         if (cached_list) {
             /* Finish emits FINISH/END and publishes immediately: return to the
@@ -347,16 +391,84 @@ static void kick_end(void)
         gu_object_stack_depth--; kick_hold = 0;
     }
 }
+/* gestep.txt (2026-12-19, r102 console freeze): from pad read N ("N" in the file) for 12 reads every draw goes to the GE alone;
+ * its commands are logged before it starts and the GE must reach the stall address before the next. Needs logsync.txt. */
+static int gs_from = -1, gs_trace;   /* "N t": one line per kick / phase with the GE's own position instead, no waits (the timing stays close) */
+static void gs_line(const char *w, const void *to)
+{
+    const volatile u32 *glue_ge_hw(void), *h = glue_ge_hw();
+    extern u32 pad_reads;
+    glue_log("gt: %u %s to %08x last %08x | GE pc %08x stall %08x ctrl %08x\n", pad_reads, w, (unsigned)to, (unsigned)kick_last, h ? (unsigned)h[0] : 0, h ? (unsigned)h[1] : 0, h ? (unsigned)h[4] : 0);
+}
+static void gs_words(const char *w, const u32 *a, const u32 *b)
+{
+    char l[128];
+    for (; a < b; a += 8) { int o = snprintf(l, sizeof l, "gs%s %08x:", w, (unsigned)a); for (int i = 0; i < 8 && a + i < b; i++) o += snprintf(l + o, sizeof l - o, " %08x", (unsigned)a[i]); glue_log("%s\n", l); }
+}
+static int gs_armed(void)
+{
+    extern u32 pad_reads;
+    if (gs_from < 0) {
+        char p[160]; snprintf(p, sizeof p, "%sgestep.txt", glue_root); SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0); gs_from = 0;
+        if (f >= 0) { char v[12] = {0}; sceIoRead(f, v, sizeof v - 1); sceIoClose(f); gs_from = atoi(v); gs_trace = strchr(v, 't') != 0; glue_log("gx: gestep from pad read %d\n", gs_from); }
+    }
+    return gs_from && pad_reads >= (u32)gs_from && pad_reads < (u32)gs_from + 12;
+}
+static void gs_before(const u32 *cur)
+{
+    extern u32 pad_reads;
+    static u32 seen[512]; static int nseen;
+    const u32 *a = (const u32 *)((u32)kick_last & ~0x40000000u), *b = (const u32 *)((u32)cur & ~0x40000000u);
+    glue_log("gs: pad %u phase %u kick %08x..%08x%s\n", pad_reads, *(volatile unsigned *)0x00013FFCu, (unsigned)a, (unsigned)b, b < a ? " BACKWARD" : "");
+    gs_words("", a, b);
+    u32 base = 0;
+    for (; a < b; a++) {
+        if (*a >> 24 == 0x10) base = (*a << 8) & 0x0F000000u;
+        if (*a >> 24 != 0x0A) continue;
+        const u32 *c = (const u32 *)(0x40000000u | base | (*a & 0xFFFFFFu)), *e = c;
+        int k; for (k = 0; k < nseen && seen[k] != (u32)c; k++) {}
+        if (k < nseen) continue;
+        if (nseen < 512) seen[nseen++] = (u32)c;
+        while (e < c + 512 && *e >> 24 != 0x0B) e++;
+        gs_words("c", c, e + 1);
+    }
+    /* sublists inside sublists (bone palettes, rebuilt every frame): only the broken ones are logged */
+    a = (const u32 *)((u32)kick_last & ~0x40000000u); base = 0;
+    for (; a < b; a++) {
+        if (*a >> 24 == 0x10) base = (*a << 8) & 0x0F000000u;
+        if (*a >> 24 != 0x0A) continue;
+        const u32 *c = (const u32 *)(0x40000000u | base | (*a & 0xFFFFFFu));
+        u32 b2 = base;
+        for (int i = 0; i < 512 && c[i] >> 24 != 0x0B; i++) {
+            if (c[i] >> 24 == 0x10) b2 = (c[i] << 8) & 0x0F000000u;
+            if (c[i] >> 24 != 0x0A) continue;
+            u32 t = b2 | (c[i] & 0xFFFFFFu);
+            if (t < 0x08800000u || t >= 0x0C000000u) { glue_log("gs: nested CALL to %08x from %08x\n", (unsigned)t, (unsigned)&c[i]); continue; }
+            const u32 *n = (const u32 *)(0x40000000u | t); int j, bad = 0;
+            for (j = 0; j < 512 && n[j] >> 24 != 0x0B; j++) if (n[j] >> 24 >= 0x2A && n[j] >> 24 <= 0x41 && (n[j] >> 15 & 0xFF) == 0xFF) bad = 1;
+            if (bad || j == 512) gs_words("bad", n, n + (j < 64 ? j + 1 : 64));
+        }
+    }
+}
+static void gs_after(void)
+{
+    u32 t0 = sceKernelGetSystemTimeLow(); int st;
+    while ((st = sceGeListSync(ge_list_executed[0], 1)) == 2 && sceKernelGetSystemTimeLow() - t0 < 500000) sceKernelDelayThread(100);
+    glue_log("gs: state %d after %u us\n", st, (unsigned)(sceKernelGetSystemTimeLow() - t0));
+}
 static void kick(void)
 {
-    if (!kick_hold || ge_busy || (gem == 9 && ge_fixed) || ++kick_n < (gem == 5 ? 1 : kick_every)) return;   /* gecycle 9: the GE starts at the frame end, so ge wait = its busy time */
+    int gs = gs_armed() && !gs_trace;
+    if (!kick_hold || ge_busy || (gem == 9 && ge_fixed) || (++kick_n < (gem == 5 ? 1 : kick_every) && !gs)) return;   /* gecycle 9: the GE starts at the frame end, so ge wait = its busy time */
     kick_n = 0;
     u32 *cur = gu_list->current;
     vpool_writeback();
     list_writeback();
     cur = me_stall_limit(cur);                 /* not past the first unfinished ME job's CALL */
+    if (gs_armed()) { if (gs_trace) gs_line("kick", cur); else gs_before(cur); }
     kick_last = cur;
     sceGeListUpdateStallAddr(ge_list_executed[0], cur);
+    if (gs_armed() && !gs_trace) gs_after();
 }
 /* 2026-11-28 r3b: Render() emits the frame at the loop start, but the list closes only at Render_done after the move
  * phase; draws after the last kick (and past an ME job unfinished at that kick) reached the GE only at the close, so
@@ -369,8 +481,10 @@ static void kick_flush(void)
     if (cur == kick_last) return;
     vpool_writeback();
     list_writeback();
+    if (gs_armed()) { if (gs_trace) gs_line("kick", cur); else gs_before(cur); }
     kick_last = cur;
     sceGeListUpdateStallAddr(ge_list_executed[0], cur);
+    if (gs_armed() && !gs_trace) gs_after();
 }
 static int ge_lit_on, ge_nl, ge_2x;
 static void ge_lit_off(void);
@@ -387,6 +501,38 @@ void glue_ge_hang_dump(void)
     glue_log("hang: ge list %d state %d drawsync %d | depth %d hold %d frame_open %d cur_list %d | start %p current %p kick_last %p gelist %p %p | me stall %p\n",
              ge_list_executed[0], ls, ds, gu_object_stack_depth, kick_hold, frame_open, cur_list, gu_list->start, gu_list->current, kick_last,
              gelist[0], gelist[1], me_stall_limit(gu_list->current));
+    static int full;                           /* where the GE itself stands and its registers (2026-12-19 codec / map hang) */
+    if (full) return;
+    full = 1;
+    const volatile u32 *glue_ge_hw(void), *h = glue_ge_hw();
+    if (h) glue_log("hang: GE pc %08x stall %08x ret %08x %08x ctrl %08x\n", h[0], h[1], h[2], h[3], h[4]);
+    PspGeStack sk;
+    int nsk = sceGeGetStack(-1, 0);
+    for (int i = 0; i < nsk && i < 8; i++) if (sceGeGetStack(i, &sk) >= 0)
+        glue_log("hang: GE call %d of %d: %08x %08x %08x %08x %08x %08x %08x %08x\n", i, nsk, sk.stack[0], sk.stack[1], sk.stack[2], sk.stack[3],
+                 sk.stack[4], sk.stack[5], sk.stack[6], sk.stack[7]);
+    for (int i = 0; i < 256; i += 8)
+        glue_log("hang: GE reg %02x: %08x %08x %08x %08x %08x %08x %08x %08x\n", i, sceGeGetCmd(i), sceGeGetCmd(i + 1), sceGeGetCmd(i + 2),
+                 sceGeGetCmd(i + 3), sceGeGetCmd(i + 4), sceGeGetCmd(i + 5), sceGeGetCmd(i + 6), sceGeGetCmd(i + 7));
+}
+
+/* 2026-12-17: on the PSP (not PPSSPP) a CLUT loaded after a DXT texture was bound is sampled as entry (index | 2) by the
+ * next T4 / T8 draws: the codec glow band. Reloading the CLUT does not clear it, binds of other formats (5650) in between
+ * do not either; a T8 texture set (mode, image, flush, sync) before the CLUT load does (device runs cb_t8mode, README).
+ * ge_clut_pre runs before every CLUT load. staticoff 8: off (old path). */
+static int ge_tex_dxt;
+static const void *ge_clut;                      /* (defined below) the CLUT the GE holds; a DXT bind makes the next CLUT texture load it again */
+static void ge_tex_mode(int psm, int mm, int swz)
+{
+    if (psm >= GU_PSM_DXT1 && psm <= GU_PSM_DXT5) { ge_tex_dxt = 1; if (!(re4_staticoff & 8)) ge_clut = 0; }
+    sceGuTexMode(psm, mm, 0, swz);
+}
+static void ge_clut_pre(void)
+{
+    if (!ge_tex_dxt || (re4_staticoff & 8)) return;
+    static u32 __attribute__((aligned(16))) dummy[16];
+    ge_tex_dxt = 0;
+    sceGuTexMode(GU_PSM_T8, 0, 0, 0); sceGuTexImage(0, 8, 8, 16, dummy); sceGuTexFlush(); sceGuTexSync();
 }
 
 /* Bounded GE waits (2026-11-28, after two device hard freezes): every wait polls the list state for at most GE_WAIT_US
@@ -560,6 +706,22 @@ int glue_dbg_flags(void)
             glue_sat_reuse = 1;
             glue_log("sat: reuse line transforms and direction\n");
         }
+        snprintf(probe, sizeof probe, "%ssatcache.txt", glue_root);
+        fd = sceIoOpen(probe, PSP_O_RDONLY, 0);
+        if (fd >= 0) {
+            sceIoClose(fd);
+            glue_sat_cache = 1;
+            glue_log("sat: exact floor and route query caches enabled\n");
+        }
+        snprintf(probe, sizeof probe, "%satbodybatch.txt", glue_root);
+        fd = sceIoOpen(probe, PSP_O_RDONLY, 0);
+        if (fd >= 0) {
+            char mode = 0;
+            sceIoRead(fd, &mode, 1);
+            sceIoClose(fd);
+            glue_at_body_batch = mode == '2' ? 2 : 1;
+            glue_log("atari: four-wide body collision rejection mode %d\n", glue_at_body_batch);
+        }
         snprintf(probe, sizeof probe, "%satvfpu.txt", glue_root);
         fd = sceIoOpen(probe, PSP_O_RDONLY, 0);
         if (fd >= 0) {
@@ -666,12 +828,19 @@ int glue_dbg_flags(void)
         }
     }
     { extern int glue_twopass; char pb[256]; snprintf(pb, sizeof pb, "%stp0.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); glue_twopass = 0; glue_log("gx: two-pass render off (tp0.txt)\n"); } snprintf(pb, sizeof pb, "%stpv.txt", glue_root); bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); glue_twopass = 2; glue_log("gx: two-pass render verified per model (tpv.txt)\n"); } }
+    { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%senemyoff.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); re4_enemyoff = strtoul(v, 0, 16); } glue_log("gx: enemyoff %08x (E1 Ganado cap: bit0 = cap off, bit1 = test kills)\n", re4_enemyoff); }
     { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%sr2off.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); re4_r2off = strtoul(v, 0, 16); glue_log("gx: r2off %08x (round-2 speedups off)\n", re4_r2off); } }
+    { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%sworldoff.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); char *e_; re4_worldoff = strtoul(v, &e_, 16); u32 d_ = strtoul(e_, 0, 10); if (d_ > 1000) re4_w1_far = (f32)d_; }
+      glue_log("gx: worldoff %08x (world-render items off: W0 1 W1 2 W2 4 W3 8), W1 draw distance %.0f\n", re4_worldoff, re4_w1_far); }
+    { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%ssmalloff.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); re4_smalloff = strtoul(v, 0, 16); } glue_log("gx: smalloff %08x\n", re4_smalloff); }
+    { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%skernoff.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); re4_kernoff = strtoul(v, 0, 16); } glue_log("gx: kernoff %08x\n", re4_kernoff); }
+    { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%sstaticoff.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); re4_staticoff = strtoul(v, 0, 16); } glue_log("gx: staticoff %08x\n", re4_staticoff); }
     { char pb[256]; snprintf(pb, sizeof pb, "%sltabv.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); glue_ltab_verify = 1; glue_log("gx: ltabv on (light table checked against the full scan)\n"); } }
+    { char pb[256]; snprintf(pb, sizeof pb, "%snobake.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); glue_baked_off = 1; glue_log("gx: nobake on (per-model light selection, not the baked LIT lights)\n"); } }
     { char pb[256]; snprintf(pb, sizeof pb, "%slitfast.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); light_slow = 0; glue_log("gx: litfast on (lights_select_nat)\n"); } }
     { char pb[256]; snprintf(pb, sizeof pb, "%sgebusy.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); ge_busy = 1; glue_log("gx: gebusy on (ge wait = GE busy time)\n"); } }
     { char pb[256]; snprintf(pb, sizeof pb, "%sgesync.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoClose(bf); ge_sync_probe = 1; glue_log("gx: gesync on (GE waited for at the frame end: no CPU/GE overlap)\n"); } }
-    { char pb[256]; snprintf(pb, sizeof pb, "%sfogramp.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); fog_ramp = 0; if (bf >= 0) { sceIoClose(bf); fog_ramp = 1; glue_log("gx: fogramp on\n"); } }   /* off by default (2026-11-20): any end before the game's steepens the whole ramp (r101 s -7075 e 175030, far 13629: 82 % fog at 10 m instead of 9 %) */
+    { char pb[256]; snprintf(pb, sizeof pb, "%sfogramp.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); fog_ramp = !(re4_worldoff & 2);   /* W1: fog ends at the W1 draw distance */ if (bf >= 0) { sceIoClose(bf); fog_ramp = 1; glue_log("gx: fogramp on\n"); } }   /* off by default (2026-11-20): any end before the game's steepens the whole ramp (r101 s -7075 e 175030, far 13629: 82 % fog at 10 m instead of 9 %) */
     { char pb[256], v[16] = {0}; snprintf(pb, sizeof pb, "%sfdelay.txt", glue_root); SceUID bf = sceIoOpen(pb, PSP_O_RDONLY, 0); if (bf >= 0) { sceIoRead(bf, v, sizeof v - 1); sceIoClose(bf); fdelay_us = atoi(v); glue_log("gx: fdelay %d us (probe: idle wait at the frame end, counted as ge wait)\n", fdelay_us); } }
     { char pc[256]; snprintf(pc, sizeof pc, "%sgecycle.txt", glue_root); SceUID gf = sceIoOpen(pc, PSP_O_RDONLY, 0); if (gf >= 0) { char b[4] = {0}; sceIoRead(gf, b, 1); sceIoClose(gf); ge_cycle = 1; if (b[0] >= '0' && b[0] <= '9') { ge_fixed = 1; gem = b[0] - '0'; } glue_log("gx: gecycle probe %s mode %d\n", ge_fixed ? "fixed" : "cycling", gem); } }
     { char pc[256]; snprintf(pc, sizeof pc, "%sgetimeout.txt", glue_root); SceUID gf = sceIoOpen(pc, PSP_O_RDONLY, 0); if (gf >= 0) { char b[12] = {0}; sceIoRead(gf, b, sizeof b - 1); sceIoClose(gf); ge_force_to = (u32)atoi(b); glue_log("gx: getimeout test: forced GE wait timeout at frame %u\n", ge_force_to); } }
@@ -854,6 +1023,8 @@ static void gu_init(void)
       if (gf >= 0) { sceIoClose(gf); gsig_start(); } }
     { char pg[160]; snprintf(pg, sizeof pg, "%sgedump.txt", glue_root); SceUID gf = sceIoOpen(pg, PSP_O_RDONLY, 0);
       if (gf >= 0) { sceIoClose(gf); gd_on = 1; glue_log("gx: gedump on (GE list analysis every 120 frames)\n"); } }
+    { char pg[160]; snprintf(pg, sizeof pg, "%sefbcopy.txt", glue_root); SceUID gf = sceIoOpen(pg, PSP_O_RDONLY, 0);
+      if (gf >= 0) { sceIoClose(gf); efb_copies = 1; glue_log("gx: efbcopy: EFB copies on\n"); } }
     { char pg[160]; snprintf(pg, sizeof pg, "%snoefbcopy.txt", glue_root); SceUID gf = sceIoOpen(pg, PSP_O_RDONLY, 0);
       if (gf >= 0) { sceIoClose(gf); cp_off = 0; glue_log("gx: noefbcopy: EFB copies off (draws sampling them skipped)\n"); } }
     { char pg[160]; snprintf(pg, sizeof pg, "%snocopy.txt", glue_root); SceUID gf = sceIoOpen(pg, PSP_O_RDONLY, 0);
@@ -870,10 +1041,13 @@ static void gu_init(void)
     sceGuDepthBuffer((void *)RE4_FB_DEPTH, RE4_FB_STRIDE);
     {   /* 5650 colour: ordered dither hides the banding (fog, smoke) */
         ScePspIMatrix4 d = {{-4, 0, -3, 1}, {2, -2, 3, -1}, {-3, 1, -4, 0}, {3, -1, 2, -2}};
+        /* 2026-12-19: the GE dithers 8888 too: +-4 levels per draw, then the glow / contrast gain: a 4x4 checker of 27-36 levels over
+         * every PSP picture (PPSSPP does not show it). 8888 needs none: zero matrix, the GU_DITHER switches stay for 5650 */
+        if (RE4_FB32) memset(&d, 0, sizeof d);
         sceGuSetDither(&d); sceGuEnable(GU_DITHER);
     }
     sceGuClearStencil(0);
-    glue_log("gx: native 5650 targets %u KB, texture arena %u KB, geometry %u KB\n",RE4_FB_END>>10,vt_size>>10,vg_capacity>>10);
+    glue_log("gx: native %s targets %u KB, texture arena %u KB, geometry %u KB\n",RE4_FB32 ? "8888" : "5650",RE4_FB_END>>10,vt_size>>10,vg_capacity>>10);
     sceGuOffset(2048 - SCR_W / 2, 2048 - SCR_H / 2);
     sceGuViewport(2048, 2048, SCR_W, SCR_H);
     sceGuDepthRange(65535, 0);
@@ -903,7 +1077,8 @@ static u32 osd_ge_us;                           /* CPU time spent waiting for th
 u32 glue_vsync_us;                              /* io.c VIWaitForRetrace */
 static struct re4_frame_stats swap_stats;
 static u32 swap_dt_us;                          /* last swap-to-swap interval (nr.h nr_budget_frame: no draw-distance growth while under 30 fps) */
-extern u32 glue_shot_req;
+extern u32 glue_shot_req; extern int glue_shot_user;
+extern u32 glue_shotf[16]; extern int glue_shotf_n;
 /* trisdump ID frame (nr.h, 2026-11-20): on the dump frame every mesh draw is painted flat in its draw index (full fog in
  * that colour, blend off; 5650: r5 = index low 5 bits, g6 = next 6, b5 = 31 as the marker) and nothing else draws; the
  * swap counts the pixels per index (`tvis`): visible draws. The frame itself shows the ID colours. */
@@ -917,11 +1092,17 @@ static const u8 *finished_draw_buffer(void)
 
 static void idp_count(void)
 {
+#if RE4_FB32
+    const u32 *fb = (const u32 *)finished_draw_buffer();
+#define IDP_565(c) (((c) >> 3 & 31) | ((c) >> 10 & 63) << 5 | ((c) >> 19 & 31) << 11)
+#else
     const u16 *fb = (const u16 *)finished_draw_buffer();
+#define IDP_565(c) (c)
+#endif
     static u32 cnt[2048];
     memset(cnt, 0, sizeof cnt);
     for (int y = 0; y < RE4_FB_HEIGHT; y++)     /* the OSD is not drawn on the ID frame */
-        for (int x = 0; x < RE4_FB_WIDTH; x++) { u32 c = fb[y * RE4_FB_STRIDE + x]; if ((c >> 11) == 31) cnt[(c & 31) | ((c >> 5) & 63) << 5]++; }
+        for (int x = 0; x < RE4_FB_WIDTH; x++) { u32 c = IDP_565(fb[y * RE4_FB_STRIDE + x]); if ((c >> 11) == 31) cnt[(c & 31) | ((c >> 5) & 63) << 5]++; }
     for (u32 i = 1; i < 2048 && i <= nr_idp_n; i++) glue_log("tvis %u %u\n", i, cnt[i]);
 }
 static void shot_write(void)                    /* test: finished draw buffer (5650, the one not on display) to a 24-bit TGA */
@@ -937,19 +1118,80 @@ static void shot_write(void)                    /* test: finished draw buffer (5
     h[14] = RE4_FB_HEIGHT & 255; h[15] = RE4_FB_HEIGHT >> 8;
     sceIoWrite(f, h, 18);
     for (int y = 0; y < RE4_FB_HEIGHT; y++) {
+#if RE4_FB32
+        const u32 *p = (const u32 *)(fb + y * RE4_FB_STRIDE * RE4_FB_BPP);   /* 8888: r 0-7, g 8-15, b 16-23; TGA rows are b, g, r */
+        for (int x = 0; x < RE4_FB_WIDTH; x++) { u32 c = p[x]; row[x * 3] = (u8)(c >> 16); row[x * 3 + 1] = (u8)(c >> 8); row[x * 3 + 2] = (u8)c; }
+#else
         const u16 *p = (const u16 *)(fb + y * RE4_FB_STRIDE * RE4_FB_BPP);   /* 5650: r 0-4, g 5-10, b 11-15 */
         for (int x = 0; x < RE4_FB_WIDTH; x++) { u32 c = p[x]; row[x * 3] = (u8)((c >> 11) << 3); row[x * 3 + 1] = (u8)(((c >> 5) & 63) << 2); row[x * 3 + 2] = (u8)((c & 31) << 3); }
+#endif
         sceIoWrite(f, row, sizeof row);
     }
     sceIoClose(f);
     glue_log("gx: captured presented frame %u\n", st_frames);
 }
+/* SELECT + Circle (io.c): the finished draw buffer as <root>shot_rNNN_NN.png (room, first free number). Stored, not compressed: no memory needed */
+extern unsigned char *pG;
+static void shot_png(void)
+{
+    enum { ROW = RE4_FB_WIDTH * 3 + 1, ROWS = 8 };
+    static u8 buf[8 + ROWS * (5 + ROW) + 2 + 4 + 4];        /* one IDAT: length, type, stored blocks (one a row), zlib header / adler, crc */
+    static u32 next;
+    const u8 *fb = finished_draw_buffer();
+    char path[160];
+    SceUID f;
+    glue_shot_user = 0;
+    for (;; next++) {
+        snprintf(path, sizeof path, "%sshot_r%03x_%02u.png", glue_root, pG ? *(u16 *)(pG + 0x4F9C) : 0u, (unsigned)next);
+        if ((f = sceIoOpen(path, PSP_O_RDONLY, 0)) < 0) break;
+        sceIoClose(f);
+    }
+    f = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (f < 0) { glue_log("shot: cannot write %s (%08x)\n", path, f); return; }
+#define BE32(p, v) do { u32 v_ = (v); (p)[0] = (u8)(v_ >> 24); (p)[1] = (u8)(v_ >> 16); (p)[2] = (u8)(v_ >> 8); (p)[3] = (u8)v_; } while (0)
+    static const u8 sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+    u8 ih[25] = {0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, RE4_FB_WIDTH >> 8, RE4_FB_WIDTH & 255, 0, 0, RE4_FB_HEIGHT >> 8, RE4_FB_HEIGHT & 255, 8, 2};
+    u8 ie[12] = {0, 0, 0, 0, 'I', 'E', 'N', 'D'};
+    BE32(ih + 21, crc32(0, ih + 4, 17)); BE32(ie + 8, crc32(0, ie + 4, 4));
+    int ok = sceIoWrite(f, sig, 8) == 8 && sceIoWrite(f, ih, 25) == 25;
+    u32 ad = adler32(0, 0, 0);
+    for (int y = 0; ok && y < RE4_FB_HEIGHT; ) {
+        u8 *o = buf + 8;
+        if (!y) { *o++ = 0x78; *o++ = 0x01; }
+        for (int k = 0; k < ROWS && y < RE4_FB_HEIGHT; k++, y++) {
+            o[0] = y == RE4_FB_HEIGHT - 1; o[1] = ROW & 255; o[2] = ROW >> 8; o[3] = ~ROW & 255; o[4] = (~ROW >> 8) & 255;
+            u8 *r = o + 5;
+            *r++ = 0;                                       /* no filter */
+#if RE4_FB32
+            const u32 *p = (const u32 *)(fb + y * RE4_FB_STRIDE * RE4_FB_BPP);
+            for (int x = 0; x < RE4_FB_WIDTH; x++) { u32 c = p[x]; *r++ = (u8)c; *r++ = (u8)(c >> 8); *r++ = (u8)(c >> 16); }
+#else
+            const u16 *p = (const u16 *)(fb + y * RE4_FB_STRIDE * RE4_FB_BPP);
+            for (int x = 0; x < RE4_FB_WIDTH; x++) { u32 c = p[x]; *r++ = (u8)((c & 31) << 3); *r++ = (u8)(((c >> 5) & 63) << 2); *r++ = (u8)((c >> 11) << 3); }
+#endif
+            ad = adler32(ad, o + 5, ROW);
+            o = r;
+        }
+        if (y == RE4_FB_HEIGHT) { BE32(o, ad); o += 4; }
+        u32 n = (u32)(o - buf) - 8;
+        BE32(buf, n); memcpy(buf + 4, "IDAT", 4); BE32(o, crc32(0, buf + 4, n + 4));
+        ok = sceIoWrite(f, buf, n + 12) == (int)n + 12;
+    }
+    ok = ok && sceIoWrite(f, ie, 12) == 12;
+#undef BE32
+    sceIoClose(f);
+    glue_log("shot: %s %s\n", path, ok ? "written" : "NOT complete (memory stick full?)");
+    next++;
+}
+/* logsync.txt: where a console freeze happened (list closed / GE done / swapped) */
+#define SYNC_MARK(w) do { extern u32 pad_reads; if (glue_log_sync == 1 && pad_reads >= 1690) glue_log("mark: pad %u " w "\n", pad_reads); } while (0)
 static void swap_now(void)
 {
     if (!swap_deferred) return;
     swap_deferred = 0;
     u32 t0 = sceKernelGetSystemTimeLow();
     ge_wait(-1, __func__);
+    SYNC_MARK("ge done");
     t0 = sceKernelGetSystemTimeLow() - t0;
     gx_wait_us += t0; osd_ge_us += t0;
     { u32 tg = *(volatile u32 *)0x00013FFCu; sw_tag_us[tg < 32 ? tg : 31] += t0; }   /* prof phase current at the swap wait */
@@ -958,7 +1200,10 @@ static void swap_now(void)
     for (int i = 0; i < n_late_free; i++) free(late_free[i]);
     n_late_free = 0;
     if (mb_flush_req) { mb_flush_req = 0; vram_tex_reset(); }
-    if (glue_shot_req) shot_write();
+    { static u32 swaps; swaps++;   /* "<frame> SHOTF": shot by presented frame (test; pad reads stop on some screens) */
+      for (int i = 0; i < glue_shotf_n; i++) if (glue_shotf[i] == swaps) { extern u32 pad_reads; glue_shot_req = 1000000 + swaps; glue_log("shotf: frame %u pad read %u\n", swaps, pad_reads); } }
+    if (glue_shot_user) shot_png();
+    if (glue_shot_req || nr_idp_ready) shot_write();   /* trisdump: the ID frame as shot_00000.tga too */
     if (nr_idp_ready) { nr_idp_ready = 0; idp_count(); }
     gx_draw_fb = sceGuSwapBuffers();
     { u32 now = sceKernelGetSystemTimeLow(); swap_dt_us = swap_stats.ready ? now - swap_stats.last_us : 0; re4_frame_stats_sample(&swap_stats, now, sceDisplayGetVcount()); }
@@ -986,9 +1231,25 @@ static void frame_clear(void)
     sceGuEnable(GU_SCISSOR_TEST);
     shadows_reset();
 }
+/* memory rewritten by a load (dvd.c, io.c; any thread): queued here, the texture caches drop what they made from it at
+ * the next frame start (gx_tex.h tex_written_apply). A piece that continues the last one extends it; more than 16
+ * ranges between two frames (room loads) drop everything. */
+static struct { const u8 *p; u32 len; } tw_q[16];
+static volatile int tw_n;
+void glue_tex_range_written(const void *p, u32 len)
+{
+    int st = sceKernelCpuSuspendIntr();
+    if (tw_n > 16) ;
+    else if (tw_n && tw_q[tw_n - 1].p + tw_q[tw_n - 1].len == (const u8 *)p) tw_q[tw_n - 1].len += len;
+    else if (tw_n < 16) { tw_q[tw_n].p = p; tw_q[tw_n].len = len; tw_n++; }
+    else { tw_q[0].p = 0; tw_q[0].len = 0xFFFFFFFFu; tw_n = 17; }
+    sceKernelCpuResumeIntr(st);
+}
+static void tex_written_apply(void);
 static void frame_begin(void)
 {
-    if (frame_open) { if (clear_pending && !clear_defer) frame_clear(); return; }   /* a draw after quads the clear took in */
+    if (frame_open) { if (clear_pending && !clear_defer) frame_clear(); return; }
+    if (tw_n) tex_written_apply();   /* a draw after quads the clear took in */
     if (ge_closed) { ge_closed = 0; ge_gap_us += sceKernelGetSystemTimeLow() - ge_close_ts; ge_gap_n++; }   /* CPU: frame close -> next frame's first draw */
     swap_now();
     gu_init();
@@ -1076,6 +1337,14 @@ static void frame_end(void)
     t0 = sceKernelGetSystemTimeLow() - t0;
     gx_wait_us += t0; osd_ge_us += t0;
 }
+/* everything emitted so far is drawn and the GE reads no game memory (dvd.cpp MemorySwap) */
+void glue_gx_drain(void)
+{
+    SYNC_MARK("drain");
+    if (frame_open) frame_end();
+    else ge_wait(-1, __func__);
+    SYNC_MARK("drained");
+}
 static void frame_end_nowait(void)
 {
     if (!frame_open) return;
@@ -1085,6 +1354,7 @@ static void frame_end_nowait(void)
     gsig_emit(0xFF000003u);                     /* frame end */
     kick_end();
     occl_frame_end();
+    SYNC_MARK("closing list");
     frame_close();
     if (ge_sync_probe) {                        /* gesync.txt: the GE runs alone (CPU waits here): CPU phases without GE bus contention; ge wait = GE busy */
         u32 t0 = sceKernelGetSystemTimeLow();
@@ -1098,27 +1368,6 @@ static void frame_end_nowait(void)
         t0 = sceKernelGetSystemTimeLow() - t0;
         gx_wait_us += t0; osd_ge_us += t0;
     }
-}
-
-/* The system dialogs (card.c, save data) draw over a black frame of their own: close the game's open frame, clear, and
- * after the dialog's update wait for the vblank and swap. The game thread is blocked in the meantime. */
-void glue_gx_dialog_begin(void)
-{
-    frame_end();
-    swap_now();
-    gu_init();
-    sceGuStart(GU_DIRECT, gelist[cur_list]);
-    sceGuDisable(GU_SCISSOR_TEST);
-    sceGuClearColor(0xFF000000);
-    sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_STENCIL_BUFFER_BIT | GU_FAST_CLEAR_BIT);
-    sceGuEnable(GU_SCISSOR_TEST);
-    sceGuFinish();
-    ge_wait(-1, __func__);
-}
-void glue_gx_dialog_end(void)
-{
-    sceDisplayWaitVblankStart();
-    gx_draw_fb = sceGuSwapBuffers();
 }
 
 void GXDrawDone(void)
@@ -1174,7 +1423,8 @@ static void osd_draw(void)
         const f32 (*cv)[4] = (const f32 (*)[4])osd_cam;   /* the camera looks down -z of the view matrix: yaw 0 = +z, 90 = +x */
         snprintf(text2, sizeof text2, "x %6d y %6d z %6d yaw %4d pitch %3d", (int)pp[0], (int)pp[1], (int)pp[2],
                  (int)(atan2f(-cv[2][0], -cv[2][2]) * 57.29578f), (int)(asinf(-cv[2][1] < -1.0f ? -1.0f : -cv[2][1] > 1.0f ? 1.0f : -cv[2][1]) * 57.29578f));
-        if (st_frames % 120 < 30) glue_log("osd: %s | %s\n", text, text2);
+        if (st_frames % 120 < 30) glue_log("osd: %s | %s | tri nr %u me %u\n", text, text2, osd_nr_tris / 30, osd_me_tris / 30);
+        osd_nr_tris = osd_me_tris = 0;
         n = 0; dt = 0; tris0 = st_tris; ge0 = osd_ge_us; vs0 = glue_vsync_us;
     }
     int len = (int)strlen(text);
@@ -1190,7 +1440,7 @@ static void osd_draw(void)
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
     v += 2;
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(GU_PSM_4444, 0, 0, 0);
+    ge_tex_mode(GU_PSM_4444, 0, 0);
     sceGuTexImage(0, 128, 64, 128, font);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
@@ -1220,10 +1470,14 @@ static int nr_litprobe;   /* nr.h (tentative definition: nr.h comes later) */
  * 2^(level - 1). No frame copies here: at a still image the glow is a steady gain (copy = in / (1 - rate)), so both fold
  * into out = m x (in - sub): one subtract and one or two multiply sprites. shortcut: no blur softness, darks below the
  * bias get a little darker (GC clamps); upgrade with a half-size copy if a scene needs the soft glow. */
+static int filter_contrast(f32 k, int bias);
 void glue_filter(int glow, int rate, int power, int level, int pow, int bias)
 { ge_ext_gen++;   /* nr_model_state: depth / fog / blend no longer known */
     if (nr_litprobe == 4 || nr_idp_on) return;   /* probe: filter off */
     f32 r = glow ? (f32)glow * (f32)rate / 255.0f : 0.0f, k = level >= 1 && level <= 3 ? (f32)pow / 255.0f * (f32)(1 << (level - 1)) : 0.0f;
+    /* 2026-12-06: the contrast clamps like GX's TEV and the GS (only what is above the bias gains); the m / off fold below
+     * pushed darks under the bias to black (PS2 r200: level 2, bias 49: all under ~25 black). Now a half-size copy */
+    if (k > 0.002f && filter_contrast(k, bias)) k = 0.0f;
     if (r > 0.9f) r = 0.9f;
     f32 m = (1.0f + k) / (1.0f - r), off = (1.0f + k) * r * (f32)power / (1.0f - r) + k * (f32)bias;   /* out = m x in - off */
     if (m < 1.002f && m > 0.998f && off < 0.5f && off > -0.5f) return;
@@ -1339,6 +1593,7 @@ void glue_prof_mark(int no, const char *name)
     u32 pc[NPC];
     int pc_on = glue_prf_flag == 0x31465250;
     if (pc_on) for (int i = 0; i < NPC; i++) pc[i] = ((volatile u32 *)0x5C400000)[pc_w[i]];
+    if (gs_armed() && gs_trace) gs_line(name ? name : "-", 0);
     kick_flush();
     if (frame_open && list_qid[cur_list] >= 0) { int st = sceGeListSync(list_qid[cur_list], 1); ge_st_n[st >= 0 && st < 4 ? st : 4]++; }   /* GE state at the marks (poll, no wait) */
     if (no >= 0) {
@@ -1450,6 +1705,8 @@ void glue_gx_present(void)
     glue_frames_presented++;
     if (band_now && holes_on()) holes_scan();
     band_prev = band_now; band_now = 0; vp_dirty = 1;
+    if (__builtin_expect(near_off < 0, 0)) { char pb[256]; snprintf(pb, sizeof pb, "%snearoff.txt", glue_root); SceUID f = sceIoOpen(pb, PSP_O_RDONLY, 0); near_off = f >= 0; if (f >= 0) sceIoClose(f); }
+    near_on = near_want && !near_off; near_want = 0; st_near_frames += near_on;
     glue_fnprof_frame(st_frames + 1);
     ++st_frames;
     if (__builtin_expect(st_frames == gx_state_groups_frame, 0))
@@ -1510,6 +1767,7 @@ void glue_gx_present(void)
     glue_log("gx: lists %u hit / %u loaded / %u missing / %u general, %u culled (%u tris), %u far (%u tris saved) per frame, cache %u KB, key hashes %u\n",
                  st_dlhit / 120, st_dlload, st_dlmiss, st_dlfall / 120, st_culled / 120, st_cull_tris / 120, st_lod_draws / 120, st_lod_saved / 120, dl_mem >> 10, st_dlhash);
         if (gx_dbg & 0x400000) glue_log("gx: guard-band clip: %u tris per frame\n", st_clipped / 120);
+        { extern void glue_sc_report(int); glue_sc_report(120); }   /* sccount.c: syscall counts (RE4_SCCOUNT=1 link.py only) */
         glue_log("gx: triangles per frame: mesh blocks %u, static parts %u, skinned %u, immediate %u\n", st_tk[0] / 120, st_tk[2] / 120, st_tk[1] / 120, st_tk[3] / 120);
         glue_log("gx: GE main-RAM vertex+index bytes per frame: mesh blocks %u KB, static parts %u KB, skinned %u KB, immediate %u KB; vpool peak %u of %u KB\n", st_bk[0] / 120 >> 10, st_bk[2] / 120 >> 10, st_bk[1] / 120 >> 10, st_bk[3] / 120 >> 10, vp_peak >> 10, (u32)VP_CAP >> 10);
         vp_peak = 0;
@@ -1523,14 +1781,14 @@ void glue_gx_present(void)
         imm_report();
         if (ge_cycle && !ge_fixed) gem = st_frames / 120 % 6;
         {   /* the game's heaps (main_mem.cpp): size and highest allocated end of each live one */
-            extern unsigned MemCheckHeapEnd(int) __asm__("_Z15MemCheckHeapEndi");
+            extern unsigned re4_mem_heap_end_safe(int);   /* main_mem.cpp: bounds-checked walk (a load task may be allocating) */
             extern void *MemGetHeapStartAddr(int) __asm__("_Z19MemGetHeapStartAddri");
             extern void *MemGetHeapEndAddr(int) __asm__("_Z17MemGetHeapEndAddri");
             static u32 peak[13];
             extern unsigned char MemGetCurrentHeap(void) __asm__("_Z17MemGetCurrentHeapv");
             char b[768]; int n = 0; b[0] = 0;
             for (int h = 0; h < 13; h++) {
-                u32 s0 = (u32)MemGetHeapStartAddr(h), e0 = (u32)MemGetHeapEndAddr(h), t = MemCheckHeapEnd(h);
+                u32 s0 = (u32)MemGetHeapStartAddr(h), e0 = (u32)MemGetHeapEndAddr(h), t = re4_mem_heap_end_safe(h);
                 if (!s0 || e0 <= s0) continue;
                 if (t < s0 || t > e0) {                 /* destroyed (-1) or suspended: walk the saved descriptor */
                     extern int Heap[];
@@ -1608,9 +1866,13 @@ static int ge_ml_ok;
  * sprite mapping the EFB source rectangle (through the frame's EFB -> screen mapping: the letterbox band or the full
  * frame) onto the target, outside the screen black. imm_bind then binds the target for the destination. Alpha copies
  * (A8: filter03's depth-of-field mask) need destination alpha, which the 5650 framebuffer does not have: skipped. */
+/* 2026-12-19: off (user). The menus' shimmer units only drew the unwarped copy back over itself, and the PSP crashed in the
+ * map at the 79th copy (3 of 3 runs; none without copies). efbcopy.txt turns them on.
+ * 2026-12-19, later: on for the codec only (glue_codec_copy): there the copy brightens and tints the portraits. The crash fits
+ * the sceGuGetMemory stall bug (list_mem), called twice below. */
 static int copy_make(const void *dst)
 { ge_ext_gen++;   /* nr_model_state: depth / fog / blend no longer known */
-    if (!cp_off || !frame_open || (cp_dst[2] != 4 && cp_dst[2] != 5 && cp_dst[2] != 6) || !cp_src[2] || !cp_src[3]) return 0;
+    if (!(efb_copies | glue_codec_copy) || !cp_off || !frame_open || (cp_dst[2] != 4 && cp_dst[2] != 5 && cp_dst[2] != 6) || !cp_src[2] || !cp_src[3]) return 0;
     bat_flush();                                /* the immediate draws before the copy are in it */
     int lb = (band_now || band_prev) && !(gx_dbg & 0x100000);
     f32 sx = (f32)SCR_W / efb_w, sy = lb ? (f32)SCR_H / (efb_h - 111) : (f32)SCR_H / efb_h, yo = lb ? 56.0f : 0.0f;
@@ -1618,6 +1880,7 @@ static int copy_make(const void *dst)
     f32 x0 = 0, x1 = CP_W, y0 = 0, y1 = CP_H;   /* clip to the screen: the target outside it stays black */
     if (u0 < 0) { x0 = -u0 / (u1 - u0) * CP_W; u0 = 0; } if (u1 > SCR_W) { x1 = CP_W - (u1 - SCR_W) / (u1 - u0) * CP_W; u1 = SCR_W; }
     if (v0 < 0) { y0 = -v0 / (v1 - v0) * CP_H; v0 = 0; } if (v1 > SCR_H) { y1 = CP_H - (v1 - SCR_H) / (v1 - v0) * CP_H; v1 = SCR_H; }
+    SYNC_MARK("screen copy");
     void *tgt = (void *)cp_off;
     sceGuDrawBufferList(GU_PSM_5650, tgt, CP_STRIDE);
     sceGuOffset(2048 - CP_W / 2, 2048 - CP_H / 2);
@@ -1637,7 +1900,7 @@ static int copy_make(const void *dst)
     struct F { f32 u, v; f32 x, y, z; } *f = sceGuGetMemory(2 * sizeof(struct F));
     f[0] = (struct F){u0, v0, x0, y0, 0}; f[1] = (struct F){u1, v1, x1, y1, 0};
     sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexMode(GU_PSM_5650, 0, 0, 0);
+    ge_tex_mode(RE4_FB_PSM, 0, 0);
     sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
@@ -1652,6 +1915,54 @@ static int copy_make(const void *dst)
     vp_dirty = proj_dirty = 1;                  /* viewport, scissor and every shadowed GE state again */
     shadows_reset(); mesh_forget(); ge_ml_ok = 0;
     cp_owner = dst; cp_frame = st_frames; cp_made++;
+    return 1;
+}
+/* filter00's contrast, clamped: frame + k max(0, frame - bias). 2026-12-19: a colour curve on the frame itself, no copy (the half-size
+ * copy blended over the frame made the picture soft on the PSP; user). The frame is bound as a 32-bit CLUT texture whose index is
+ * one colour channel, drawn 1:1 onto itself once per channel, the other channels masked. 32-pixel strips: the texture cache.
+ * The curve stays in memory while the GE may read it: four tables, a new one only when the values change. 0: not done */
+static int filter_contrast(f32 k, int bias)
+{
+    if (!RE4_FB32 || !frame_open) return 0;
+    static u32 __attribute__((aligned(64))) curve[4][256];
+    static int cur, last_k = -1, last_bias;
+    int ki = (int)(k * 256.0f + 0.5f);
+    if (ki != last_k || bias != last_bias) {
+        cur = (cur + 1) & 3; last_k = ki; last_bias = bias;
+        for (int i = 0; i < 256; i++) {
+            int o = i + (i > bias ? (ki * (i - bias)) >> 8 : 0); if (o > 255) o = 255;
+            curve[cur][i] = (u32)o * 0x01010101u;
+        }
+        sceKernelDcacheWritebackRange(curve[cur], sizeof curve[cur]);
+    }
+    bat_flush();
+    sceGuDisable(GU_DEPTH_TEST); sceGuDisable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST); sceGuDisable(GU_FOG);
+    sceGuDisable(GU_CULL_FACE); sceGuDisable(GU_LIGHTING); sceGuDisable(GU_COLOR_LOGIC_OP); sceGuDisable(GU_DITHER);
+    sceGuDepthMask(GU_TRUE);
+    ge_clut_pre();
+    sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad(32, curve[cur]);
+    sceGuEnable(GU_TEXTURE_2D);
+    ge_tex_mode(GU_PSM_T32, 0, 0);
+    sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    struct Q { s16 u, v, x, y, z; } *q = sceGuGetMemory(2 * (SCR_W / 32) * sizeof(struct Q));
+    for (int i = 0; i < SCR_W / 32; i++) {
+        s16 x = (s16)(i * 32);
+        q[2 * i] = (struct Q){x, 0, x, 0, 0}; q[2 * i + 1] = (struct Q){(s16)(x + 32), SCR_H, (s16)(x + 32), SCR_H, 0};
+    }
+    for (int c = 0; c < 3; c++) {
+        sceGuClutMode(GU_PSM_8888, 8 * c, 0xff, 0);
+        sceGuPixelMask(~(0xffu << (8 * c)));
+        sceGuTexFlush(); sceGuTexSync();
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * (SCR_W / 32), 0, q);
+    }
+    sceGuPixelMask(0);
+    sceGuTexFlush();
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuEnable(GU_DITHER);
+    shadows_reset(); mesh_forget();
     return 1;
 }
 void GXCopyTex(void *dst, u8 clear)
@@ -1765,6 +2076,7 @@ void GXGetProjectionv(f32 *p)
     if (proj_type == 0) { p[2] = proj[0][2]; p[4] = proj[1][2]; }
     else { p[2] = proj[0][3]; p[4] = proj[1][3]; }
 }
+void glue_band_force(void) { band_now = 1; vp_dirty = 1; }   /* mov.c: this frame is gameplay letterbox without a 3D draw */
 void GXSetViewport(f32 l, f32 t, f32 w, f32 h, f32 n, f32 f) { GXC(); if (vp[0] == l && vp[1] == t && vp[2] == w && vp[3] == h && vp[4] == n && vp[5] == f) return; vp[0] = l; vp[1] = t; vp[2] = w; vp[3] = h; vp[4] = n; vp[5] = f; vp_dirty = 1; }
 void GXSetViewportJitter(f32 l, f32 t, f32 w, f32 h, f32 n, f32 f, u32 field) { GXC(); (void)field; GXSetViewport(l, t, w, h, n, f); }
 void GXGetViewportv(f32 *v) { GXC(); memcpy(v, vp, sizeof vp); }
@@ -1816,15 +2128,23 @@ void GXEnableTexOffsets(int c, u8 l, u8 p) { GXC(); (void)c; (void)l; (void)p; }
 /* fog: the GE fogs by view depth, like the GX's perspective fog types (start / end in eye units) */
 static int fog_on;
 static f32 fog_s, fog_e, fog_gs, fog_ge;      /* fog_gs/ge: the game's fog fitted to the cull distance (fog_fit) */
+static f32 fog_os;                            /* the start that decides the W1 ramp (fog_fit) */
 extern f32 glue_dl_far;
 /* Fog hides the draw-distance cut (re4dc idea, 2026-11-19): the game's linear fog keeps its value 5000 units before the
  * cull distance and reaches 100 % at it. The GE fog is one linear ramp, so the faint fog nearer than that is lost. */
 static void fog_fit(void)
 {
     f32 s = fog_s, e = fog_e, far = glue_dl_far;
+    if (far > fog_os) { if (e > far && fog_ramp) s = fog_os; }   /* 2026-12-19: else the haze below, no ramp */
+    else { fog_gs = s; fog_ge = e; return; }
     /* the game's fog start kept, full fog at the cull distance (2026-11-20: moving the start out to meet the cull
      * distance took the haze off everything nearer: r101 3161 -> 16870, distant trees black, scenes far too dark) */
-    if (e > far && fog_ramp && far > s) e = far;
+    if (e > far && fog_ramp && far > s) {
+        e = far;
+        /* W1 (2026-12-14): a short cut distance makes the game's ramp (village start -7 m) nearly solid near the camera:
+         * the start moves out to 30 % of the distance (closer fog wall, a deliberate concession) */
+        if (!(re4_worldoff & 2) && s < far * 0.3f) s = far * 0.3f;
+    }
     fog_gs = s; fog_ge = e;
 }
 static u32 fog_col;
@@ -1837,9 +2157,16 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
     st_gen++;
     fog_on = type != 0 && e > s;
     fog_s = s; fog_e = e; fog_col = (u32)c.b << 16 | (u32)c.g << 8 | c.r;
-    if ((type & 7) >= 4) {                       /* exponential types (1 - 2^(-8x^2) for EXP2): linear over 10..80 % */
-        fog_s = s + (e - s) * 0.1f;
-        fog_e = s + (e - s) * 0.8f;
+    fog_os = (type & 7) >= 4 ? s + (e - s) * 0.1f : s;
+    /* 2026-12-19, from the PS2 code (set_parameter__8FILTER0C 0x216510: a depth-indexed fog filter over the picture):
+     * type 4: fog = 1.1 - 0.11 / (x + 0.1), x = (z - s) / (e - s); every other type linear s..e. Here the GE's line through
+     * the curve at 400 and at the W1 draw distance. It was linear over 10..80 % of s..e: r40b's haze (-8010..572615) started
+     * at 50 m, blacks stayed black (PS2 p5 19 15 13). Rooms whose old start is inside the draw distance keep the W1 ramp */
+    if ((type & 7) == 4 && fog_on) {
+        f32 z0 = 400.0f, z1 = re4_w1_far, x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
+        f32 f0 = x0 > 0.0f ? 1.1f - 0.11f / (x0 + 0.1f) : 0.0f, f1 = x1 > 0.0f ? 1.1f - 0.11f / (x1 + 0.1f) : 0.0f;
+        if (f1 > 1.0f) f1 = 1.0f;
+        if (f1 - f0 > 0.001f) { f32 k = (z1 - z0) / (f1 - f0); fog_s = z0 - f0 * k; fog_e = fog_s + k; }
     }
     fog_fit();
 }
@@ -2064,6 +2391,7 @@ static NR_COLD void apply_view_slow(void)   /* projection / viewport changed: ra
         proj_dirty = 0;
         ScePspFMatrix4 m;
         f32 r2[4], p2[4] = {proj[2][0], proj[2][1], proj[2][2], proj[2][3]};
+        int zmode = 0;
         if (proj_type == 0 && proj[2][2] != 0.0f) {
             /* RE4 Lite: the near plane at least dl_near_min. The GE (and PPSSPP) drop a whole triangle when a vertex in
              * front of the near plane lands outside the 4096-pixel window: big ground triangles under and beside a
@@ -2071,7 +2399,11 @@ static NR_COLD void apply_view_slow(void)   /* projection / viewport changed: ra
              * behind the near plane is clipped instead. GX: p22 = -n / (f - n), p23 = -f n / (f - n). */
             f32 n = p2[3] / (p2[2] - 1.0f), f = p2[3] / p2[2];
             if ((gx_dbg & 0x400000) && st_frames == gx_dbg_frame) glue_log("gx: projection near %.1f far %.0f\n", n, f);
-            if ((band_now || band_prev) && n > 0.0f && n < dl_near_min && f > dl_near_min * 2) {   /* gameplay frames only (codec heads, examine, inventory keep theirs) */ p2[2] = -dl_near_min / (f - dl_near_min); p2[3] = -f * dl_near_min / (f - dl_near_min); }
+            if ((band_now || band_prev) && n > 0.0f && n < dl_near_min && f > dl_near_min * 2) {   /* gameplay frames only (codec heads, examine, inventory keep theirs) */
+                f32 nc = near_draw ? NEAR_Z : dl_near_min;
+                p2[2] = -nc / (f - nc); p2[3] = -f * nc / (f - nc);
+                zmode = near_draw ? 2 : near_on;
+            }
         }
         for (int k = 0; k < 4; k++) r2[k] = 2 * p2[k] + proj[3][k];   /* GX z [-w, 0] -> GE [-w, w] */
         m.x.x = proj[0][0]; m.x.y = proj[1][0]; m.x.z = r2[0]; m.x.w = proj[3][0];
@@ -2079,6 +2411,16 @@ static NR_COLD void apply_view_slow(void)   /* projection / viewport changed: ra
         m.z.x = proj[0][2]; m.z.y = proj[1][2]; m.z.z = r2[2]; m.z.w = proj[3][2];
         m.w.x = proj[0][3]; m.w.y = proj[1][3]; m.w.z = r2[3]; m.w.w = proj[3][3];
         sceGuSetMatrix(GU_PROJECTION, &m);
+        if (zmode != ge_zmode) {
+            ge_zmode = zmode;
+            if (!zmode) sceGuDepthRange(65535, 0);
+            else if (zmode == 1) { sceGuDepthRange(65535, 0); sceGuSendCommandf(0x44, -0.5f * NEAR_X); sceGuSendCommandf(0x47, 0.5f * NEAR_X); }
+            else {                              /* 65535 at NEAR_Z, NEAR_X at dl_near_min: centre - scale, centre + scale x ndc(dl_near_min) */
+                f32 t = 1.0f - 2.0f * NEAR_Z / dl_near_min, sc = (NEAR_X - 65535.0f) / (1.0f + t);
+                sceGuSendCommandf(0x44, sc); sceGuSendCommandf(0x47, 65535.0f + sc);
+                sceGuSendCommandi(0xD6, NEAR_X);
+            }
+        }
     }
     if (vp_dirty) {
         vp_dirty = 0;
@@ -2185,6 +2527,7 @@ static __attribute__((noinline)) void apply_state_slow(void)
  * blend straight on the GE; no GX setters and no GX -> GE translation (apply_state_slow) per model. The GX shadow state is
  * marked stale, so the next draw that goes through apply_state sends its whole state again. */
 static int nr_state_native, nms_blend = -1, nms_z, nms_cull;   /* nms_z / nms_cull: the last nr_model_state (nr.h nr_bb_flush) */
+static int nms_add;                            /* the fog colour on the GE is black (additive model part) */
 static void nms_blend_set(int b)
 {
     static const signed char bl[5][3] = {{1, 4, 5}, {1, 4, 1}, {1, 1, 1}, {1, 2, 1}, {0, 1, 0}};   /* trans.cpp blend_mode -> GX type, src, dst */
@@ -2203,14 +2546,17 @@ void nr_model_state(int zmode, int cull, int blend)
     GXC();                                      /* ends an immediate batch (and counts) */
     nms_z = zmode; nms_cull = cull;
     int en = z_en, fn = z_func, upd = z_upd;
-    if (zmode >= 0 && zmode <= 2) { en = 1; fn = zmode == 2 ? 7 : 3; upd = zmode == 0; }
+    if (zmode >= 0 && zmode <= 3) { en = 1; fn = zmode == 2 ? 7 : 3; upd = zmode == 0; }   /* 3: the sky (scroll.cpp SmxSetFlag): as 1, without fog */
     /* 2026-11-27: depth, mask, fog and blend only when they differ from the last call and no other writer ran (ge_ext_gen);
      * nr draws in between change texture, alpha test and cull only. r2off bit 0x40000: always sent (old) */
     static u32 nms_gen = ~0u, nms_fc;
     static int nms_key = -1;
     static f32 nms_fs, nms_fe;
-    int fogon = fog_on && proj_type == 0, ramp = en && upd;
+    int fogon = fog_on && proj_type == 0 && (zmode != 3 || re4_w1_on);   /* W1: the sky stays in the fog that hides the cut */
+    /* W1: backdrops without depth write need the short fog too, else they stand dark behind fully fogged houses (r103, 2026-12-19) */
+    int ramp = en && (upd || (re4_w1_on && (zmode == 1 || zmode == 3)));
     f32 fs = ramp ? fog_gs : fog_s, fe = ramp ? fog_ge : fog_e;
+    nms_add = 0;
     int key = (en && !(gx_dbg & 4)) | (fn & 7) << 1 | (en && upd) << 4 | (col_upd != 0) << 5 | fogon << 6;
     int same = nms_gen == ge_ext_gen && key == nms_key && (!fogon || (fs == nms_fs && fe == nms_fe && fog_col == nms_fc)) && !(re4_r2off & 0x40000);
     if (!same) {
@@ -2230,7 +2576,12 @@ void nr_model_state(int zmode, int cull, int blend)
     st_shadow_ok = 0;                           /* the GE no longer matches the GX shadow (apply_state sends everything next time) */
     nr_state_native = 1;
 }
-void nr_model_blend(int blend) { nms_blend_set(blend); }
+void nr_model_blend(int blend)
+{
+    int add = blend >= 1 && blend <= 3 && fog_on && proj_type == 0;   /* additive: fades to black in the fog, as under the PS2's picture filter */
+    nms_blend_set(blend);
+    if (add != nms_add) { sceGuSendCommandi(207, add ? 0 : fog_col); nms_add = add; ge_ext_gen += add; }
+}
 void nr_model_done(void) { nr_state_native = 0; st_shadow_ok = 0; }
 
 
@@ -2306,12 +2657,27 @@ static int box_test_old(const f32 lo[3], const f32 hi[3], int small, f32 *depth)
     }
     return 0;
 }
-static int box_test(const f32 lo[3], const f32 hi[3], int small, f32 *depth)
+/* box_test with a plane mask (2026-12-06, step 2 of the CPU plan): bits 0-3 the side planes, 4 the near plane, 5 the far
+ * distance. box_need_mask tests a model's whole box once; a plane its box is wholly inside cannot cull any of its parts,
+ * so the part loop (nr_submit_rigid) tests only the planes the model box straddles. Mask 0 = depth only. */
+static f32 bt_planes[4][4], bt_aplanes[4][3];
+static inline void box_planes(const f32 (*m)[4])
 {
-    if (__builtin_expect(re4_r2off & 0x10000, 0)) return box_test_old(lo, hi, small, depth);   /* A/B: the support-point test */
     static u32 epoch;
     static int slot = -1;
-    static f32 planes[4][4], aplanes[4][3];
+    if (epoch == box_epoch && slot == cur_pnmtx) return;
+    epoch = box_epoch; slot = cur_pnmtx;
+    for (int p = 0; p < 4; p++) {
+        int axis = p / 2;
+        f32 sign = (p & 1) ? -1.0f : 1.0f;
+        f32 a = sign * proj[axis][axis], b = sign * proj[axis][2] - 1.0f;
+        for (int k = 0; k < 4; k++) bt_planes[p][k] = a * m[axis][k] + b * m[2][k];
+        for (int k = 0; k < 3; k++) bt_aplanes[p][k] = fabsf(bt_planes[p][k]);
+    }
+}
+static inline __attribute__((always_inline)) int box_test_mask(const f32 lo[3], const f32 hi[3], int small, f32 *depth, u32 mask)
+{
+    if (__builtin_expect(re4_r2off & 0x10000, 0)) return box_test_old(lo, hi, small, depth);   /* A/B: the support-point test */
     const f32 (*m)[4] = posmtx[cur_pnmtx];
     /* 2026-11-27: centre / half-extent form, straight line (the support-point selects compiled to FPU<->GPR moves, device
      * cpusamp: box_test 0.6 ms a frame); the same tests up to rounding at the plane, the same 0.01 tolerance */
@@ -2321,24 +2687,39 @@ static int box_test(const f32 lo[3], const f32 hi[3], int small, f32 *depth)
     f32 zr = fabsf(m[2][0]) * e0 + fabsf(m[2][1]) * e1 + fabsf(m[2][2]) * e2;
     f32 zmax = zc + zr, zmin = zc - zr;
     *depth = -zmax;
-    if (proj_type != 0 || (gx_dbg & 0x400)) return 0;
-    if (epoch != box_epoch || slot != cur_pnmtx) {
-        epoch = box_epoch; slot = cur_pnmtx;
-        for (int p = 0; p < 4; p++) {
-            int axis = p / 2;
-            f32 sign = (p & 1) ? -1.0f : 1.0f;
-            f32 a = sign * proj[axis][axis], b = sign * proj[axis][2] - 1.0f;
-            for (int k = 0; k < 4; k++) planes[p][k] = a * m[axis][k] + b * m[2][k];
-            for (int k = 0; k < 3; k++) aplanes[p][k] = fabsf(planes[p][k]);
-        }
-    }
-    if (zmin > -1.0f + 0.01f || -zmax > (small ? dl_far_prop : dl_far) + 0.01f) return 1;
+    if (!mask || proj_type != 0 || (gx_dbg & 0x400)) return 0;
+    if ((mask & 16) && zmin > -1.0f + 0.01f) return 1;
+    if ((mask & 32) && -zmax > (small ? dl_far_prop : dl_far) + 0.01f) return 1;
+    if (!(mask & 15)) return 0;
+    box_planes(m);
     for (int p = 0; p < 4; p++) {
-        f32 d = planes[p][0] * c0 + planes[p][1] * c1 + planes[p][2] * c2 + planes[p][3];
-        f32 r = aplanes[p][0] * e0 + aplanes[p][1] * e1 + aplanes[p][2] * e2;
+        if (!(mask & (1u << p))) continue;
+        f32 d = bt_planes[p][0] * c0 + bt_planes[p][1] * c1 + bt_planes[p][2] * c2 + bt_planes[p][3];
+        f32 r = bt_aplanes[p][0] * e0 + bt_aplanes[p][1] * e1 + bt_aplanes[p][2] * e2;
         if (d + r < -0.01f - (fabsf(d) + r) * 0.000001f) return 1;
     }
     return 0;
+}
+static int box_test(const f32 lo[3], const f32 hi[3], int small, f32 *depth) { return box_test_mask(lo, hi, small, depth, 63); }
+/* the tests a part inside the box lo..hi still needs (box_test_mask's mask): a plane the whole box is inside (with margin) is dropped */
+static u32 box_need_mask(const f32 lo[3], const f32 hi[3])
+{
+    if (proj_type != 0 || (gx_dbg & 0x400) || (re4_r2off & 0x10000)) return 63;
+    const f32 (*m)[4] = posmtx[cur_pnmtx];
+    f32 c0 = (lo[0] + hi[0]) * 0.5f, c1 = (lo[1] + hi[1]) * 0.5f, c2 = (lo[2] + hi[2]) * 0.5f;
+    f32 e0 = (hi[0] - lo[0]) * 0.5f, e1 = (hi[1] - lo[1]) * 0.5f, e2 = (hi[2] - lo[2]) * 0.5f;
+    f32 zc = m[2][0] * c0 + m[2][1] * c1 + m[2][2] * c2 + m[2][3];
+    f32 zr = fabsf(m[2][0]) * e0 + fabsf(m[2][1]) * e1 + fabsf(m[2][2]) * e2;
+    u32 need = 0;
+    if (zc + zr > -1.0f) need |= 16;                       /* a part could reach past the near plane */
+    if (-(zc - zr) > fminf(dl_far, dl_far_prop)) need |= 32;   /* a part could lie past the draw distance */
+    box_planes(m);
+    for (int p = 0; p < 4; p++) {
+        f32 d = bt_planes[p][0] * c0 + bt_planes[p][1] * c1 + bt_planes[p][2] * c2 + bt_planes[p][3];
+        f32 r = bt_aplanes[p][0] * e0 + bt_aplanes[p][1] * e1 + bt_aplanes[p][2] * e2;
+        if (d - r < (fabsf(d) + r) * 0.0001f + 1.0f) need |= 1u << p;   /* not wholly inside with margin */
+    }
+    return need;
 }
 
 
@@ -2573,6 +2954,8 @@ static NR_COLD u32 ge_lit_limit2(int n, u32 amb, f32 f)   /* nrvar 2: GE cost: a
 }
 static f32 ge_f;
 static u32 ge_sel_epoch;
+/* 2026-12-16 (L1): the bound of the last send (ge_lr < 0: none, lights sent as points). staticoff 1: old. */
+static f32 ge_lc[3], ge_lr = -1.0f;
 static __attribute__((noinline)) void ge_lit_send(int n, f32 f);
 static void ge_lit_set_impl(int n, u32 amb, f32 f,int limit)   /* the unchanged-lights check here, the register writes out of line (docs/profile.md P1) */
 {
@@ -2581,7 +2964,14 @@ static void ge_lit_set_impl(int n, u32 amb, f32 f,int limit)   /* the unchanged-
     if (ge_lit_on != 1) { sceGuEnable(GU_LIGHTING); ge_lit_on = 1; }
     if (amb != ge_amb || ge_nl < 0) { sceGuAmbient(amb); ge_amb = amb; }
     ge_lit_calls++;
-    if (ge_nl >= 0 && ge_nl == n && f == ge_f && (ge_sel_epoch == sel_epoch || eqw(ge_l, sel_l, n * sizeof(GeLight)))) { ge_sel_epoch = sel_epoch; return; }
+    int bound_same = 1;
+    if (n && !(re4_staticoff & 1))
+        bound_same = lit_r == ge_lr && (lit_r < 0.0f || (lit_c[0] == ge_lc[0] && lit_c[1] == ge_lc[1] && lit_c[2] == ge_lc[2]));
+    if (ge_nl >= 0 && ge_nl == n && f == ge_f && bound_same && (ge_sel_epoch == sel_epoch || eqw(ge_l, sel_l, n * sizeof(GeLight)))) {
+        ge_sel_epoch = sel_epoch;
+        if (!(re4_staticoff & 1)) lit_r = -1.0f;   /* the bound is used up, as after a send */
+        return;
+    }
     ge_lit_send(n, f);
 }
 static __attribute__((noinline)) void ge_lit_send(int n, f32 f)
@@ -2626,6 +3016,7 @@ static __attribute__((noinline)) void ge_lit_send(int n, f32 f)
             sc4[ns++] = 0xFF000000u | ex[2] << 16 | ex[1] << 8 | ex[0];
         }
     }
+    ge_lr = lit_r; ge_lc[0] = lit_c[0]; ge_lc[1] = lit_c[1]; ge_lc[2] = lit_c[2];
     lit_r = -1.0f;
     for (int j = 0; j < 4; j++) {
         if (j >= ns) { if (ge_nl < 0 || j < ge_ns) *gu_list->current++ = (0x18u + j) << 24; continue; }
@@ -2724,7 +3115,7 @@ static __attribute__((noinline)) void sk_draw(const DlEnt *e, const u8 *pal, int
         SKT(sk_t_bone += sceKernelGetSystemTimeLow() - tb;)
         if (gem != 4 && gem != 1) {
             if (e->gpu_skin) sceGuCallList(e->gpu_skin[q].draw);
-            else sceGuDrawArray(wire_on ? GU_LINE_STRIP : GU_TRIANGLES,
+            else if (!sk->strips) sceGuDrawArray(wire_on ? GU_LINE_STRIP : GU_TRIANGLES,
                                (sk->unindexed ? vt & ~GU_INDEX_16BIT : vt) | GU_WEIGHTS(b->nw) | GU_WEIGHT_8BIT, b->nidx,
                                sk->unindexed ? 0 : base + b->idx_off, base + b->vb_off);
             u32 tris = b->nidx / 3;
@@ -2747,6 +3138,22 @@ static inline void dl_model_matrix(ScePspFMatrix4 *g, const f32 m[3][4], f32 k)
     g->w.x = m[0][3]; g->w.y = m[1][3]; g->w.z = m[2][3]; g->w.w = 1;
 }
 
+/* 2026-12-16 (M1): the 13 GE words of a 4x3 matrix (num: 0x3A world, 0x3C view; data command is num + 1, 24 bits of
+ * each float, columns x y z w as sceGuSetMatrix sends them). staticoff 2: sceGuSetMatrix (old). */
+static inline void ge_matrix43(u32 num, int gu_type, const ScePspFMatrix4 *g)
+{
+    if (__builtin_expect(re4_staticoff & 2, 0)) { sceGuSetMatrix(gu_type, g); return; }
+    u32 w[16];                                  /* 16 floats: x.xyzw, y.xyzw, z.xyzw, w.xyzw (memcpy: no aliasing read) */
+    memcpy(w, g, sizeof w);
+    u32 *p = gu_list->current, data = (num + 1) << 24;
+    p[0] = num << 24;
+    for (int c = 0; c < 4; c++) {
+        p[1 + c * 3] = data | w[c * 4] >> 8;
+        p[2 + c * 3] = data | w[c * 4 + 1] >> 8;
+        p[3 + c * 3] = data | w[c * 4 + 2] >> 8;
+    }
+    gu_list->current = p + 13;
+}
 static void dl_matrices(int frac)
 {
     static u32 mtx_ep_set;
@@ -2771,7 +3178,7 @@ static void dl_matrices(int frac)
                 gv.z.x = gview[0][2]; gv.z.y = gview[1][2]; gv.z.z = gview[2][2]; gv.z.w = 0;
                 gv.w.x = gview[0][3]; gv.w.y = gview[1][3]; gv.w.z = gview[2][3]; gv.w.w = 1;
                 if (gx_view_epoch_mode || reload || !eqw(&gv, &lastv, sizeof gv)) {
-                    sceGuSetMatrix(GU_VIEW, &gv);
+                    ge_matrix43(0x3C, GU_VIEW, &gv);
                     sent_view_epoch = gview_epoch;
                     if (!gx_view_epoch_mode) lastv = gv;
                 }
@@ -2784,7 +3191,7 @@ static void dl_matrices(int frac)
             ge_view_id = 1;
         }
         if (!(model_shadow_ok && model_dirty && eqw(&g, &lastm, sizeof g))) {
-            sceGuSetMatrix(GU_MODEL, &g);
+            ge_matrix43(0x3A, GU_MODEL, &g);
             lastm = g;
             model_shadow_ok = 1;
         }
@@ -2795,6 +3202,13 @@ static void dl_matrices(int frac)
 /* the draw's bounding sphere in the GE light space (the space GU_MODEL maps to, dl_matrices) for ge_lit_set's directional lights */
 static void lit_bound(const GeHead *b, f32 grow)
 {
+    /* 2026-12-16 (L1): all infos of one model (one light load = one sel_epoch) take the first info's bound, so their
+     * light registers are equal and ge_lit_set skips the resend. staticoff 1: a bound per info (old). */
+    static u32 bound_epoch, bound_frame;
+    static f32 bound_r = -1.0f;
+    int share = !(re4_staticoff & 1) && lit_dir_thr >= 1.0f;
+    if (share && bound_epoch == sel_epoch && bound_frame == st_frames && bound_r >= 0.0f) { lit_r = bound_r; return; }
+    bound_r = -1.0f;
     if (lit_dir_thr <= 0.0f || !b->nv) { lit_r = -1.0f; return; }
     f32 (*m)[4] = split_now() ? gmodel : posmtx[cur_pnmtx];
     f32 k = power_of_two(-b->frac), c[3], e[3];
@@ -2803,6 +3217,7 @@ static void lit_bound(const GeHead *b, f32 grow)
     for (int j = 0; j < 3; j++) { f32 l = m[0][j] * m[0][j] + m[1][j] * m[1][j] + m[2][j] * m[2][j]; if (l > sm) sm = l; }
     for (int i = 0; i < 3; i++) lit_c[i] = m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2] + m[i][3];
     lit_r = sqrtf(sm * (e[0] * e[0] + e[1] * e[1] + e[2] * e[2])) * grow;
+    bound_epoch = sel_epoch; bound_frame = st_frames; bound_r = lit_r;
 }
 
 static void mesh_forget(void)                  /* after a block: the GE state it set is unknown to the shadows (lights and matrices excepted) */

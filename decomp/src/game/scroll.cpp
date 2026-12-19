@@ -247,6 +247,13 @@ void SmxSetFlag(cObj* pObj, u32 flag)
     if (flag & 0x20) {
         ((cObjScr*) pObj)->Attribute |= 1;
     }
+#ifdef __psp__
+    // PS2 only (SLUS 0x275814): 0x40 = no depth write (ZBUF ZMSK). Its fog is a filter over the picture by depth, so the sky,
+    // without depth, stays clear. With bit 1 (unlit: the sky domes) z_mode 3 = no fog either (gx.c nr_model_state).
+    if (flag & 0x40) {
+        pObj->z_mode = flag & 2 ? 3 : 1;
+    }
+#endif
 }
 
 // The SMX flags an object currently shows (inverse of SmxSetFlag, plus bit1 from the model data).

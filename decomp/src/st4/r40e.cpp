@@ -386,7 +386,7 @@ static void gameResult()
         Sofdec.Initialize("movie/adaend_m.sfd", 0);
     } else {
         ExtFlagOff(pSys, EXT_ASHLEY_ARMOR);
-        Sofdec.Initialize("movie/adaend_c.sfd", 0);
+        Sofdec.Initialize("movie/adaend_m.sfd", 0);   // PSP port: the PS2 disc has adaend_m only
     }
     SceSleep(1);
     while (Sofdec.IsActive()) {

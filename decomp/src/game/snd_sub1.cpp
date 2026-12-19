@@ -73,7 +73,7 @@ SND_VOICE* Snd_open_voice_work_seq(SND_SEQ* seq, s8 prio)
 {
     SND_VOICE* voice;
 
-    voice = Snd_voice_work_open_ck(seq->sit_ptr, prio);
+    voice = Snd_voice_work_open_ck(seq->sit_ptr, prio, 0);
     if (voice == NULL) {
         return NULL;
     }
@@ -96,7 +96,7 @@ SND_VOICE* Snd_open_voice_work_seq(SND_SEQ* seq, s8 prio)
 // A voice work in the SIT's slot range: a free one, else the oldest of the lowest-priority voices
 // is stopped and reused when its priority is below `prio` (equal only with SIT flag 0x4000), it is
 // of the same kind (sequence / SE) and not already stopping. NULL when none may be taken.
-SND_VOICE* Snd_voice_work_open_ck(SND_SIT* info, s8 prio)
+SND_VOICE* Snd_voice_work_open_ck(SND_SIT* info, s8 prio, u16 blk)
 {
     SND_VOICE* voice;
     SND_VOICE* found;
@@ -104,6 +104,50 @@ SND_VOICE* Snd_voice_work_open_ck(SND_SIT* info, s8 prio)
     u32 count;
     s8 min_prio;
 
+#if RE4_PSP
+    if (!(info->flag & 0x4)) {
+        // PSP port 2026-12-19: PS2 sound tables. aux_b = sound group (0 none), voice_start = most sounds of the group at once
+        // (0 no limit), as the PS2 SndCall (SLUS 0x16e1xx) hands them to its driver. Over the limit the group's oldest sound ends
+        // (the boat's "engine off" cuts "engine on"). Read as a GameCube slot range, nearly all sounds shared slots 0 and 10.
+        // Slots 1 to 24: the streams take 0 and 42 up (bio4str.hed), the mixer has 32 voices for both.
+        SND_VOICE* old = NULL;
+        SND_VOICE* low = NULL;
+
+        found = NULL;
+        count = 0;
+        for (i = 1; i <= 24; i++) {
+            voice = &Snd_voice_work[i];
+            if (voice->be_flag == 0) {
+                if (found == NULL) {
+                    found = voice;
+                }
+                continue;
+            }
+            if (voice->play_type != 1 || voice->axv_ptr == NULL) {
+                continue;
+            }
+            SND_SIT* sit = voice->axv_ptr->sit_ptr;
+            if (info->aux_b != 0 && info->voice_start > 0 && voice->blk_no == blk && sit->aux_b == info->aux_b) {
+                count++;
+                if (old == NULL || voice->timer > old->timer) {
+                    old = voice;
+                }
+            }
+            if (voice->vprio <= prio && (low == NULL || voice->vprio < low->vprio || (voice->vprio == low->vprio && voice->timer > low->timer))) {
+                low = voice;
+            }
+        }
+        if (old != NULL && count >= (u32) info->voice_start) {
+            Snd_stop_voice_work(old);
+            return old;
+        }
+        if (found == NULL && low != NULL) {
+            Snd_stop_voice_work(low);
+            found = low;
+        }
+        return found;
+    }
+#endif
     for (i = 0; i <= info->voice_num; i++) {
         voice = &Snd_voice_work[info->voice_start + i];
         if (voice->be_flag == 0) {

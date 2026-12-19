@@ -32,7 +32,7 @@ void iss_new_voice_work(SND_IBLK* blk, SND_SIT* sit, SND_REQ* req)
     } else {
         prio = sit->prio;
     }
-    vw = Snd_voice_work_open_ck(sit, prio);
+    vw = Snd_voice_work_open_ck(sit, prio, req->blk_no);
     if (vw == NULL) {
         return;
     }

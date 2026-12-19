@@ -1,11 +1,10 @@
 # Performance handoff (rewritten 2026-11-19; measurements from 2026-11-14)
 
-> Historical (rewritten 2026-11-19, later rounds appended). Current numbers and plan: [STATE.md](../STATE.md) section 0.
+> Historical (rewritten 2026-11-19, later rounds appended). Current numbers and plan: [bugs.md](bugs.md).
 
 **Target: locked 30 fps on the real PSP. Not achieved.** Best builds: dev_90 23.1 fps (old renderer), dev_93 21.1 fps (native
 subset), dev_97 18.9 fps (more native draws). Moving to native draws raised both CPU and GE cost so far.
-Rules: [CLAUDE.md](../CLAUDE.md). ME: [me.md](me.md).
-The checkout is mostly uncommitted: do not reset it. No subagents in this repo.
+ME: [me.md](me.md).
 
 ## Measurement protocol
 
@@ -30,7 +29,7 @@ The checkout is mostly uncommitted: do not reset it. No subagents in this repo.
   texture stage, shadow light-texture alpha inversion.
 - 2026-11-27: EFB colour copies restored (gx.c copy_make): GXCopyTex formats 4/5/6 draw the draw buffer into a 240x136
   5650 VRAM target (68 KB off the texture arena end); imm_bind binds it for the copy destination. Live: codec video windows,
-  IdShimmer / IdNegative, Espgen42. Toggle noefbcopy.txt. Still lost: A8 copies (filter03 depth of field, shadow.cpp projected
+  IdShimmer / IdNegative, Espgen42. Off by default since 2026-12-19 (efbcopy.txt turns them on; they crashed the PSP). Still lost: A8 copies (filter03 depth of field, shadow.cpp projected
   light shadows: the alpha written by the caster pass; the 5650 framebuffer has no alpha. Possible later by rendering those
   passes into a colour channel of an offscreen target, not a hardware limit), esp08 / TransLightTexture destination alpha
   (5650: no dest alpha, hardware format choice for fill rate), indirect warps (shimmer draws the unwarped copy). Cloth
@@ -391,7 +390,7 @@ conversion is byte-identical to build/disc_snd. PPSSPP rapid route on build/disc
 
 ## Next steps
 
-The current plan is in STATE.md section 0 (big boss's orders of 2026-11-28). The list that stood here (native migration, ME skin job,
+The plan then (orders of 2026-11-28). The list that stood here (native migration, ME skin job,
 frame scheduling, dev_84) dates from 2026-11-21 and is superseded. Frame A/Bs run with `PROFMOD=none` (cpusamp adds ~20 ms).
 
 ## Reproduce a device run
@@ -405,7 +404,7 @@ SAMP0=2640 SAMP1=3240 port/tools/device/devrun.sh build/link/dev_NEXT
 
 - Match `cachedlist.txt` / `gxdbg.txt` to the control build.
 - Runner resets psplink before and after; one run at a time. **Never edit devrun.sh during a run.**
-- Snapshots read `build/disc_snd` (link in `build/run/snap_tpl`). The frozen `build/disc_perf_*` sets were deleted 2026-11-20.
+- Snapshots read `build/disc_act` (PS2 assets, link in `build/run/snap_tpl`; GC disc_snd deleted 2026-12-11). The frozen `build/disc_perf_*` sets were deleted 2026-11-20.
 - Tools: `unindex_rigid.py` (needs explicit GESC key selectors), `cpusamp.py`. Test: `python3 -m unittest port.tools.test_unindex_rigid`.
 
 Sources: [optimisation guide](https://themriron2.github.io/psp-survival-guide/optimisation.html),
@@ -617,7 +616,7 @@ DXT1 on the old disc). Device, old disc (bak), before the !vt_imm guard:
   check of it is void (the reconvert was writing r102/r103 at the time). Next agent: PPSSPP r103 route, then one device
   run of r103 with the guard; if it freezes again, revert vram_tex_any(…, 1) in t4_find to vram_tex (no T4 mips) first.
 
-Round 5 paused 2026-11-28 ~20:05 (big boss). The whole-disc reconvert was stopped at st1/r103 (em, etc, font, op, ss and
+Round 5 paused 2026-11-28 ~20:05 (maintainer). The whole-disc reconvert was stopped at st1/r103 (em, etc, font, op, ss and
 st1 up to r103 done, no --snd pass yet); build/disc_snd was restored byte-for-byte from build/disc_snd_bak1128 (rsync check:
 0 differences), so disc_snd = the pre-round-5 disc. To resume: rerun the full pipeline (conv.py whole disc, then
 `conv.py disc1.gcm disc2.gcm --snd`, `--ps2 --only 'em/*'` into build/disc_ps2 and copy em/ over, then gedup.py); it now
@@ -634,3 +633,251 @@ Fresh PS2 player and enemy imports on the 12 m / 25% village profile completed t
 Model submission now reuses the light origin for the second type-7 ordering-table entry when the first entry computed it. Enemy route-cache reset traverses the active works. The combined trial averaged 52.83 ms versus 52.72 ms previously; there is no measurable speedup. Separately, the clipped-rigid state batching marker saved zero calls throughout the tested route. The 12 m village profile submitted 120 billboard draws in 120 separate runs over each final 120-frame window.
 
 On a separate r100 route with a fixed binary, the reference averaged 47.465 ms, the corrected PS2 room import averaged 47.485 ms, and the simplified PSP sidecar averaged 47.514 ms across four 120-frame windows. The simplified sidecar reduced its stored near/far triangle counts from 64,731/20,562 to 59,230/16,168. The measured camera still exceeded 30 ms in every interval. The standalone PS2 room importer preserves the original room's sound and all 314 existing GE sidecar entries and adds two. See [the source data and staging instructions](ps2_assets.md#placement-inventory-from-the-source-discs).
+
+### Exact route and floor reuse, December 5
+
+The PSP-2000 rapid village same-binary comparison used frames 840–1200, audio enabled and the experimental
+ME jobs disabled. The exact caches averaged 16.90 ms in EmMgr.move versus 16.93 ms with both off. Mean
+swap intervals were 43.86 and 43.84 ms. The caches served 691 of 2,434 nearest-waypoint calls and 148
+of 10,048 floor queries in the last three counter windows. Player checkpoints and draw counts matched.
+Clip output counts varied, and the cache-enabled run logged one late SFX interval. The caches are
+opt-in via satcache.txt. A separate PSP smoke test verified the final marker.
+
+The follow-up PC sample captured 12,646 samples tagged to the enemy phase. Excluding the kernel bucket
+from the ranking, the largest entries included HermiteInterpolation (814), cAtariInfo::getPos (598),
+EmAtCheck (570), and At_poly_line_ck_impl (569). espDeleteOne had 401 samples and EspLiveEach had 177.
+
+### Indexed sprite deletion, December 5
+
+The sprite pool maintains owner-hash bitmaps. Owner-specific deletion visits candidate slots in their
+original ascending order and retains the exact owner and effect filters. Unowned queries still use
+the live-slot scan; r2off.txt bit 0x08000000 disables the index and its maintenance for A/B.
+
+PSP-2000, rapid route frames 840–1200, audio enabled and experimental ME jobs and SAT caches off:
+EmMgr.move was 18.9 / 16.6 / 15.2 ms with the old scan and 17.9 / 15.9 / 14.6 ms with the index.
+The means were 16.90 and 16.13 ms. Mean swap intervals were 43.69 and 43.45 ms. Draw counts and
+player checkpoints matched, clip output counts varied, and both runs logged zero late SFX intervals.
+The index stays enabled by default.
+
+### Four-wide dynamic body collision rejection, December 6
+
+`atbodybatch.txt` enables an experimental PSP VFPU rejection test for groups
+of four sphere candidates in `EmAtCheck`. It reads current collision centers
+and applies a conservative XZ bound. Box pairs and surviving sphere pairs
+follow the original response order. The scan discards the rest of the batch
+after any response call, which may move either model or their linked bodies.
+The origin refresh and old-position passes retain their original order.
+Put `2` in the marker to compare the VFPU and scalar masks on device and use
+the scalar mask for rejection during the diagnostic.
+
+The initial condition-register implementation produced incorrect masks on
+PSP-2000 despite a matching PPSSPP combat image. Its benchmark is invalid.
+The implementation now stores the four results of the VFPU comparison before
+constructing the mask on the CPU.
+
+The PSP-2000 diagnostic reported 131,072 masks checked with zero differences
+for the stored-lane implementation. PPSSPP matched the frame-1000 combat
+capture outside the profiling overlay and the logged gameplay checkpoints.
+
+The same-binary PSP-2000 timing A/B over rapid village frames 840–1200
+averaged 16.30 ms in EmMgr.move with the filter off and 16.43 ms with it
+on. Swap intervals averaged 43.32 and 43.33 ms. Player checkpoints and draw
+counts matched, and clip output counts varied. The VFPU filter stays opt-in.
+
+### First device run on PS2-only assets, December 6
+
+PSP-2000, rapid village route frames 840–1200, audio on, profiler off, same binary (build Dec 6 15:53) on two discs:
+`build/disc_act` (PS2 rooms, characters, LIT; all rooms reconverted 12-06) and `build/disc_snd` (GC control).
+Logs: build/run/dev_ps2_1206_noprof.log, dev_gc_1206_noprof.log; cpusamp runs dev_ps2_1206.out, dev_gc_1206.out.
+
+| | PS2 disc | GC disc |
+|---|---|---|
+| swap interval (4 windows) | 81.3 / 81.4 / 81.3 / 80.4 ms | 53.0 / 55.1 / 45.2 / 38.8 ms (the last two in a lighter view: compare 840-960, 81 vs 53 ms) |
+| RENDER SETUP | 33.3 ms | 10.8 ms |
+| EmMgr.move | 25.4 ms | 14.5 ms |
+| Player / objTrans | 6.7 / 4.5 ms | 3.5 / 2.4 ms |
+| GE wait | 3.8–6.6 ms | 1.8–6.4 ms |
+| partition free | 2525 KB | 477 KB |
+
+The PS2 frame is CPU bound. Differences in the `nr:` line (per 120 frames):
+- far billboards: PS2 0 draws (no bbbake data for PS2 rooms); GC 8162 draws replacing 14,854 tris/frame;
+- clip: PS2 4320 parts, 5.4 M verts / 13.8 M idx tested; GC 1320 parts, 0.8 M / 2.8 M (`me_clip_run` shows on the CPU, 1.7 % of samples);
+- textures: PS2 rooms use psm 3 (32-bit) and T4 without mips (~11k + 12k binds); GC T8 / T4 with mips;
+- LOD budget scale 1.00 (PS2) vs 0.58 (GC); lod2 20000 vs 11604.
+The player path differs after frame ~960 (GC turns to -13259 7812, PS2 stays near -13762 5746), so EmMgr.move is not a
+like-for-like comparison. cpusamp extra on PS2: motionPose, partsWorldCalc, nb_mats, mus_mix (music mixed on the CPU).
+Next: bbbake + clip/LOD sidecar data for PS2 rooms, CLUT4/8 + mips for PS2 textures (plan step 2).
+
+Follow-ups the same day (PS2 disc, same route):
+- Far billboards for PS2 rooms: `lod_export.py ps2 build/lod_ps2 '*r101.das'`, `PS2=1 viewpaths.py r101`,
+  `PS2=1 BB_MESHES=build/lod_ps2 bbbake.py r101` (106 models), reconvert r101. Device dev_ps2bb_1206: 81.3 -> 76.0 ms,
+  RENDER SETUP 33.3 -> 29.6 ms. Kept. The other rooms still need the three steps.
+- SAT collision of r101 is the same on both discs (polygons, block tree, leaves, attribute words): not the EmMgr gap.
+- cpusamp per phase: EmMgr.move has the same function mix on both discs; Player on PS2 adds motionPose and matBlend.
+- ME clip ring: PS2 r101 clips ~36 parts a frame; the 32-job ring and 128 KB arena overflow (ring full ~1500-1800,
+  arena full 300-540 per 120 frames), the rest is clipped on the CPU or drawn unclipped. Ring 64 + arena 512 KB
+  (dev_ps2me_1206): 80 ms, EmMgr.move 25 -> 18 ms but RENDER SETUP 35 ms and GE wait 4.6 -> 15.2 ms (the GE waits on the
+  ME); the PSP crashed after the measured window. Reverted. The fix is in the data: smaller PS2 room parts, fewer
+  crossing the guard band.
+- Part cells (ps2swap._cells, `PS2_CELL` mm, default 2000): PS2 room parts are split into one part per grid cell (by
+  triangle centroid) at BIN build time. r101 PPSSPP clip work per 120 frames: none 5.4 M verts / 13.8 M idx, 4 m cells
+  4.1 M / 10.9 M, 2 m cells 1.3 M / 3.4 M (display lists 364 -> 806). Device dev_ps2c2_1206 (with billboards):
+  **76.0 -> 55.9 ms**; frame 960: RENDER SETUP 26.7, EmMgr.move 16.0 (was 25.1), Player 3.2 (was 6.6), GE wait 0.
+  The CPU clip fallback slowed every phase, not only the render thread (cache and bus pressure). GC disc, same scene:
+  53 ms. Kept; all PS2 rooms reconverted with billboards + cells the same day.
+- T4 mip levels (gx_tex.h t4_find): the sidecar puts them at blob +68, never 16-aligned, so vram_tex refused them and
+  every T4 bound one level (device census `4:N/0` on GC and PS2 discs). Now a 16-aligned RAM copy when VRAM does not
+  take them (gxdbg 1000 = one level). Device dev_ps2mip_1206: no freeze, 1506 mip binds per 120 frames, frame time
+  neutral (55.8 / 57.6 / 56.1 / 56.0 ms; CPU bound), one 173 ms interval in window 2 (first copies). Kept.
+- PS2 32-bit textures (census psm 3, ~190 binds a frame): effect packs (soft_t4, EFF), not room models. They stay 8888
+  (as T4 some effects were not drawn, 2026-12-05, cause not found).
+
+### OSD triangle counter, December 6
+
+The device OSD showed 150k-225k triangles a frame in r101 while the `nr:` line said ~32k. Cause: the ME-side static
+`me_cursor` shared a cache line with CPU counters; the ME's stale write-back undid the per-frame reset of `me_st_tris`.
+After `me_cursor` got its own line (dev_mecur): 38k (nr 32k + ME-clipped 6k), CPU 57 ms, GE wait 0. Triangle count is
+not the bottleneck; CPU time is. Rule: every ME-written variable gets its own 64-byte line.
+
+### RENDER SETUP split and kernel time, December 6 (device, r101 rapid route, 57 ms frame)
+
+cpusamp tags 100 + OT type (trans_ot.cpp ExecOt): tag 111 world/props 15.9 ms, 117 effects 5.4 ms, 113 characters
+4.9 ms, 116 1.4 ms; EmMgr.move 14.4 ms. Tag 111 is flat (no function above 10%): per part loop in nr_submit_rigid +
+box_test ~2.5 ms (2 m cells raised the part count), clip path (nr_clip_part, me_clip_run on the CPU, guard planes)
+~1.2 ms, the rest per instance (ModelBatchAdd/Draw, nb_mats, lights, nr_model_state, matrices).
+
+Kernel samples (10.6%): 6.1% on one PC, sceInterruptManager right after `mtic` (interrupts back on): time spent in
+calls / handlers with interrupts off, attributed there. Syscall counter (`RE4_SCCOUNT=1 link.py`, port/glue/sccount.c,
+`sc:` log line): 620 calls a frame; CPU on the game thread ~2 ms: DcacheWritebackRange 183 calls 706 KB 0.65 ms,
+SignalSema 8.5 calls 0.67 ms (wakes the sound thread), GeListUpdateStallAddr 39 0.16 ms, GetThreadId 105 0.19 ms.
+The rest of the kernel share is interrupts (psplink USB included; absent on a memory-stick run).
+Note: the generic wrapper returns int, so 64-bit returns (sceIoLseek) must not be wrapped.
+
+Intermittent device crash at r101 load (hard freeze, no exception): 2 of ~8 runs on 12-06, both with the default
+PROFMOD (nothing differs before SAMP0), with and without the me_cursor fix; memory with mips on = mips off. Open.
+
+## World part loop: plane mask and packed part boxes, December 6
+
+- `box_need_mask` (gx.c) tests a model's whole box once. A frustum plane the box is wholly inside (margin 1 unit) is left
+  out of every part test (`box_test_mask`). r101 combat: ~520 parts/frame in the loop, ~1.3 of 6 tests skipped per part.
+  A probe compared the old and the masked test on every part: identical cull and depth.
+- `NrMesh.pbox` (nr.h): the part boxes packed per mesh (16 B a part). The loop read them through `m->ent[i]->h`, two
+  dependent cache misses per part (cpusamp lines nr.h "e->h" and "h->bmin": ~300 samples).
+- Device A/B (rapid route, frames 840-1200, cpusamp on, same PS2 data): dev_pbox vs control dev_mecur2.
+  - nr_submit_rigid + box test: 892 vs 1433 samples (about -0.95 ms).
+  - prof RENDER SETUP: 30.2 / 28.1 vs 31.5 / 29.2 ms (-1.2 ms).
+  - osd CPU: 57.1-62.0 vs 56.9-62.0 ms (no visible change; dev_pbox also draws the 4 models the control lost to the heap).
+- C heap 12544 -> 12800 KB (heap_kb.h): after the 19:01 PS2 reconvert, 4 GE sidecar reads (2.6-9 KB) ran out of memory
+  on the device (dev_sc, dev_mecur2) and in PPSSPP; models were not drawn. dev_pbox: 0.
+
+## SMD scenery merge, December 6
+
+r101 combat drew 130 SMD (kind 2) model instances a frame; tag 111 costs ~90 us per instance on the device, flat over
+ModelBatchAdd/Draw, lights, state and matrices. 100 of the 209 r101 works are PS2 room pieces no script can address
+(WorkNo 0xFE), static, at the origin, one scale and TPL, one head / weight each. ps2body.merge_works (`PS2_MERGE`, default
+24000 world units, <= 120 parts) merges them per grid cell into the first work's BIN; the others get WorkNo 0xFF (setObj
+skips them) and their BINs are dropped. Vertex positions are brought to one shift (the largest the range allows).
+All rooms: 1435 of 19987 works eligible (r101, r111, r400, r500, r504 ~100 each).
+
+- PPSSPP r101: kind-2 instances 130 -> 65 a frame, 0 refused / sidecar failures, framebuffer shots at frames 900 / 1150
+  equal to the unmerged room. +3k tris: the merged models have no billboards until viewpaths / bbbake run again.
+- Device (dev_pbox build, r101 only merged, two runs): osd CPU 55.4-60.3 vs 57.0-61.9 ms (-1.6 ms), RENDER SETUP 27.4 /
+  27.3 / 24.8 vs 31.0 / 30.1 / 28.0 ms (-3.4 ms), but EmMgr.move 17.2-17.7 vs 15.4 ms (+2.1 ms, both merged runs; PPSSPP
+  unchanged). Every enemy function slows evenly; clip work is identical. Suspect: bus pressure from the +3k far triangles
+  the GE fetches during the enemy phase. Full reconvert with billboard rebake started 21:00; measure again after it.
+
+## Enemy IK off, December 7
+
+`motion.cpp` MotionMove: enemies skip the IK pass (the unscaled `partsWorldCalc` + `InverseKinematics`, which queries
+`SatMgr.getFloor` per foot). Leon (`pPL`, aiming arm) and the partner (`pSUB`) keep it; r2off 0x40000000 turns enemy IK
+back on. Device, rapid route 840-1200, same binary, ABBA (dev_ikon, dev_ikoff, dev_ikoff2, dev_ikon2): EmMgr.move
+17.5-17.7 -> 16.9-17.0 ms, frame CPU about -0.4 ms (OSD 56.0/60.4/56.3/56.6 vs 55.0/59.8/55.8/56.1). PPSSPP frames match.
+Main value: the enemy pose no longer reads the collision world, so it can be computed as a batch job (ME / VFPU) apart
+from the enemy logic (plan in STATE.md).
+
+
+## Deferred enemy pose, December 7
+
+r2off 0x10000000: on-screen enemies are posed in one batch after EmMgr.move (MotionPoseFlush) instead of inside
+MotionMove. Device ABBA (dev_dfoff / dev_dfon, rapid route): +0.4 to +1.0 ms CPU, EmMgr.move 17.0 -> 17.35 ms. Off by
+default. It is the hook for the ME pose job (STATE.md split plan step 3), not a CPU win on its own.
+
+
+Update (2026-12-07, later): the IK-off result is void. Skipping IK left enemy legs pointing up (the motion stores
+only the foot target; the leg angles come from ikCalc). IK runs again; enemies skip only the floor query
+(SatMgr.getFloor). Device cost of that variant: not measured yet (STATE.md RESUME HERE).
+
+Update (2026-12-11): code survey items N1-N9 (docs/frame-plan.md "Code survey", "Results"). In: N1 clip reservation trim
+(also a correctness fix: parts drawn unclipped and sprites dropped when the CPU clip path filled the vertex pool), N2
+writebacks over 16 KB as WritebackAll. Measured and dropped in PPSSPP / by earlier device data: GE BBOX part culling (the
+rigid packet path it extends was +0.20 ms), sorting additive sprites (4 % of sprites are additive), C++ without
+exceptions (.text identical), folding updateOldPos into the pose and once-per-frame EmAtCheck positions (not exact).
+Task fibers deferred: ~4 task wakes a frame. Device A/B pending.
+
+## r208: the GE's vertex work halves the CPU's render speed, December 19 (device)
+
+Benchmark (stable, 4 windows within 0.4 ms): enemies off (debug menu), `ROOM 208 -125 4000 -2000 3.142`, walk 155 frames,
+frames 2040-2400. Script: build/link/dev_r208_0/input.txt. 32,411 triangles, 134 instances (121 rigid), 636 part draws a frame.
+Binary of 17:01 (dev_sweep2) unless noted; tag ms = cpusamp tag share x frame time.
+
+| Run | Frame ms | Scenery tag 111 | 113 | 116 | 117 | EmMgr | Note |
+|---|---:|---:|---:|---:|---:|---:|---|
+| default | 43.9 | 20.0 | 2.4 | 3.3 | 2.8 | 4.2 | OSD CPU 46, GE wait 0 |
+| `gebusy.txt` (GE starts at the frame end) | 47.9 | 9.5 | 0.9 | 1.2 | 1.2 | 3.4 | **OSD CPU 25.3, GE alone 21.7** |
+| `nostatic.txt` 1 (no rigid parts sent) | 34.2 (vsync) | 8.2 | 1.1 | 1.3 | 1.6 | 4.1 | 7.7k triangles left |
+| `nostatic.txt` 2 (clipped parts only) | 33.4 (vsync) | 10.9 | 1.3 | 1.2 | 1.6 | 3.7 | |
+| `novram.txt` (textures from main RAM, 530 KB) | 43.2 | 19.5 | 2.3 | 1.9 | 2.6 | 5.0 | no change |
+| new build, default | 42.7 | 19.8 | | | | | |
+| new build, `wire.txt` (scenery as line strips) | 43.2 | 19.8 | | | | | no change; GE alone 23.2 |
+| new build, `gebusy.txt` + `genolight.txt` | | | | | | | GE alone 22.0 vs 22.1: lighting free (switch not checked by screenshot) |
+
+Findings:
+1. **The CPU work of this frame is 25 ms; the frame is 44 ms.** Frame = CPU alone + ~0.86 x GE alone. While the GE runs, every
+   render function is 2-3 x slower (nr_draw_run x 2.8, ModelBatchDraw x 2.6, dl_matrices x 3.1, kernel x 5.4); tight loops on
+   cached data are not (box_test_mask x 1.2). So it is the cost of a cache miss that rises, not the code. The older rule
+   "GE-only savings are useless while CPU bound" (frame-plan.md) is wrong: a GE ms saved is ~0.86 ms of frame.
+2. **The GE's time is vertex work, not pixels.** Scenery as wireframe (PSP screenshot build/run/psp_wire2.jpg: scenery is
+   lines; carpet, glows, clipped parts and billboards stay filled): GE alone 23.2 ms, frame unchanged. GE lighting off: unchanged.
+   Texture source (eDRAM or main RAM): unchanged. gedump per frame: 90,217 vertices for 32,411 triangles (2.8 a triangle):
+   48,000 as triangle lists (1,742 prims), 42,041 as strips (411 prims); 22.7k of them skinned. GE reads from main RAM:
+   vertices 1,270 KB, lists 316 KB, indices 125 KB (eDRAM: vertices 399 KB).
+3. The per-part CPU emit is not the 9 ms it looked like (nostatic): that was the contention going away with the GE's load.
+4. Water reflection: not a second room draw (r208.cpp setTexRender takes one effect; MirrorTrans 0).
+5. Offline probe on r208 (gemodel.py, removed again): 76,990 vertices, 61,708 triangles, 147,354 indices drawn (2.39 a
+   triangle; strips are only 20 % shorter than lists). Vertices are already unique; welding equal position + texcoord with
+   any colour / normal tolerance gives at most -7 % indices. The meshes are fragmented (1.25 vertices a triangle), so the
+   greedy stripifier ends a strip after ~3 triangles. Welding is not the lever.
+
+Not tested: whether vertices read from eDRAM are cheaper for the CPU than from main RAM (the geometry arena holds 907 of
+1,320 KB and takes only unindexed streams); a run with fewer vertices and the same CPU work (far level forced, `meshlvl.txt`).
+
+Levers this points to, none built: fewer GE vertices a frame (what breaks the PS2 strips in the converter: the 70 % near
+decimation, the 2 m clip cells, the guard split; the PS2 source strips are ~8 triangles = ~1.5 indices a triangle); skinned
+batches as strips (gx_dl.h draws them as lists); a stronger far level (19.6k of the 32k triangles are level 2 here); and
+running the GE while the CPU does work that misses little.
+
+Tool fix kept: `wire.txt` now also covers the native renderer's rigid draws (nr.h), it only reached skinned models before.
+
+## Scenery and skins as sequential separate strips, December 19 (device)
+
+Cause of most of the GE vertex load above: the PS2 scenery (baked colours, GeHead col 2) was drawn **indexed** from main RAM (~190 ns a
+vertex against ~40 sequential, gebench 2026-11-19) and its short strips were joined with repeated indices (2.4-2.6 fetches a triangle).
+The November fix (unindexed streams) never covered entries with vertex colours.
+
+r208 benchmark (`build/link/dev_r208_0/input.txt`, enemies off, 32,411 triangles), swap means of frames 2281 / 2401:
+
+| Build | ms | Note |
+|---|---|---|
+| dev_split0, joined indexed strips | 43.9 / 41.6 | control |
+| dev_split1, the same strips without joins (still indexed) | 41.3 / 39.3 | one PRIM word per strip, the GE reads on after a PRIM |
+| dev_stream1, the same strips as sequential vertices | **33.7 / 33.7** | at the 30 fps cap; real cost is lower |
+
+Now offline: `port/tools/strips.py`, called by `cliptab.py` (whole disc 99 s). Scenery 2.57 -> 1.81 vertices a triangle, skinned 3.00 -> 1.82;
+ge.pak 694 -> 560 MB; mesh memory of r208 -839 KB, r101 -967 KB, pl00 -128 KB, em10 -462 KB (files, not resident peaks). Runtime: `gx_dl.h` dl_fill (GeHead small
+bit 2; SkHead.strips), `nr.h` nr_part (e->scn). First probe hung the GE: nr_plain repointed a col 1 model's vertices to the
+colourless copy; col 2 entries are never drawn colourless (NR_VCOL), so only they use the scenery form.
+Old discs still load (both forms are read). Test disc: `build/disc_s2` = disc_amb + this pass. Skinned strips not measured yet.
+
+Offline form on the PSP (dev_s2, disc_s2): r208 benchmark 33.5 / 33.6 ms. Room sweep with enemies (dev_s2w, build/run/sweep_s2, 10 rooms, 0 hangs; r209
+hung or crashed in the old sweep), same camera at the spawn, old -> new CPU ms: r201 39.3 -> 33.3 (cap), r205 42.0 -> 37.2. r219 holds 30 fps with 49,700
+triangles. Still over: r208 with enemies 49-57, r205 37-44, r209 39-44, r10d 41-44 in places, r224 35-38, r31c 35-45, r101 34-41.

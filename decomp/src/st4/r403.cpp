@@ -714,6 +714,9 @@ static void setTexRender()
         pLog->err(0, 0, "SetTexRender() : Manager alloc failed!!");
     }
     obj = SmdGetObjPtr(0x16);
+    if (!obj) {   // PSP port: not in the PS2 room file
+        return;
+    }
     obj->pModelInfo->setTexBlendTbl(tbl);
     obj->pModelInfo->setBlendRatio(0xFF);
     obj->pModelInfo->color[3] = 0xF0;

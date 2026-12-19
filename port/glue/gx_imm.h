@@ -18,7 +18,7 @@ static int imm_bind(const TexObj *t, const TexObj *mk, int tcc)
     if (!t || !t->img) return -1;
     if (t->img == cp_owner && st_frames - cp_frame < 2) {   /* the EFB copy made this (or the last) frame: the VRAM target */
         sceGuEnable(GU_TEXTURE_2D);
-        sceGuTexMode(GU_PSM_5650, 0, 0, 0);
+        ge_tex_mode(GU_PSM_5650, 0, 0);
         tex_img(0, 256, 256, CP_STRIDE, (void *)(0x04000000u + cp_off));
         sceGuTexFlush();
         sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGB);
@@ -107,7 +107,7 @@ static void ge_mode_set(const GeMode *m)
     }
     if (m->fl & GE_FOG && fog_on && proj_type == 0) {   /* the room's fog, every time (it moves with the camera) */
         int ramp = m->zf && m->fl & GE_ZW;
-        sceGuEnable(GU_FOG); sceGuFog(ramp ? fog_gs : fog_s, ramp ? fog_ge : fog_e, fog_col);
+        sceGuEnable(GU_FOG); sceGuFog(ramp ? fog_gs : fog_s, ramp ? fog_ge : fog_e, m->op == 1 && m->dst == GE_ONE ? 0 : fog_col);   /* additive: to black */
     } else if (!ge_ml_ok || ge_ml.fl & GE_FOG) sceGuDisable(GU_FOG);
     ge_ml = *m; ge_ml_ok = 1;
     st_shadow_ok = 0;                           /* apply_state sends its whole state again */
@@ -218,12 +218,15 @@ void ge_imm_fill(const GeMode *m, unsigned c, float z)
     imm_frame_begin();
     if (clear_pending) {
         int ok = band_prev;                     /* gameplay frames only: codec, manual and menus clear inside a scissor box */
+        /* 2026-12-16: the sky fill (fog colour added) on a clear that is the fog colour already adds nothing. With W1's
+         * fog ramp the fold below summed them: the sky past the draw distance came out twice the fog colour (white). */
+        int sky = (fog_ramp_on() || fog_cut_on()) && (c & 0xffffffu) == (fog_col_now() & 0xffffffu);
         u32 d = clr_col, dep = clr_dep;
         if (ok && !(m->fl & GE_NOCOL)) {
             u32 o = 0;
             for (int sh = 0; sh < 24 && ok; sh += 8) {
                 u32 sc = (c >> sh) & 255, dc = (d >> sh) & 255, r = sc;
-                if (m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) r = sc + dc;
+                if (m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) r = sky ? dc : sc + dc;
                 else if (m->op) ok = 0;
                 o |= (r > 255 ? 255 : r) << sh;
             }
@@ -239,7 +242,7 @@ void ge_imm_fill(const GeMode *m, unsigned c, float z)
         frame_clear();
     }
     /* the sky fill on top of a clear that is the fog colour already */
-    if (fog_ramp_on() && (c & 0xffffffu) == (fog_col_now() & 0xffffffu) && m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) { imm_copyskip++; return; }
+    if ((fog_ramp_on() || fog_cut_on()) && (c & 0xffffffu) == (fog_col_now() & 0xffffffu) && m->op == 1 && m->src == GE_ONE && m->dst == GE_ONE) { imm_copyskip++; return; }
     f32 x0 = (-1 - proj[0][3]) / proj[0][0], x1 = (1 - proj[0][3]) / proj[0][0], y0 = (-1 - proj[1][3]) / proj[1][1], y1 = (1 - proj[1][3]) / proj[1][1];
     GeVtx *v = ge_imm(m, GE_QUADS, 4, 0, 0);
     ge_v(v, x0, y0, z, 0, 0, c); ge_v(v + 1, x1, y0, z, 0, 0, c); ge_v(v + 2, x1, y1, z, 0, 0, c); ge_v(v + 3, x0, y1, z, 0, 0, c);

@@ -17,6 +17,7 @@
 cActionButton ActBtn;
 
 typedef void (*ActBtnFunc)(void* arg, int d);
+extern "C" void glue_log(const char*, ...);
 
 // Clears the prompt table and this frame's flags; remembers whether prompts are disabled
 // (Stop_flg 0x100).
@@ -64,6 +65,8 @@ void cActionButton::move()
         setActive(1);
         if (!DpfFlagChk(pG, DPF_ACTBTN) && !(w->flags & ACTCTR_NO_DISP)) {
             disp(w);
+            static int old = -1;   // PSP port: names the prompt for problem reports (the function resolves with addr2line)
+            if (old != w->kind) { old = w->kind; glue_log("act: prompt %d func %p type %d attr %08x\n", w->kind, w->func, w->type, pPL->m_ActAttr); }
         }
         if (checkButton(w) == 1 && w->func != 0) {
             int flag = 1;
@@ -341,9 +344,15 @@ void cActionButton::set(int kind, int slot, void* func, void* arg, int flags, in
     if (w == 0) {
         return;
     }
+#if RE4_PSP
+    if (kind > 0x50) {                          // PS2 file: 15 more prompts (SLUS_211.34 0x19DB78)
+        kind = 0x50;
+    }
+#else
     if (kind > 0x41) {
         kind = 0x41;
     }
+#endif
     w->kind = kind;
     w->func = func;
     w->arg = arg;

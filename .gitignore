@@ -15,7 +15,3 @@ LOD_handover/
 port/devtest/**/*.o
 port/devtest/**/*.elf
 port/devtest/**/*.prx
-# device-test build products
-port/devtest/**/*.o
-port/devtest/**/*.elf
-port/devtest/**/*.prx

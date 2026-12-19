@@ -641,6 +641,7 @@ void Espgen45_TransSub(cEspgen* w)
                     GXLoadTlut(&tlut, 1);
                 } else {
                     GXInitTexObj(&tex, th->data, th->width, th->height, th->format, 0, 0, 0);
+                    GXInitTexObjLOD(&tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
                 }
                 GXLoadTexObj(&tex, st->texMap);
                 GXLoadTexMtxImm(tw->_Mtx, 0x21, 1);

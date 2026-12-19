@@ -26,7 +26,7 @@ def main():
     output = args.disc / "files.idx"
     names = sorted(
         path.relative_to(args.disc).as_posix()
-        for path in args.disc.rglob("*")
+        for path in args.disc.rglob("*", recurse_symlinks=True)   # disc farms link folders of other trees
         if path.is_file()
         and path != output
         and not path.name.startswith(".")

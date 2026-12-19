@@ -1052,8 +1052,24 @@ int cLightMgr::countScr()
 // Installs a cut's environment: fog target (interpolated over hokan frames, -1 = cut->Hokan; with
 // interpolation the old fog/bg colour are kept as the start), fog, blur, mipmap, tune, wind and
 // the two TEV colour scales.
+#ifdef __psp__
+extern "C" f32 re4_bake_l;
+extern "C" { f32 re4_cs_fac[2] = {2.0f, 2.0f}; }   // TevScaleGroup 0 / 1: PS2 colour factor (trans.cpp)
+#endif
 int cLightMgr::setEnv(cLightEnv* pLe, int hokan)
 {
+#ifdef __psp__
+    {   // PSP port (2026-12-18): baked room colours carry the LIT's largest PS2 colour factor (ps2body PS2_FACTOR); pad 0x4C =
+        // this cut's tev_scale value + 1, 0x4D = the baked one's + 1. nr.h draws them doubled with the ambient = the ratio
+        static const f32 fac[6] = {1.0f, 2.0f, 4.0f, 0.5f, 0.75f, 1.5f};
+        const u8* e = (const u8*)pLe;
+        re4_bake_l = e[0x4C] && e[0x4D] && e[0x4C] <= 6 && e[0x4D] <= 6 ? fac[e[0x4C] - 1] / fac[e[0x4D] - 1] : 0.0f;
+        for (int i = 0; i < 2; i++) {   // 2026-12-19: pad 0x4C / 0x4E = group 0 / 1 value + 1; without: half the GC scale
+            u8 v = e[0x4C + 2 * i];
+            re4_cs_fac[i] = v && v <= 6 ? fac[v - 1] : 0.5f * (f32)(1 << (pLe->tev_scale[i] & 3));
+        }
+    }
+#endif
     fogNew = pLe->Fog;
     if (hokan < 0) {
         m_Hokan = pLe->Hokan;

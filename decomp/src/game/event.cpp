@@ -202,6 +202,55 @@ int Event::init(char* nm, EvtHeader* data)
 // One event frame: executes the packets due at (NowCut, NowFrame), the end-of-event automatics and
 // the room's evt func, then advances the frame. Returns 0 on a packet error, and the manager then
 // deletes the event.
+#if RE4_PSP
+// PSP port 2026-12-19: on the PS2 disc a cutscene is a movie: movie/<event>.sfd holds the picture and the sound, frame for frame as
+// long as the event (the evd has only the camera, subtitles and end). port/glue/mov.c plays it, main.cpp draws it in
+// place of the 3D scene. No movie file: the event runs as before.
+extern "C" {
+int re4_mov_exists(const char*);
+int re4_mov_open(const char*);
+int re4_mov_tick(void);
+int re4_mov_frame(void);
+void re4_mov_close(void);
+}
+static Event* evt_movie;
+
+int EvtMovieOn()
+{
+    return evt_movie != 0;
+}
+
+static void EvtMovieClose()
+{
+    if (evt_movie != 0) {
+        evt_movie = 0;
+        re4_mov_close();
+    }
+}
+
+static void EvtMovieOpen(Event* e)
+{
+    EvtMovieClose();
+    if (re4_mov_exists(e->Name) && re4_mov_open(e->Name)) {   // "event/evd/r300s00.evd": mov.c takes the base name
+        evt_movie = e;
+    }
+}
+
+// Event frames due now: the event follows the movie (its sound is the clock).
+static int EvtMovieSteps(Event* e)
+{
+    if (e != evt_movie) {
+        return 1;
+    }
+    if (re4_mov_tick() == 0) {
+        EvtMovieClose();
+        return 1;
+    }
+    int n = re4_mov_frame() + 1 - e->NowTotalFrame;
+    return n < 0 ? 0 : n > 4 ? 4 : n;
+}
+#endif
+
 int Event::Run()
 {
     int flg;
@@ -530,6 +579,11 @@ int Event::RunEvtCancel()
     cMes.Clear();
     FadeSetW(1, 1, 0, 0);
     TaskSleep(2);
+#if RE4_PSP
+    if (evt_movie == this) {
+        EvtMovieClose();
+    }
+#endif
     FlgOnStatus(EvtStfEvtCancelExe);
     while (!FlgCkStatus(EvtStfEventEnd)) {
         if (FlgCkStatus(EvtStfEvtCancelCut)) {
@@ -1362,6 +1416,11 @@ int Event::ExePacket_Str(Event* pEvt)
         no = pEvt->GetChangeNoStr();
         pEvt->SetChangeNoStr(0);
     }
+#if RE4_PSP
+    if (blk != 0 && evt_movie == pEvt) {
+        return 1;   // the movie's own sound; the PS2 disc has no such stream (the wait for it took 150 frames)
+    }
+#endif
     if (blk == 0) {
         EvtMgr.EvtSndStrPlay(key, 0, no, 0, 0.0f);
     } else if (!(pac->flag & 0x20000000)) {
@@ -1499,6 +1558,9 @@ void Event::ExeBeginEvt(Event* pEvt, int FlagCommon)
     StaFlagOff(pG, STA_EVENT_CANCEL);
     cMes.loadEventFont();
     ExeFunc(0, 0);
+#if RE4_PSP
+    EvtMovieOpen(pEvt);
+#endif
     if (pG->pl_type == 0) {
         EvtMgr.SetBin("em/pl00/pl000a.bin", PL_ARC_PTR(pG->pPlayer, 4), 0, 2);
         EvtMgr.SetBin("em/pl00/pl000a.tpl", PL_ARC_PTR(pG->pPlayer, 5), 0, 2);
@@ -1527,6 +1589,12 @@ void Event::ExeEndEvt(Event* pEvt, u32 FlagCommon)
     int n;
     int i;
     cPlayer* pl;
+
+#if RE4_PSP
+    if (evt_movie == pEvt) {
+        EvtMovieClose();
+    }
+#endif
 
     if (!pEvt->FlgCkStatus(EvtStfPlPosNoSet)) {
         pos = pPL->pos;
@@ -2082,6 +2150,9 @@ int EventMgr::init()
 // running-event key and the window FCV pointers.
 int EventMgr::myRoomInit()
 {
+#if RE4_PSP
+    EvtMovieClose();
+#endif
     int i;
 
     if (EvdTbl.init(0x20) == 0 || BinTbl.init(0x140) == 0 || FuncTbl.init(0x10) == 0 || ReadTbl.init(8) == 0) {
@@ -2109,6 +2180,9 @@ int EventMgr::end()
 // Deletes every live event immediately (room change).
 int EventMgr::DelAll()
 {
+#if RE4_PSP
+    EvtMovieClose();
+#endif
     u32 i;
     Event* e;
 
@@ -2151,7 +2225,15 @@ int EventMgr::Run()
             e->ExeBeginEvt(e, 0);
         }
         if (!e->FlgCkStatus(EvtStfEventEnd)) {
+#if RE4_PSP
+            int ok = 1;
+            for (int k = EvtMovieSteps(e); k > 0 && ok != 0 && !e->FlgCkStatus(EvtStfEventEnd); k--) {
+                ok = e->Run();
+            }
+            if (ok == 0) {
+#else
             if (e->Run() == 0) {
+#endif
                 pLog->err(0, 0, "EventMgr::Run : failed");
                 DelEvt(e, 0);
                 continue;
@@ -2525,7 +2607,7 @@ int EventMgr::SetEvt(void* data, Event** ppEvt)
         pLog->err(0, 0, "EventMgr::SetEvs : non addr[%x]", hdr);
         return 0;
     }
-    if (*(u32*) hdr->tag != 0x6576656E || hdr->tag[4] != 't') {
+    if (memcmp(hdr->tag, "event", 5) != 0) {   // PSP port: the u32 compare was big-endian ("even")
         pLog->err(0, 0, "EventMgr::SetEvt : invalid data");
         return 0;
     }
@@ -2705,7 +2787,7 @@ int EventMgr::SetEvd(char* nm, void* data, void* dat2, int flag)
         pLog->err(0, 0, "EventMgr::SetEvd : non addr[%s]", nm);
         return 0;
     }
-    if (*(u32*) hdr->tag != 0x6576656E || hdr->tag[4] != 't') {
+    if (memcmp(hdr->tag, "event", 5) != 0) {   // PSP port: the u32 compare was big-endian ("even")
         pLog->err(0, 0, "EventMgr::SetEvd : invalid data[%s]", nm);
         return 0;
     }

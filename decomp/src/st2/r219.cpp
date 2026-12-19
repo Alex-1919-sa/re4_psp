@@ -48,7 +48,9 @@ static void r219_openedShelf(int no);
 // one shelf item event.
 void R219Init()
 {
+#if !RE4_PSP   // the port maps the scissored band to the whole screen (gx.c); off = squashed picture with black bars
     SysFlagOff(pG, SYS_SCISSOR_ON);
+#endif
 #line 48 "D:/Bio4/Prog/r219.cpp"
     r219_work = (R219Work*) MEM_CALLOC(sizeof(R219Work), 1, 0xd);
     if (pG->room_id_prev == 0xFFF) {
@@ -97,7 +99,7 @@ static void toroko_go(int dir)
     cPlayer* pl = pPL;
 
     if (CheckDoorJumpWithAshley() == 0) {
-        cMes.MesSet(0x67, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+        cMes.MesSet(MES_CORE(0x67), 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
         return;
     }
     {
@@ -170,7 +172,7 @@ static void toroko_ret(int dir)
     cPlayer* pl = pPL;
 
     if (CheckDoorJumpWithAshley() == 0) {
-        cMes.MesSet(0x67, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+        cMes.MesSet(MES_CORE(0x67), 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
         return;
     }
     {

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 G=~/.config/ppsspp/PSP/GAME/RE4PSP
 pkill -9 -f "PPSSPPSDL.*--log=build/run"; sleep 1
 LOG=build/run/$1.log; rm -f $LOG; mkdir -p build/run/$1
-sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini  # frame/audio dumps filled the disk (51 GB of AVI, 2026-11-11)
+sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" -e "s/^GameVolume = .*/GameVolume = 0/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini  # frame/audio dumps filled the disk (51 GB of AVI, 2026-11-11)
 (/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL --loglevel=4 --windowed --log=$LOG $G/EBOOT.PBP > /dev/null 2>&1 &)
 t=0
 sleep $3; t=$3

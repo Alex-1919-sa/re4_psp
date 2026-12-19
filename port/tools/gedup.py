@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Sidecar dedup (2026-11-20): every GE sidecar entry stored once, in DISC/ge.pak.
 
-usage: gedup.py [DISC]            (default build/disc_snd)
+usage: gedup.py [DISC]            (default build/disc_act)
 
 The same texture, model list or billboard is in many sidecars (a prop in 92 rooms; the game laid its files out for
 disc seeks). After this run each <file>.ge is index-only, version 4: the same sorted {k1, k2, offset, size} rows, the
 offsets into ge.pak (dvd.c reads version 3 and 4). Inputs may be version 3 (a fresh conv.py output) or version 4 (an
 earlier run: read through the old pak); the pak is rebuilt from scratch, entries in first-seen order. Same keys with
-different bytes (should not happen: the keys are content hashes) are both kept."""
+different bytes (should not happen: the keys are content hashes) are both kept.
+
+After it: cliptab.py (clip cells for the big model parts, 2026-12-11)."""
 import glob
 import hashlib
 import os
@@ -31,7 +33,7 @@ def read_index(path):
 
 
 def main():
-    disc = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "disc_snd")
+    disc = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "disc_act")
     pak, tmp = os.path.join(disc, "ge.pak"), os.path.join(disc, "ge.pak.tmp")
     old = open(pak, "rb") if os.path.isfile(pak) else None
     files = sorted(glob.glob(os.path.join(disc, "**", "*.ge"), recursive=True))

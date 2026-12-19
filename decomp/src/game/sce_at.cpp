@@ -391,6 +391,10 @@ static void sceAtDataLoopInit()
 // tests every enabled area against the player (type 1), the partner (8) and the active enemies
 // (2, room enemies below id 0x40 plus the racks 0x45); skipped while Stop_flg 0x00400000 or in
 // the debug modes. Clears the action-key status bits at the end.
+#ifdef __psp__
+extern "C" u32 re4_smalloff;
+static int sceAtCheckDamageOnly;   // P4: the in-between frame of an enemy's area check
+#endif
 void SceAtCheck()
 {
     u32 i;
@@ -456,6 +460,16 @@ void SceAtCheck()
             break;
         }
         if (EmMoveActiveCheck(em) != 0) {
+#ifdef __psp__
+            // P4 (smalloff 0x8 = old): each enemy's areas every second frame (alternating halves); in between only
+            // damage areas, so damage per second is unchanged. Concession: enemy triggers up to one frame late.
+            if (!(re4_smalloff & 8) && ((i + pG->Frame_cnt) & 1)) {
+                sceAtCheckDamageOnly = 1;
+                sceAtCheck_main(em, 2);
+                sceAtCheckDamageOnly = 0;
+                continue;
+            }
+#endif
             sceAtCheck_main(em, 2);
         }
     }
@@ -482,6 +496,9 @@ int sceAtCheck_main(cEm* em, int target_type)
     int c;
     int kind;
 
+#ifdef __psp__
+    if (!sceAtCheckDamageOnly)
+#endif
     em->State.SetInRoom(0);
     pos = em->pos;
     pos.y += 250.0f;
@@ -507,6 +524,11 @@ int sceAtCheck_main(cEm* em, int target_type)
         if (!(w->target_type & target_type)) {
             continue;
         }
+#ifdef __psp__
+        if (sceAtCheckDamageOnly && w->id != SCEAT_ID_DAMAGE) {
+            continue;
+        }
+#endif
         if (sceAtHitCheck(w, em, &front, &pos) == 0) {
             if (w->id == SCEAT_ID_SHD_DISP) {
                 sceAtFunc_shd_disp_reverse(w);
@@ -806,7 +828,7 @@ int sceAtFunc_door(SCE_AT_DATA* w, cModel* pModel)
         return 0;
     }
     if (CheckDoorJumpWithAshley() == 0) {
-        cMes.MesSet(0x67, 0x64, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+        cMes.MesSet(MES_CORE(0x67), 0x64, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
         return 1;
     }
     pS->m_stop_flag_backup = pG->Stop_flg;
@@ -1069,10 +1091,10 @@ void sceAtGetItem(SCE_AT_ITEM* w)
         put = ItemMgr.get(it->item_id, it->item_num);
         if (it->item_id == 0x73) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_time, 0);
-            cMes.MesSet(0x94, 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x94), 0x64, y, 0x10000011, 0, 0, 4);
         } else if (it->item_id == 0x75) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_point, 0);
-            cMes.MesSet(0x95, 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x95), 0x64, y, 0x10000011, 0, 0, 4);
         } else {
             if ((s32) money < (s32) pG->peseta) {
                 cMes.MesSetNumber(0, pG->peseta - money, 0);
@@ -1324,10 +1346,10 @@ void sceAtGetItem_NoModel(SCE_AT_ITEM* w)
         put = ItemMgr.get(it->item_id, it->item_num);
         if (it->item_id == 0x73) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_time, 0);
-            cMes.MesSet(0x94, 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x94), 0x64, y, 0x10000011, 0, 0, 4);
         } else if (it->item_id == 0x75) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_point, 0);
-            cMes.MesSet(0x95, 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x95), 0x64, y, 0x10000011, 0, 0, 4);
         } else {
             if ((s32) money < (s32) pG->peseta) {
                 cMes.MesSetNumber(0, pG->peseta - money, 0);
@@ -1633,7 +1655,7 @@ void SceAtSetMes(SCE_AT_DATA_MES* pMes)
 int sceAtFunc_save(SCE_AT_DATA* w, cModel* pModel)
 {
     if (pSUB != 0 && (StaFlagChk(pG, STA_SUB_CATCHED) || (SubCharGetStatus() & 0x02000000))) {
-        cMes.MesSet(0x97, 0x64, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+        cMes.MesSet(MES_CORE(0x97), 0x64, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
     } else {
         CardSave(w->save.term_no, 1);
     }
@@ -3453,18 +3475,47 @@ void SceAtLinkEtcDead(int at_no, int etc_no, int on_off)
 
 // Per frame: resolves the enemy and etc-model links, updating each area once its enemy is done or
 // its etc model breaks. An item still linked to a living enemy is handed to it (SceAtSetEmItem).
+#ifdef __psp__
+static cEm* linkEmLookup(cEm** tbl, int* ok, int no)
+{
+    if (no == 0xFF) {
+        return 0;
+    }
+    if (!*ok) {
+        *ok = 1;
+        memset(tbl, 0, 256 * sizeof(cEm*));
+        for (u32 i = EmMgr.getArrayNum(); i-- > 0;) {   // backwards: the lowest slot wins, as in GetEmPtrFromList
+            cEm* e = EmMgr.at(i);
+            if (e->isAlive()) {
+                tbl[e->emset_no] = e;
+            }
+        }
+    }
+    return tbl[(u8) no];
+}
+#endif
+
 void sceAtLink_check()
 {
     cEm* em;
     SCE_AT_DATA* w = sceAtSetOtStart();
     int flag;
+#ifdef __psp__
+    // PSP port (P4, smalloff 0x40 = old): GetEmPtrFromList scans every enemy slot per waiting area; one scan per call
+    // instead (exact: this loop creates and kills no enemy; first alive match wins as in the scan).
+    cEm* emTbl[256];
+    int emTblOk = 0;
+#define LINK_EM(no) (re4_smalloff & 0x40 ? GetEmPtrFromList(no) : linkEmLookup(emTbl, &emTblOk, no))
+#else
+#define LINK_EM(no) GetEmPtrFromList(no)
+#endif
 
     while ((w = sceAtGetOtAddr(w)) != 0) {
         switch (w->waiting_type) {
         case 0:
             break;
         case 1:
-            em = GetEmPtrFromList(w->waiting_no);
+            em = LINK_EM(w->waiting_no);
             if (em != 0) {
                 if (w->id == SCEAT_ID_ITEM) {
                     flag = em->checkStatus(EM_STATUS_ITEMSET) == 1;
@@ -3507,7 +3558,7 @@ void sceAtLink_check()
                 w->waiting_no = 0;
             }
             if (w->id == SCEAT_ID_ITEM && bitOff(((SCE_AT_ITEM*) w)->item.ctrl_flag)) {
-                em = GetEmPtrFromList(w->waiting_no);
+                em = LINK_EM(w->waiting_no);
                 if (em != 0 && bitOff(((SCE_AT_ITEM*) w)->item.ctrl_flag)) {
                     SceAtSetEmItem(em, (SCE_AT_ITEM*) w);
                 }
@@ -3516,7 +3567,7 @@ void sceAtLink_check()
         case 2: {
             cEm* etc;
 
-            if (getRoomEtcBreak(w->waiting_no, &etc, 0) == 1) {
+            if (getRoomEtcBreak(w->waiting_no, &etc, 0) == 1 && GetEtcFlgPtr(w->waiting_no, pG->room_id) != 0) {
                 if (*GetEtcFlgPtr(w->waiting_no, pG->room_id) & 1) {
                     if (w->be_flg & 1) {
                         SceAtSetEnable(w->no, 0);
@@ -3534,6 +3585,7 @@ void sceAtLink_check()
         }
     }
 }
+#undef LINK_EM
 
 // Hands item area `no` to enemy `em` as its drop; 0 when the area does not exist.
 int SceAtSetEmItem(cEm* em, int no)
@@ -4022,7 +4074,11 @@ void sceAtSetItem(SCE_AT_ITEM* w)
     case 2:
         if (getRoomEtcBreak(w->waiting_no, &em, 1) == 0) {
             ok = 0;
+#if RE4_PSP
+        } else if (u16* f = GetEtcFlgPtr(w->waiting_no, pG->room_id); f == 0 || bitOff(*f)) {   // r334 has no save record (bus error, 2026-12-19)
+#else
         } else if (bitOff(*GetEtcFlgPtr(w->waiting_no, pG->room_id))) {
+#endif
             ok = 0;
         } else if (bitOff(it->ctrl_flag) && em != 0) {
             it->item_pos = em->pos;

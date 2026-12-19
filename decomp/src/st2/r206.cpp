@@ -613,7 +613,7 @@ static void r206_snipe()
             u32 rsf;
 
             r206_work->timer = (u32) (fRand0_1() * 60.0f) + 0x3C;
-            rsf = RsfCheck(*(u16*) &pG->stage_no, 6);
+            rsf = RsfCheck(G_ROOM_ID, 6);
             if (rsf) {
                 r206_work->cnt++;
             }
@@ -1004,7 +1004,7 @@ static void r206_checkDoor()
 // Area 7 before the reunion: message 0x67 (Ashley is not with Leon; cannot leave).
 static void r206_checkDoorToR20c()
 {
-    cMes.MesSet(0x67, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+    cMes.MesSet(MES_CORE(0x67), 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
 }
 
 // Area 8 once: Ashley calls out (SE 6/5) under camera cut 9.
@@ -1057,23 +1057,11 @@ void luis_set()
     cObj* obj;
     int lit = 4;
 
+    // PSP port (PS2 room data, 2026-12-04): the PS2 archive ends at 0x34; its luis_set (st2_1.rel 0xb4c0) sets only
+    // the body model, no extra parts, motions, shape or blood object
     obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x32), ROOM_ARC_PTR(pG->pRoom, 0x33), &pos, &rot, 0x10, 1);
-    obj->addModel(ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x34), ROOM_ARC_PTR(pG->pRoom, 0x35)));
-    obj->addModel(ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x36), ROOM_ARC_PTR(pG->pRoom, 0x37)));
-    obj->addModel(ModInfoMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x38), ROOM_ARC_PTR(pG->pRoom, 0x39)));
-    obj->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3D), 0xA, 0, 1, 0);
     obj->be_flag |= 0x1000;
-    obj->Motion.Seq_speed = 0.0f;
     obj->setNoSuspend(1);
-    obj->LightInfo.EnableMask = lit;
-    obj->be_flag |= 0x10;
-    ShapeSet(obj->pModelInfo->pList->pList, 0, ROOM_ARC_PTR(pG->pRoom, 0x3C), 2);
-    obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x3A), ROOM_ARC_PTR(pG->pRoom, 0x3B), &pos, &rot, 0x10, 1);
-    obj->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3C), 0xA, 0, 1, 0);
-    obj->be_flag |= 0x1000;
-    obj->Motion.Seq_speed = 0.0f;
-    obj->setNoSuspend(1);
-    obj->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3E), 0xA, 0, 1, 0);
     obj->LightInfo.EnableMask = lit;
     obj->be_flag |= 0x10;
     EstSet(obj, -1, 0, 0, EFF_ROOM, 3, 1, ESP_CORE_KIND_NONE, 0, 0);

@@ -39,7 +39,7 @@ void cEsp05::move()
         m_Pos.x += w->Pow * sinf(w->Theta);
         m_Pos.z += w->Pow * cosf(w->Theta * 1.7f);
         m_Pos.y += w->Pow * 0.3f * cosf(w->Theta * 1.9f);
-        w->Theta += w->Spd * (fRand0_1() + 0.2f);
+        w->Theta += w->Spd * (EspRand0_1() + 0.2f);
         if (!AnmMove()) {
             PushEsp(this);
         }
@@ -53,8 +53,8 @@ int cEsp05::SetFreeWork(cEspSeqTbl* pSeq, u32* pRand_seed)
 
     w->Pow = pSeq->Vec0.x;
     w->Spd = pSeq->Vec0.y * 0.05f;
-    w->Pow += w->Pow * fRand0_1() * (pSeq->Vec0.z * 0.1f);
-    w->Spd += w->Spd * fRand0_1() * (pSeq->Vec0.z * 0.1f);
-    w->Theta = fRand0_1() * PI * 2.0f;
+    w->Pow += w->Pow * EspRand0_1() * (pSeq->Vec0.z * 0.1f);
+    w->Spd += w->Spd * EspRand0_1() * (pSeq->Vec0.z * 0.1f);
+    w->Theta = EspRand0_1() * PI * 2.0f;
     return 1;
 }

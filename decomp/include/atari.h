@@ -120,8 +120,8 @@ public:
     public: void disp(int poly_num, u32 col, int mode);
     // alive and taking part in the checks (hides cUnit::isAlive for cManager<cSat>::destroy)
     int isAlive();
-    void setEnable() { m_Flag.on(FLAG_ENABLE); }
-    void setDisable() { m_Flag.off(FLAG_ENABLE); }
+    void setEnable();
+    void setDisable();
     int isEnable() { return m_Flag.check(FLAG_ENABLE); }
 };
 
@@ -157,11 +157,16 @@ public:
     int hitCheck2(Vec* top, Vec* bottom, Vec* pCross, Vec** ppNorm, int flag, int mask);
     // Line segment `a`-`b` against the scenario; hit point and normal out. Returns 0 when nothing was hit.
     int hitCheck(Vec* pos0, Vec* pos1, Vec* pCross, Vec* pNorm, int flag, int mask);
+    // Boolean query for callers that only need to know whether the segment is blocked.
+    bool lineBlocked(Vec* from, Vec* to, int flag, int mask);
     // Floor height under `pos`, searching `up` above and `down` below it.
     f32 getFloor(Vec* pos, Vec** ppNorm, f32 above_limit, f32 below_limit, int mask);
     // Sphere of radius `r` moving from `a` to `b` against the scenario; `b` is pushed out of the
     // polygons (cLight::hitAdjust). Returns 1 when the sphere was adjusted.
     int polySphereCk(Vec* a, Vec* b, f32 radius, int flag, Vec* pNorm, int mask);
+private:
+    int sweepSphere(Vec* a, Vec* b, f32 radius, int flag, Vec* normal, int mask, bool* edgeCandidate);
+public:
     // Debug draw of the collision polygons (t_option "SCROLL VIEW").
     void disp(int mode);
     // Model against the scenario (obj00: `SatMgr.check(this, 0)`).
@@ -177,6 +182,12 @@ public:
 };
 
 extern cSatMgr SatMgr;
+#ifdef RE4_PSP
+extern u32 gSatCollisionRevision;
+extern u32 gSatFloorCacheHits, gSatFloorCacheMisses;
+void SatSetStaticRoom(cSat* room);
+void SatPrepareCandidates();
+#endif
 
 enum EAT_EFFECT_TYPE {
     EAT_ET_NORMAL = 0,

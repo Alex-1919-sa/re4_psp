@@ -40,7 +40,7 @@ int cEsp4b::SetFreeWork(cEspSeqTbl* pSeq, u32* pRand_seed)
     }
     ptn = pSeq->Work8[0];
     if (ptn == 0xff) {
-        m_Ptn_no = (Rnd() + Rnd()) % anm->Frames;
+        m_Ptn_no = (EspRnd() + EspRnd()) % anm->Frames;
     } else {
         if (ptn >= anm->Frames) {
             pLog->err(0, 0, "ESP4B : PtnNo[%d >= %d] over", ptn, anm->Frames);

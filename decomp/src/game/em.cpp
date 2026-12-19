@@ -11,6 +11,7 @@
 #include "embox.h"
 #include "emwindow.h"
 #include "emtorch.h"
+#include "motion.h"
 #include "embarrel.h"
 #include "emtree.h"
 #include "emrock.h"
@@ -28,6 +29,7 @@
 #include "at_mod.h"
 #include "route_ck.h"
 #include "em_sub.h"
+#include "em_set.h"
 #include "read.h"
 #include "shape.h"
 
@@ -217,15 +219,26 @@ int cEmMgr::arrayAlloc(u32 workNum)
 // Per-frame character update (game loop): dieCheck, the enemy route check, then emMove on every
 // live work. Under Stop_flg 0x20000000 (characters frozen) only the partner (pSUB) moves, and
 // not when Stop_flg 0x1000 freezes her too.
+u32 em_far_phase;   // PSP port 2026-12-14 (frame plan A2): flips each frame; em10.cpp staggers far Ganados' collision by it
+u32 em_far_half, em_far_all;   // em10.cpp: Ganado collision passes skipped / run, logged every 120 frames
+extern "C" void glue_log(const char*, ...);
+
 void cEmMgr::move()
 {
+    if (++em_far_phase % 120 == 0) {
+        glue_log("em: far half %u of %u Ganado collision passes\n", em_far_half, em_far_all);
+        em_far_half = em_far_all = 0;
+    }
+    EmCapMove();   // PSP port 2026-12-14 (E1): Ganado cap and combat counters (em_set.cpp)
     dieCheck();
     RouteCk();
+    motion_defer_open = 1;
     if (!SpfFlagChk(pG, SPF_EM)) {
         applyFuncAll(emMove);
     } else if (pSUB && !SpfFlagChk(pG, SPF_SUBCHAR)) {
         emMove(pSUB);
     }
+    MotionPoseFlush();   // PSP port 2026-12-07: the enemy poses MotionMove deferred (motion.cpp, r2off 0x10000000)
 }
 
 // Releases a character work: validates the pointer and that the work is alive,
@@ -366,12 +379,20 @@ void emMove(cEm* pEm)
     if (pEm == pSUB && (SpfFlagChk(pG, SPF_SUBCHAR))) {
         return;
     }
+    if (EmCapParked(pEm)) {
+        return;   // PSP port 2026-12-14 (E1): parked over the Ganado cap (em_set.cpp)
+    }
     dz = pPL->pos.z - pEm->pos.z;
     dx = pPL->pos.x - pEm->pos.x;
     pEm->l_pl = dx * dx + dz * dz;
     pEm->l_sub = 1e16f;
     pEm->dmg.move();
-    pEm->move();
+    {
+        u8 r0 = pEm->r_no_0, r1 = pEm->r_no_1;
+
+        pEm->move();
+        EmCapCount(pEm, r0, r1);   // E1 combat counters
+    }
     if (!pEm->isAlive()) {
         return;
     }

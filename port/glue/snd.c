@@ -83,6 +83,9 @@ void mus_vol(int slot, int cB);
 void mus_free(int slot);
 int mus_init(void);
 int mus_mix(s16 *out, int n);                               /* mus.c: the music streams into the SAS buffer */
+void mus_job(MeMixJob *j, int unc);                         /* mus.c (P2): the raw streams into the mixer job */
+void mus_post(void);
+extern int mus_raw_ok;
 extern int mus_own_thread, re4_snd_str;
 void *re4_mus_voice(int slot, int ch) { if (slot < 0 || slot > 3) return 0; memset(&mvpb[slot * 2 + ch], 0, sizeof(VPB)); mvpb[slot * 2 + ch].userContext = 0x4D55; return &mvpb[slot * 2 + ch]; }
 void snd_mus_vstate(int slot, int st) { mvpb[slot * 2].pb[PB_STATE] = (u16)st; }
@@ -283,11 +286,15 @@ static int ax_thread(SceSize a, void *p)
 static int snd_thread(SceSize a, void *p)
 {
     re4_fpu_noexc();
-    int ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, GRAIN, PSP_AUDIO_FORMAT_STEREO), n = 0, b = 0;
+    /* K-src (kernoff bit 4 = old PCM channel, 2026-12-15): the SRC channel's DMA reads our buffer directly. A PCM
+     * channel goes through the firmware's SceAudioMixer thread, which wakes every 64 samples (~30 times a frame) and
+     * cost 1.64 ms of CPU a frame on the device (kprobe, dev_kern_p1). */
+    int src = !(re4_kernoff & 4) && sceAudioSRCChReserve(GRAIN, OUT_RATE, 2) >= 0;
+    int ch = src ? 0 : sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, GRAIN, PSP_AUDIO_FORMAT_STEREO), n = 0, b = 0;
     u32 rounds = 0, t_sum = 0, t_max = 0, peak = 0, gap_max = 0, late = 0, t_prev = 0;
     u64 sq = 0, cnt = 0;
     (void)a; (void)p;
-    glue_log("snd: audio channel %d\n", ch);
+    glue_log("snd: audio channel %d%s\n", ch, src ? " (SRC)" : "");
     if (ch < 0) { snd_run = 0; if (ax_sema >= 0) sceKernelSignalSema(ax_sema, 1); return 0; }
     while (snd_run) {
         u32 t0 = sceKernelGetSystemTimeLow();
@@ -299,6 +306,7 @@ static int snd_thread(SceSize a, void *p)
             memcpy(VJ, VI, sas_nv * sizeof *VJ);
             sunlock();
             MeMixJob j = { VJ, VS, outbuf[b], mix_acc, (u32)GRAIN, (u32)sas_nv, 0 };
+            if (re4_snd_str && own_mix != 3) mus_job(&j, me_mode == 1 && own_mix == 1);
             if (own_mix == 3) {                   /* nomix.txt: silence, every voice ends at once (the floor of any mixer) */
                 memset(outbuf[b], 0, GRAIN * 4);
                 for (int i = 0; i < sas_nv; i++) { VS[i].on = VJ[i].on; VS[i].end = 1; }
@@ -307,6 +315,7 @@ static int snd_thread(SceSize a, void *p)
             else me_mix(&j);                      /* the ME mixes while this thread sleeps */
             slock();
             const volatile MeVoiceSt *vs = me_mode == 1 && own_mix == 1 ? (const volatile MeVoiceSt *)(0x40000000u | (u32)VS) : VS;
+            if (j.nmus) mus_post();
             for (int i = 0; i < sas_nv; i++) {
                 if (V[i].running && vs[i].on == VI[i].on && vs[i].end) { V[i].running = 0; vpb[i].pb[PB_STATE] = 0; st_end++; }
                 if (!V[i].running && retired_tmp[i]) { free(retired_tmp[i]); retired_tmp[i] = 0; }
@@ -332,9 +341,14 @@ static int snd_thread(SceSize a, void *p)
             for (int k = 0; k < GRAIN * 2; k++) { int s = outbuf[b][k]; u32 m = s < 0 ? -s : s; sq += (u64)s * s; if (m > peak) peak = m; }
             cnt += GRAIN * 2;
         }
-        sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, outbuf[b]);
+        if (src) { sceKernelDcacheWritebackRange(outbuf[b], GRAIN * 4); sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, outbuf[b]); }   /* DMA: no cache snoop */
+        else sceAudioOutputBlocking(ch, PSP_AUDIO_VOLUME_MAX, outbuf[b]);
         b ^= 1;
         if (++rounds == 860 * 256 / GRAIN) {                                /* about 5 s */
+            static u32 t_5s;                                                /* output rate check: samples played per wall second */
+            u32 now = sceKernelGetSystemTimeLow();
+            if (t_5s) glue_log("snd: output rate %u Hz (%u rounds in %u us)\n", (u32)((u64)rounds * GRAIN * 1000000u / (now - t_5s)), rounds, now - t_5s);
+            t_5s = now;
             int act = 0;
             for (int i = 0; i < NV; i++) act += V[i].running;
             glue_log("snd: 5s: acquire %u on-req %u keyon %u end %u cb %u active %d nofree %u unmapped %u | mix rms %u peak %u | thread us avg %u max %u gap max %u late %u | ax max %u lock wait %u burst %u | big lock hold max %u at %p | stack free %d\n",
@@ -361,6 +375,8 @@ void glue_snd_init(void)
     }
     extern int me_worker;
     if (me_worker && !own_mix) own_mix = 1;     /* ME worker: no firmware ME, so no sceSasCore: the own mixer on the ME ring */
+    glue_dbg_flags();                           /* reads smalloff.txt (gx.c) once */
+    mus_raw_ok = (own_mix == 1 || own_mix == 2) && !(re4_smalloff & 4);   /* P2: music decoded and mixed by the own mixer */
     sceKernelCreateLwMutex(&sas_mx, "re4_sas", PSP_LW_MUTEX_ATTR_RECURSIVE, 0, 0);
     f = sceIoOpen((snprintf(p, sizeof p, "%ssas.txt", glue_root), p), PSP_O_RDONLY, 0);
     if (f >= 0) {
@@ -379,6 +395,7 @@ void glue_snd_init(void)
         if (r) return;
     }
     sceKernelDcacheWritebackInvalidateRange(VS, sizeof VS);   /* the ME owns VS from here on */
+    { void mus_ms_own(void); mus_ms_own(); }                   /* and the music states (P2) */
     re4_sound_off = 0;
     f = sceIoOpen((snprintf(p, sizeof p, "%snomusic.txt", glue_root), p), PSP_O_RDONLY, 0);   /* A/B: the streamed music off */
     if (f >= 0) { sceIoClose(f); glue_log("snd: nomusic.txt: streamed music off\n"); }

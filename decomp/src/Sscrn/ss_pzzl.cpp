@@ -1075,16 +1075,16 @@ void pieceModelInit(SUB_SCREEN* wk)
     m = MapMgr.getWork(3);
     switch ((s8) wk->board_size) {
     case 0:
-        m->modelInit(SS_ARC_PTR(wk->pPzzlDat, 0x1A6), SS_ARC_PTR(wk->pPzzlDat, 0x1A5));
+        m->modelInit(PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A6), PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A5));
         break;
     case 1:
-        m->modelInit(SS_ARC_PTR(wk->pPzzlDat, 0x1A7), SS_ARC_PTR(wk->pPzzlDat, 0x1A5));
+        m->modelInit(PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A7), PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A5));
         break;
     case 2:
-        m->modelInit(SS_ARC_PTR(wk->pPzzlDat, 0x1A8), SS_ARC_PTR(wk->pPzzlDat, 0x1A5));
+        m->modelInit(PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A8), PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A5));
         break;
     case 3:
-        m->modelInit(SS_ARC_PTR(wk->pPzzlDat, 0x1A9), SS_ARC_PTR(wk->pPzzlDat, 0x1A5));
+        m->modelInit(PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A9), PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A5));
         break;
     }
     pzzlModelLight(m);
@@ -1345,11 +1345,11 @@ void SsPzzlMain::init(SUB_SCREEN* wk)
     exam->connect(0, select);
     caseChange->connect(0, select);
     puzzleCameraInit(wk, &pG->Camera);
-    IdTexDataLoad(SS_ARC_PTR(wk->pPzzlDat, 0x1AA), TEX_OWNER_ID_SSCRN);
+    IdTexDataLoad(PZZL_TAIL_PTR(wk->pPzzlDat, 0x1AA), TEX_OWNER_ID_SSCRN);
     if (!IdSub.setCk(IDC_SSCRN_0)) {
         IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 0xC), 0xFF, IDC_SSCRN_0, 0xC, 6, 0);
     }
-    IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pPzzlDat, 0x1AB), 0xFF, IDC_SSCRN_NEAR_0, 0xF, 0, 0);
+    IdSub.set((ID_FILE_HEADER*) PZZL_TAIL_PTR(wk->pPzzlDat, 0x1AB), 0xFF, IDC_SSCRN_NEAR_0, 0xF, 0, 0);
     tempSpaceDisp(0);
     idMainMenuFade(wk, 1);
     for (i = 0; i < 0x3E; i++) {
@@ -1459,7 +1459,7 @@ void SsPzzlMain::init(SUB_SCREEN* wk)
     // setPtr(0) / setPtr(2): `stwx r0,r11,rZERO` with the `state = 0` zero pseudo (r30, live across the
     // sscrn_pzzl_in_init call) as the index, then `stw 8(r11)`.
     MesData.registData(0, (u8*) SS_ARC_PTR(wk->pCmmn, 5));
-    MesData.registData(2, (u8*) SS_ARC_PTR(wk->pPzzlDat, 0x1A4));
+    MesData.registData(2, (u8*) PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A4));
     pzzl_dbg.init(wk);
     SndCall(0, 0x1E, 0, 0, 0, 0);
 }

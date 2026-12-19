@@ -487,10 +487,10 @@ void SsShopMain::init(SUB_SCREEN* wk)
     }
     setShopMsgQueue(1);
     puzzleCameraInit(wk, &pG->Camera);
-    IdTexDataLoad(SS_ARC_PTR(wk->pPzzlDat, 0x1AA), TEX_OWNER_ID_SSCRN);
+    IdTexDataLoad(PZZL_TAIL_PTR(wk->pPzzlDat, 0x1AA), TEX_OWNER_ID_SSCRN);
     IdTexDataLoad(SS_ARC_PTR(wk->pShopDat, 4), TEX_OWNER_ID_SSCRN);
     IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 0xC), 0xFF, IDC_SSCRN_0, 0xC, 6, 0);
-    IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pPzzlDat, 0x1AB), 0xFF, IDC_SSCRN_NEAR_0, 0xF, 0, 0);
+    IdSub.set((ID_FILE_HEADER*) PZZL_TAIL_PTR(wk->pPzzlDat, 0x1AB), 0xFF, IDC_SSCRN_NEAR_0, 0xF, 0, 0);
     tempSpaceDisp(0);
     {
         int i;
@@ -555,7 +555,7 @@ void SsShopMain::init(SUB_SCREEN* wk)
     cur = topMenu;
     cur->init(wk);
     MesData.registData(0, (u8*) SS_ARC_PTR(wk->pCmmn, 5));
-    MesData.registData(2, (u8*) SS_ARC_PTR(wk->pPzzlDat, 0x1A4));
+    MesData.registData(2, (u8*) PZZL_TAIL_PTR(wk->pPzzlDat, 0x1A4));
 }
 
 // Shop frame: leaves at once (close_flag 0x10000) when the merchant data vanished; draws the case

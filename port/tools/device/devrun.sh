@@ -22,7 +22,10 @@ else
     timeout=${RUN_TIMEOUT:-1000}
 fi
 die() { echo "devrun: $*" >&2; exit 1; }
-[[ "$D" == "build/link/$N" && -f "$D/re4stub.prx" && -f "$D/re4.elf" ]] || die "invalid snapshot: $D"
+[[ "$D" == "build/link/$N" && -f "$D/re4stub.prx" && -f "$D/re4.prx" ]] || die "invalid snapshot: $D"
+if [[ "$profmod" == cpusamp || -n ${FNPROF:-} ]]; then
+    [[ -f "$D/re4.elf" ]] || die "missing re4.elf for profiling: $D"
+fi
 [[ "$R" =~ ^[a-zA-Z0-9_-]+$ ]] || die "invalid run label: $R"
 [[ "$start" =~ ^[1-9][0-9]*$ && "$end" =~ ^[1-9][0-9]*$ ]] || die "invalid frame window"
 (( start % 120 == 0 && end % 120 == 0 && start < end )) || die "expected increasing frame multiples of 120"

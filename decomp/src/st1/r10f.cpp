@@ -163,7 +163,7 @@ static void r10f_GondolaGetOn(int side)
     cSubChar* sub = SUB_CHAR();
 
     if (sub != 0 && RouteCkPosToPosDis(&pPL->pos, &sub->pos) > 10000.0f) {
-        cMes.MesSet(0x67, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+        cMes.MesSet(MES_CORE(0x67), 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
         SceExit();
     }
     SceEventStart(0);

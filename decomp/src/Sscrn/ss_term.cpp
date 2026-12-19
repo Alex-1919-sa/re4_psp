@@ -514,6 +514,27 @@ void SsTermMain::OpeMdtSetSub(int mdtNo, OpeMesSeq* seq, u8* mes)
     ope.str = 0;
 }
 
+#if RE4_PSP
+// PSP port: the PS2 switches the partner's picture during four calls (sscrn.rel, SsTermMain::OpeMesMove; frames from
+// its data): the disturbed picture groups 0x12 / 0x15 / 0x17 come on, call 14 also drops 0x16.
+static void termPanelSwitch(int call, int frame)
+{
+    static const struct { s16 call, frame; u8 id; } sw[] = {{13, 600, 0x12}, {14, 5, 0x15}, {15, 1215, 0x17}, {17, 444, 0x12}};
+
+    for (int i = 0; i < 4; i++) {
+        if (sw[i].call == call && sw[i].frame == frame) {
+            if (call == 14) {
+                IdSub.unitPtr(0x16, IDC_SSCRN_NEAR_0)->be_flag &= ~8;
+            }
+            ID_UNIT* u = IdSub.unitPtr(sw[i].id, IDC_SSCRN_NEAR_0);
+            u->be_flag |= 8;
+            u->rev_flag &= 0xF0;
+            IdSub.setTime(u, 0);
+        }
+    }
+}
+#endif
+
 // Runs the op one frame: starts the voice stream (SndStrReq mdtNo) and waits for it to be ready,
 // then plays the talking motions and shows the frame units; fires every OpeMesSeq entry whose time
 // has come (OpeSeqMove). B (Key bit 18) skips: the stream stops and A/B step the remaining entries
@@ -564,6 +585,9 @@ int SsTermMain::OpeMesMove()
             }
         }
         ope.seqCnt++;
+#if RE4_PSP
+        termPanelSwitch(SubScreenWk.opeMdtNo, ope.seqCnt);
+#endif
     } else {
         if ((Key.trg & 0x80000) || (Key.trg & 0x40000)) {
             if (OpeSeqMove(&ope.seq[ope.seqIdx]) == 0) {
@@ -676,7 +700,11 @@ void termMotionCancel(void* data, int no)
     cModel* m;
 
     m = MapMgr.getWork(0);
+#if RE4_PSP
+    MotionSetCore(m, &m->Motion, SS_ARC_PTR(wk->pTermDat, 13), 0, (u8) no, 0x8004, 0);   // PSP port: PS2 ss_term.dat (no face TPL)
+#else
     MotionSetCore(m, &m->Motion, SS_ARC_PTR(wk->pTermDat, 14), 0, (u8) no, 0x8004, 0);
+#endif
     m = MapMgr.getWork(2);
     MotionSetCore(m, &m->Motion, SS_ARC_PTR(d, 4), 0, (u8) no, 0x8004, 0);
 }
@@ -838,6 +866,18 @@ void SsTermMain::init(SUB_SCREEN* wk)
     u = IdSub.unitPtr(0x14, IDC_SSCRN_NEAR_0);
     u->be_flag &= ~8;
     u->rev_flag |= 0xF;
+#if RE4_PSP
+    // PSP port: the PS2 ss_term.dat has three more picture groups on the partner's panel (sscrn.rel, SsTermMain::init);
+    // left visible they cover Hunnigan. Call 14 starts with 0x16 shown.
+    for (int id = 0x15; id <= 0x17; id++) {
+        if (id == 0x16 && wk->opeMdtNo == 14) {
+            continue;
+        }
+        u = IdSub.unitPtr(id, IDC_SSCRN_NEAR_0);
+        u->be_flag &= ~8;
+        u->rev_flag |= 0xF;
+    }
+#endif
     sscrnMainMenuInit(wk, 0);
     x10 = 0;
     if (pSys->language == 0) {

@@ -534,7 +534,7 @@ static void r333_useMes()
             SubScreenOpen(0x80, 1);
         }
     } else {
-        cMes.MesSet(0x67, 100, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
+        cMes.MesSet(MES_CORE(0x67), 100, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
     }
 }
 
@@ -596,7 +596,7 @@ static void gameResult()
     systemVISetBlack(1);
     FadeKill(2);
     ScreenReSize(0x200, 0x1C0);
-    Sofdec.Initialize("movie/ending.sfd", 0);
+    Sofdec.Initialize("movie/r333s20.sfd", 0);   // PSP port: the PS2 ending movie (no ending.sfd on the PS2 disc)
     SceSleep(1);
     while (Sofdec.IsActive()) {
         SceSleep(1);
@@ -664,7 +664,7 @@ static void gameResult()
     // ahead of SceMesSet (r30), where `sel = f()` legitimises the address after the call (`li r9`).
     int* pSel = &sel;
 
-    SceMesSet(0x80, 1, 1, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1);
+    SceMesSet(MES_CORE(0x80), 1, 1, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1);
     *pSel = SceMesGetSelection();
     res->quit();
     delete res;

@@ -1,6 +1,6 @@
 # CPU profile: stalls and cache misses (2026-11-21)
 
-> Historical (2026-11-21). Current numbers and plan: [STATE.md](../STATE.md) section 0.
+> Historical (2026-11-21). Current numbers and plan: [bugs.md](bugs.md).
 
 Device: PSP-2000, 333 MHz. Scene: the village with enemies (input_village.txt), presented frames 2400-2520.
 Tool: fnprof (README 2026-11-21: `RE4_FNPROF=1` build, `FNPROF=1 devrun.sh`, `port/tools/fnprof.py`).
@@ -141,7 +141,7 @@ build's `psp-nm -S`). The I-cache is 16 KB, the D-cache 16 KB, 64-byte lines.
 
 ```
 Traceback (most recent call last):
-  File "/private/tmp/claude-502/-Users-marvin-workspace-private-ports-re4/73c24a66-1f04-4c27-a3b0-49259ef02ec1/scratchpad/foot.py", line 13, in <module>
+  File "foot.py", line 13, in <module>
     d=open(D+'/fnprof.bin','rb').read()
       ~~~~^^^^^^^^^^^^^^^^^^^^^^
 FileNotFoundError: [Errno 2] No such file or directory: 'build/link/dev_170/fnprof.bin'

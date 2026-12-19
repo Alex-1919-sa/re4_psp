@@ -600,9 +600,16 @@ typedef void (*EspTransFunc)(cEsp*);
 void PushEsp(cEsp* pEsp);
 void EspFuncTblSet(int id, EspCreateFunc create, EspTransFunc trans);
 int PullEsp(cEsp** ppEsp, int id);
+#ifdef RE4_PSP
+int EspFxGate(const cEspSeqTbl* seq, const cEffectCore* core, const void* emitter);   // F1 effects budget: 0 = skip
+u8 EspRnd();   // F1: the sprites' private random numbers (esp.cpp; fxoff 0x8: the global Rnd / fRand*)
+f32 EspRand0_1();
+f32 EspRand1_1();
+#endif
 cEsp* EspGetDmyPtr();
 void EspAddOtAfterRender(cEsp* esp, void (*func)(cEsp*));
 void EspArrayClear();
+void EspSetCoreInfo(cEsp* esp, const cEffectCore& info);
 // game/esp_app.cpp
 void EffSetId();
 void EspFreeSizeCheckAll();

@@ -16,12 +16,16 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 L = os.path.join(ROOT, "build", "link")
 PSPDEV = os.environ.get("PSPDEV", os.path.expanduser("~/pspdev"))
+THIRD = os.path.join(ROOT, "port", "third_party")      # Media Engine libraries (sources), built into ME
+ME = os.path.join(ROOT, "build", "me")                # make gets relative paths: the repository path may hold spaces
 
 MAKEFILE = """TARGET = re4
 OBJS = psp_main.o {portglue} stubs.o game_all.o {glue}
 BUILD_PRX = 1
 PSP_FW_VERSION = 661
 PSP_LARGE_MEMORY = 1
+INCDIR = {third}
+LIBDIR = {me}
 CFLAGS = {opt} -G0 -g -Wall -ffunction-sections -fdata-sections{defines}
 CXXFLAGS = $(CFLAGS)
 PROFILE_OBJECTS = {profile_objects}
@@ -103,6 +107,9 @@ def main():
     shutil.copy(os.path.join(ROOT, "port", "pspsys", "psp_main.c"), L)
     shutil.copy(os.path.join(ROOT, "port", "pspsys", "heap_kb.h"), L)
     shutil.copy(os.path.join(ROOT, "port", "include", "psp_bone_words.h"), L)
+    shutil.copy(os.path.join(ROOT, "port", "include", "psp_route_batch.h"), L)
+    shutil.copy(os.path.join(ROOT, "port", "include", "psp_ot_batch.h"), L)
+    shutil.copy(os.path.join(ROOT, "port", "include", "psp_sat_batch.h"), L)
     portglue = []
     if not a.glue:                       # the port's own minimal glue (port/glue) until the real glue layer is given
         for f in sorted(os.listdir(os.path.join(ROOT, "port", "glue"))):
@@ -117,6 +124,9 @@ def main():
     opt = os.environ.get("RE4_GLUE_OPT", "-O2")   # glue optimisation level (code-size / I-cache A/B)
     if opt != "-O2":
         mode += ":" + opt
+    if os.environ.get("RE4_SCCOUNT"):     # syscall counter probe (port/glue/sccount.c): wraps its SC_LIST names
+        mode += ":sccount"
+        defines += " -DRE4_SCCOUNT=1"
     if a.scratch_concat:
         mode += ":scratch-concat"
         defines += " -DRE4_SCRATCH_CONCAT=1"
@@ -148,10 +158,18 @@ def main():
     assert lf.count(gen) == 1, "linkfile.prx .text changed"
     lf = lf.replace(gen, "*(.text.unlikely .text.unlikely.*)\n    " + "".join("*(.text.%s)\n    " % h for h in hot) + gen)
     open(os.path.join(L, "linkfile_gc.prx"), "w").write(lf)
-    open(os.path.join(L, "Makefile"), "w").write(MAKEFILE.format(
-        glue=" ".join(glue), portglue=" ".join(portglue),
+    mkf = MAKEFILE
+    if os.environ.get("RE4_SCCOUNT"):
+        src = open(os.path.join(ROOT, "port", "glue", "sccount.c")).read()
+        names = re.findall(r"X\((\w+)\)", src.split("#define SC_LIST", 1)[1].split("enum", 1)[0]) + ["sceKernelGetSystemTimeWide"]
+        mkf += "LDFLAGS += " + " ".join("-Wl,--wrap=" + n for n in names) + "\n"
+    open(os.path.join(L, "Makefile"), "w").write(mkf.format(
+        third=os.path.relpath(THIRD, L), me=os.path.relpath(ME, L), glue=" ".join(glue), portglue=" ".join(portglue),
         opt=opt, defines=defines, profile_objects=" ".join(profile_objects)))
-    env = dict(os.environ, PATH=os.path.join(PSPDEV, "bin") + os.pathsep + os.environ["PATH"])
+    env = dict(os.environ, PSPDEV=PSPDEV, PATH=os.path.join(PSPDEV, "bin") + os.pathsep + os.environ["PATH"])
+    r = subprocess.run(["make", "-C", THIRD, "OUT=" + os.path.relpath(ME, THIRD)], env=env, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("link: Media Engine libraries failed:\n" + r.stdout + r.stderr)
     open(os.path.join(L, "stubs.c"), "w").write("/* no stubs yet */\n")
     for f in ("re4.elf", "re4.prx", "EBOOT.PBP", "stubs.o"):
         if os.path.exists(os.path.join(L, f)):

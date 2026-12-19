@@ -32,6 +32,7 @@ static inline f32 shadowRate(Vec* pos, Vec* lpos, f32 range)
 // Shd_color 0xFF disables it.
 int re4_lite_no_foot_shadow = 0;   // PSP: foot shadows are back (2026-11-15: native quads, nr.h nr_shadow_quad)
 
+extern "C" u32 re4_meoff;   // me.c: round 2 switches (docs/agent_meoff.md)
 void DrawFootShadow(cModel* pMod)
 {
     Vec dir;
@@ -43,6 +44,9 @@ void DrawFootShadow(cModel* pMod)
     // RE4 Lite (PSP, 2026-11-13): no foot / body shadow blobs. Each blob is an immediate GX draw, ~80 us of CPU
     // on the PSP (dev_25: 24 a frame, plus the projection work here); CUTS.md 17.
     if (re4_lite_no_foot_shadow) {
+        return;
+    }
+    if (__builtin_expect(re4_meoff & 0x1000, 0)) {   // measurement only (me.c meoff 0x1000, round 2): knockout ceiling of the foot shadows
         return;
     }
     if (DpfFlagChk(pG, DPF_SHADOW)) {

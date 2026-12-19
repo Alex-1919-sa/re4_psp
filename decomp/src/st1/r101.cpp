@@ -171,9 +171,9 @@ void R101Init()
         rot.x = 0.0f;
         rot.y = -1.5707964f;
         rot.z = 0.0f;
-        r101_work->obj00 = SetObj00(ROOM_ARC_PTR(pG->pRoom, 0x20), ROOM_ARC_PTR(pG->pRoom, 0x21), &pos, &rot);
-        r101_work->obj00->setNoSuspend(1);
-        EstSet(0, -1, 0, 0, EFF_ROOM, 0, 0x801, ESP_CORE_KIND_NONE, 0, 0);
+        // PSP port (PS2 room data, 2026-12-04): the PS2 archive has no obj00 model pair (st1_1.rel 0x3470 sets the
+        // position and calls only the sound); every later model index is 2 lower than on GC
+        (void) rot;
         pos.y += 1500.0f;
         SndCall(6, 0x58, &pos, 0, 0, 0);
     }
@@ -296,7 +296,7 @@ void r101_setFlameBottle(Vec* from, Vec* to)
     AreaGetInsidePos(to, &SceAtPtr(0x15)->area);
     CalcParabolaVector(&dir, from, to, 2000.0f);
     Vec zeroVec = {0.0f, 0.0f, 0.0f};
-    obj = SetObj01(ROOM_ARC_PTR(pG->pRoom, 0x25), ROOM_ARC_PTR(pG->pRoom, 0x26), from, &zeroVec, &dir, spd, 50.0f, 0xD2, 5);
+    obj = SetObj01(ROOM_ARC_PTR(pG->pRoom, 0x23), ROOM_ARC_PTR(pG->pRoom, 0x24)   /* PS2 indices (st1_1.rel) */, from, &zeroVec, &dir, spd, 50.0f, 0xD2, 5);
     Obj01SetEst(obj, 1, 0x12, 2, 1, 0x11, 0, 0x14, 0, 0);
     EstSet(obj, -1, 0, 0, EFF_ROOM, 0x10, 0, ESP_CORE_KIND_NONE, obj, 0);
 }
@@ -1000,7 +1000,7 @@ static void r101_Event00()
     ang.y += 1750.0f;
     SpfFlagOn(pG, SPF_ACTBTN);
     SndCall(1, 2, 0, 0, 0, 0);
-    CamCtrl.HoldBinocular(ROOM_ARC_PTR(pG->pRoom, 0x27), ROOM_ARC_PTR(pG->pRoom, 0x28), &ang, &at);
+    CamCtrl.HoldBinocular(ROOM_ARC_PTR(pG->pRoom, 0x25), ROOM_ARC_PTR(pG->pRoom, 0x26)   /* PS2 indices (st1_1.rel) */, &ang, &at);
     CamCtrl.SetBinocularRange(-0.05992f, 0.2645f, -0.2532f, 0.14943f);
     SpfFlagOn(pG, SPF_PL);
     for (;;) {

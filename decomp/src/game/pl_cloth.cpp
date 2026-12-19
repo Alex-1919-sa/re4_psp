@@ -30,6 +30,7 @@ void testHolsterSetLeon(cModel* pl, CLOTH_INFO* pCloth);
 void testHolsterMoveLeon(cModel* pl, CLOTH_INFO* pCloth);
 void testHairSetGirl(cModel* pl, CLOTH_INFO* pCloth, int evt);
 void testHairMoveGirl(cModel* pl, CLOTH_INFO* pCloth);
+void testHair2SetGirl(cModel* pl, CLOTH_INFO* pCloth);
 void testSkirtSetGirl(cModel* pl, CLOTH_INFO* pCloth, int evt);
 void testSkirtMoveGirl(cModel* pl, CLOTH_INFO* pCloth);
 void testSweaterSetGirl(cModel* pl, CLOTH_INFO* c);
@@ -44,13 +45,15 @@ void testDressMoveAda(cModel* pl, CLOTH_INFO* c);
 void testHairSetAda(cModel* pl, CLOTH_INFO* c);
 void testHairMoveAda(cModel* pl, CLOTH_INFO* c);
 
-// leonHair
-u8 leonHairP[21] = {65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85};
-u8 leonHairUp[21] = {0xFF, 65, 66, 0xFF, 68, 0xFF, 70, 0xFF, 72, 0xFF, 74, 0xFF, 76, 0xFF, 78, 0xFF, 80, 0xFF, 82, 0xFF, 84};
-u8 leonHairDp[21] = {66, 67, 0xFF, 69, 0xFF, 71, 0xFF, 73, 0xFF, 75, 0xFF, 77, 0xFF, 79, 0xFF, 81, 0xFF, 83, 0xFF, 85, 0xFF};
-f32 leonHairMax[21] = {0.4f, 0.5f, 0.6f, 0.4f, 0.5f, 0.4f, 0.5f, 0.3f, 0.3f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.3f, 0.3f, 0.4f, 0.5f, 0.4f, 0.5f};
-f32 leonHairWindS[21] = {0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.5f, 1.5f, 2.0f, 2.0f, 2.5f, 2.5f, 3.0f, 3.0f, -2.5f, -2.5f, -2.0f, -2.0f, -1.5f, -1.5f, 0.0f, 0.0f};
-f32 leonHairWindR[21] = {0.5f, 1.0f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f};
+// leonHair / leonJacket: PS2 tables (SLUS_211.34 fn_00249938 / fn_00249a68, 2026-12-04). The PS2 skeleton has 5 hair
+// joints (64-68) and a 7-joint jacket tail (69-75, a ring of left neighbours); the GC tables (hair 65-85, jacket 86-109)
+// moved the wrong joints on PS2 models (hair "tentacles").
+u8 leonHairP[5] = {64, 65, 66, 67, 68};
+u8 leonHairUp[5] = {0xFF, 64, 65, 0xFF, 67};
+u8 leonHairDp[5] = {65, 66, 0xFF, 68, 0xFF};
+f32 leonHairMax[5] = {0.3f, 0.35f, 0.4f, 0.3f, 0.35f};
+f32 leonHairWindS[5] = {0.0f, 0.0f, 0.0f, -1.5f, -1.5f};
+f32 leonHairWindR[5] = {0.5f, 1.0f, 1.0f, 0.5f, 1.0f};
 CLOTH_AT_SET leonHairAt[4] = {
     {0x0000, 0x04, 0x04, 1.0f, 90.0f, {0.0f, 90.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
     {0x0000, 0x04, 0x04, 1.0f, 85.0f, {0.0f, 90.0f, 50.0f}, {0.0f, 0.0f, 0.0f}},
@@ -59,21 +62,16 @@ CLOTH_AT_SET leonHairAt[4] = {
 };
 
 // leonJacket
-u8 leonJacketP[24] = {86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109};
-u8 leonJacketLp[24] = {0xFF, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 108, 109, 0xFF, 0xFF, 0xFF};
-u8 leonJacketRp[24] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-u8 leonJacketUp[24] = {0xFF, 86, 87, 0xFF, 89, 0xFF, 91, 0xFF, 93, 0xFF, 95, 0xFF, 97, 0xFF, 99, 0xFF, 101, 0xFF, 103, 0xFF, 105, 0xFF, 107, 108};
-u8 leonJacketDp[24] = {87, 88, 0xFF, 90, 0xFF, 92, 0xFF, 94, 0xFF, 96, 0xFF, 98, 0xFF, 100, 0xFF, 102, 0xFF, 104, 0xFF, 106, 0xFF, 108, 109, 0xFF};
-f32 leonJacketMax[24] = {0.1f, 0.2f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.3f, 0.1f, 0.2f, 0.3f};
-f32 leonJacketWindS[24] = {0.0f, 0.0f, 0.0f, 0.4f, 0.4f, 0.9f, 0.9f, 1.2f, 1.2f, 1.5f, 1.5f, 1.7f, 1.7f, 1.9f, 1.9f, 2.1f, 2.1f, 2.4f, 2.4f, 2.8f, 2.8f, 3.1f, 3.1f, 3.1f};
-f32 leonJacketWindR[24] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-CLOTH_AT_SET leonJacketAt[6] = {
-    {0x0000, 0x02, 0x02, 1.0f, 130.0f, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
-    {0x0000, 0x02, 0x02, 1.0f, 130.0f, {0.0f, -50.0f, 20.0f}, {0.0f, 0.0f, 0.0f}},
-    {0x0000, 0x02, 0x11, 0.5f, 130.0f, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
-    {0x0000, 0x11, 0x11, 1.0f, 140.0f, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
-    {0x0000, 0x11, 0x12, 0.4f, 125.0f, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
-    {0x0000, 0x11, 0x16, 0.4f, 125.0f, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
+u8 leonJacketP[7] = {69, 70, 71, 72, 73, 74, 75};
+u8 leonJacketLp[7] = {70, 71, 72, 73, 74, 75, 0xFF};
+u8 leonJacketUp[7] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+u8 leonJacketDp[7] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+f32 leonJacketMax[7] = {0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f};
+f32 leonJacketWindS[7] = {0.0f, 0.9f, 1.5f, 1.7f, 1.9f, 2.4f, 3.1f};
+f32 leonJacketWindR[7] = {0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f, 0.1f};
+CLOTH_AT_SET leonJacketAt[2] = {
+    {0x0000, 0x02, 0x0D, 0.9f, 145.0f, {-50.0f, 0.0f, 30.0f}, {0.0f, 0.0f, 0.0f}},
+    {0x0000, 0x02, 0x10, 0.9f, 160.0f, {50.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}},
 };
 
 // leonHolster
@@ -90,13 +88,20 @@ CLOTH_AT_SET leonHolsterAt[1] = {
 };
 
 // girlHair
-u8 girlHairP[21] = {64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84};
-u8 girlHairUp[21] = {0xFF, 64, 0xFF, 66, 0xFF, 68, 0xFF, 70, 71, 0xFF, 73, 74, 0xFF, 76, 77, 0xFF, 79, 80, 0xFF, 82, 83};
-u8 girlHairDp[21] = {65, 0xFF, 67, 0xFF, 69, 0xFF, 71, 72, 0xFF, 74, 75, 0xFF, 77, 78, 0xFF, 80, 81, 0xFF, 83, 84, 0xFF};
-f32 girlHairMax[21] = {0.4f, 0.5f, 0.4f, 0.5f, 0.4f, 0.5f, 0.3f, 0.4f, 0.5f, 0.3f, 0.4f, 0.5f, 0.3f, 0.4f, 0.5f, 0.3f, 0.4f, 0.5f, 0.3f, 0.4f, 0.5f};
-f32 girlHairMaxEvt[21] = {0.4f, 0.5f, 0.1f, 0.3f, 0.4f, 0.5f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
-f32 girlHairWindS[21] = {0.0f, 0.2f, 1.0f, 1.2f, 0.0f, 0.2f, 1.0f, 1.2f, 1.4f, 0.0f, 0.2f, 0.4f, 1.0f, 1.2f, 1.4f, 0.0f, 0.2f, 0.4f, 1.0f, 1.2f, 1.4f};
-f32 girlHairWindR[21] = {0.2f, 0.3f, 0.2f, 0.3f, 0.2f, 0.3f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f, 0.4f};
+// PS2 (SLUS_211.34 fn_00249ce8): 5 independent links; the At sets are the GC ones.
+u8 girlHairP[5] = {64, 65, 66, 67, 68};
+u8 girlHairUp[5] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+u8 girlHairDp[5] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+f32 girlHairMax[5] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+f32 girlHairMaxEvt[5] = {0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
+f32 girlHairWindS[5] = {1.4f, 0.4f, 1.4f, 0.4f, 1.4f};
+// PS2 fn_00249e20 (game_costume 2): one link, the girlHairAt set.
+u8 girlHair2P[1] = {67};
+u8 girlHair2Up[1] = {0xFF};
+f32 girlHair2Max[1] = {1.0f};
+f32 girlHair2WindS[1] = {1.4f};
+f32 girlHair2WindR[1] = {0.4f};
+f32 girlHairWindR[5] = {0.4f, 0.4f, 0.4f, 0.4f, 0.4f};
 CLOTH_AT_SET girlHairAt[5] = {
     {0x0000, 0x04, 0x04, 1.0f, 72.0f, {0.0f, 50.0f, -10.0f}, {0.0f, 0.0f, 0.0f}},
     {0x0000, 0x03, 0x04, 0.5f, 75.0f, {0.0f, 60.0f, 0.0f}, {0.0f, 60.0f, 0.0f}},
@@ -115,14 +120,15 @@ CLOTH_AT_SET girlHairAtEvt[7] = {
 };
 
 // girlSkirt
-u8 girlSkirtP[48] = {93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140};
-u8 girlSkirtLp[48] = {96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 93, 94, 95};
-u8 girlSkirtUp[48] = {0xFF, 93, 94, 0xFF, 96, 97, 0xFF, 99, 100, 0xFF, 102, 103, 0xFF, 105, 106, 0xFF, 108, 109, 0xFF, 111, 112, 0xFF, 114, 115, 0xFF, 117, 118, 0xFF, 120, 121, 0xFF, 123, 124, 0xFF, 126, 127, 0xFF, 129, 130, 0xFF, 132, 133, 0xFF, 135, 136, 0xFF, 138, 139};
-u8 girlSkirtDp[48] = {94, 95, 0xFF, 97, 98, 0xFF, 100, 101, 0xFF, 103, 104, 0xFF, 106, 107, 0xFF, 109, 110, 0xFF, 112, 113, 0xFF, 115, 116, 0xFF, 118, 119, 0xFF, 121, 122, 0xFF, 124, 125, 0xFF, 127, 128, 0xFF, 130, 131, 0xFF, 133, 134, 0xFF, 136, 137, 0xFF, 139, 140, 0xFF};
-f32 girlSkirtMax[48] = {0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
-f32 girlSkirtMaxEvt[48] = {0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
-f32 girlSkirtWindS[48] = {0.0f, 0.0f, 0.0f, 0.2f, 0.2f, 0.2f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 1.0f, 1.0f, 1.0f, 1.2f, 1.2f, 1.2f, 1.5f, 1.5f, 1.5f, 1.8f, 1.8f, 1.8f, 2.0f, 2.0f, 2.0f, 2.2f, 2.2f, 2.2f, 2.5f, 2.5f, 2.5f, 2.7f, 2.7f, 2.7f, 3.0f, 3.0f, 3.0f, 1.0f, 1.0f, 1.0f, 1.5f, 1.5f, 1.5f, 2.0f, 2.0f, 2.0f};
-f32 girlSkirtWindR[48] = {0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f, 0.3f, 0.6f, 1.0f};
+// PS2 (fn_00249f28): a ring of 12 links; the At sets are the GC ones.
+u8 girlSkirtP[12] = {69, 70, 71, 72, 73, 74, 80, 79, 78, 77, 76, 75};
+u8 girlSkirtLp[12] = {70, 71, 72, 73, 74, 80, 79, 78, 77, 76, 75, 69};
+u8 girlSkirtUp[12] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+u8 girlSkirtDp[12] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+f32 girlSkirtMax[12] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+f32 girlSkirtMaxEvt[12] = {0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
+f32 girlSkirtWindS[12] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 2.7f, 2.4f, 1.8f, 1.3f, 0.7f};
+f32 girlSkirtWindR[12] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 CLOTH_AT_SET girlSkirtAt[11] = {
     {0x0000, 0x12, 0x12, 1.0f, 80.0f, {10.0f, -50.0f, -20.0f}, {0.0f, 0.0f, 0.0f}},
     {0x0000, 0x12, 0x12, 1.0f, 80.0f, {10.0f, -100.0f, -20.0f}, {0.0f, 0.0f, 0.0f}},
@@ -186,12 +192,13 @@ CLOTH_AT_SET girlRibbonAt[8] = {
 };
 
 // luisHair
-u8 luisHairP[26] = {64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89};
-u8 luisHairUp[26] = {0xFF, 64, 0xFF, 66, 67, 0xFF, 69, 70, 0xFF, 72, 0xFF, 74, 0xFF, 76, 0xFF, 78, 0xFF, 80, 0xFF, 82, 83, 0xFF, 85, 86, 0xFF, 88};
-u8 luisHairDp[26] = {65, 0xFF, 67, 68, 0xFF, 70, 71, 0xFF, 73, 0xFF, 75, 0xFF, 77, 0xFF, 79, 0xFF, 81, 0xFF, 83, 84, 0xFF, 86, 87, 0xFF, 89, 0xFF};
-f32 luisHairMax[26] = {0.2f, 0.3f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f, 0.4f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.15f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f, 0.4f, 0.2f, 0.3f};
-f32 luisHairWindS[26] = {0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.5f, 1.5f, 1.5f, 2.0f, 2.0f, 2.5f, 2.5f, 3.0f, 3.0f, -2.5f, -2.5f, -2.0f, -2.0f, -1.5f, -1.5f, -1.5f, -1.0f, -1.0f, -1.0f, -0.5f, -0.5f};
-f32 luisHairWindR[26] = {0.5f, 1.0f, 0.5f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 0.5f, 1.0f, 1.0f, 0.5f, 1.0f, 1.0f, 0.5f, 1.0f};
+// PS2 (fn_0024a748) stores Num 26 but fills only 8 links; Num 8 here. The At set is the GC one.
+u8 luisHairP[8] = {64, 65, 66, 67, 68, 69, 70, 71};
+u8 luisHairUp[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+u8 luisHairDp[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+f32 luisHairMax[8] = {0.3f, 0.3f, 0.15f, 0.15f, 0.15f, 0.15f, 0.3f, 0.3f};
+f32 luisHairWindS[8] = {1.0f, 1.5f, 2.0f, 2.5f, -2.5f, -2.0f, -1.5f, -1.0f};
+f32 luisHairWindR[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
 CLOTH_AT_SET luisHairAt[7] = {
     {0x0000, 0x04, 0x04, 1.0f, 75.0f, {0.0f, 50.0f, 8.0f}, {0.0f, 0.0f, 0.0f}},
     {0x0000, 0x04, 0x04, 1.0f, 70.0f, {0.0f, 90.0f, 75.0f}, {0.0f, 0.0f, 0.0f}},
@@ -285,6 +292,22 @@ CLOTH_AT_SET adaRibbonAt[10] = {
     {0x0000, 0x0C, 0x0C, 1.0f, 130.0f, {0.0f, 0.0f, 30.0f}, {0.0f, 0.0f, 30.0f}},
 };
 
+// Ada's dress on the PS2 (SLUS_211.34 fn_0024a850): one 12-link chain, 6 volumes; no hair cloth on the PS2.
+u8 adaDress2P[12] = {78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89};
+u8 adaDress2Up[12] = {0xFF, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88};
+u8 adaDress2Dp[12] = {79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 0xFF};
+f32 adaDress2Max[12] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+f32 adaDress2WindS[12] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+f32 adaDress2WindR[12] = {0.0f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+CLOTH_AT_SET adaDress2At[6] = {
+    {0x0000, 0x03, 0x04, 0.8f, 100.0f, {0.0f, 0.0f, 50.0f}, {0.0f, 0.0f, 20.0f}},
+    {0x0000, 0x03, 0x02, 0.55f, 140.0f, {0.0f, 0.0f, 20.0f}, {0.0f, 0.0f, 0.0f}},
+    {0x0000, 0x03, 0x02, 0.3f, 130.0f, {0.0f, 0.0f, 15.0f}, {0.0f, 0.0f, 15.0f}},
+    {0x0000, 0x02, 0x01, 0.8f, 120.0f, {0.0f, 0.0f, 15.0f}, {0.0f, 0.0f, 15.0f}},
+    {0x0000, 0x06, 0x05, 0.6f, 100.0f, {0.0f, -30.0f, 20.0f}, {0.0f, 0.0f, 0.0f}},
+    {0x0000, 0x0C, 0x0B, 0.6f, 100.0f, {0.0f, -30.0f, 20.0f}, {0.0f, 0.0f, 0.0f}},
+};
+
 // The callers pass (&leonHair, &leonJacket, &leonHolster); the works are used as jacket, holster, hair.
 void PlClothSetLeon(cModel* pl, CLOTH_INFO* pCloth1, CLOTH_INFO* pCloth2, CLOTH_INFO* pCloth3)
 {
@@ -303,29 +326,32 @@ void PlClothMoveLeon(cModel* pl, CLOTH_INFO* pCloth1, CLOTH_INFO* pCloth2, CLOTH
     pl->be_flag &= ~0x00E00000;
 }
 
-// Likewise (&girlHair, &girlSkirt, &girlSweater) are used as skirt, hair, sweater (or ribbon).
+// Likewise (&girlHair, &girlSkirt, &girlSweater) are used as skirt, hair, ribbon. PS2 order (fn_002496f0):
+// game_costume 2 sets only the one-link hair; otherwise hair, then ribbon (costume 1) or skirt. No sweater on the PS2.
 void PlClothSetGirl(cModel* pl, CLOTH_INFO* pCloth1, CLOTH_INFO* pCloth2, CLOTH_INFO* pCloth3, int mode)
 {
+    if (pG->game_costume == 2) {
+        testHair2SetGirl(pl, pCloth2);
+        return;
+    }
     testHairSetGirl(pl, pCloth2, mode);
     if (pG->game_costume == 1) {
         testRibbonSetGirl(pl, pCloth3);
     } else {
         testSkirtSetGirl(pl, pCloth1, mode);
-        testSweaterSetGirl(pl, pCloth3);
     }
 }
 
-// Per frame (cPlAshley::moveCloth / the Ashley NPC): hair, then skirt + sweater, or ribbon + lapels
-// for the alternate costume (game_costume 1); clears be_flag 0x00E00000.
+// Per frame (PS2 fn_002497a0): hair, then ribbon + lapels (game_costume 1) or skirt; costume 2 only the hair.
+// Clears be_flag 0x00E00000.
 void PlClothMoveGirl(cModel* pl, CLOTH_INFO* pCloth1, CLOTH_INFO* pCloth2, CLOTH_INFO* pCloth3)
 {
     testHairMoveGirl(pl, pCloth2);
     if (pG->game_costume == 1) {
         testRibbonMoveGirl(pl, pCloth3);
         girlLapelMove(pl);
-    } else {
+    } else if (pG->game_costume != 2) {
         testSkirtMoveGirl(pl, pCloth1);
-        testSweaterMoveGirl(pl, pCloth3);
     }
     pl->be_flag &= ~0x00E00000;
 }
@@ -343,25 +369,26 @@ void PlClothMoveLuis(cModel* pl, CLOTH_INFO* pCloth1)
     pl->be_flag &= ~0x00E00000;
 }
 
-// Ada: dress (fewer bundles in events) and hair; the ribbon is a separate chain object (AdaRibbonSet).
+// Ada (PS2 fn_002498d0): the dress only; the ribbon is a separate chain object (AdaRibbonSet).
 void PlClothSetAda(cModel* pl, CLOTH_INFO* ribbon, CLOTH_INFO* dress, CLOTH_INFO* hair, int evt)
 {
     testDressSetAda(pl, dress, evt);
-    testHairSetAda(pl, hair);
 }
 
-// Ada per frame: dress and hair; clears be_flag 0x00E00000.
+// Ada per frame (PS2 fn_002498f0): dress; clears be_flag 0x00E00000.
 void PlClothMoveAda(cModel* pl, CLOTH_INFO* ribbon, CLOTH_INFO* dress, CLOTH_INFO* hair)
 {
     testDressMoveAda(pl, dress);
-    testHairMoveAda(pl, hair);
     pl->be_flag &= ~0x00E00000;
 }
 
 // Leon's hair: 21 links, 4 collision spheres, gravity 15, Flag 0x302 (no floor, border collision).
 void testHairSetLeon(cModel* pl, CLOTH_INFO* pCloth)
 {
-    pCloth->Num = 21;
+    if (pG->pl_costume == 4) {   // PS2: no hair cloth in costume 4
+        return;
+    }
+    pCloth->Num = 5;
     pCloth->pCloth = leonHairP;
     pCloth->pLeft = 0;
     pCloth->pRight = 0;
@@ -400,10 +427,10 @@ void testJacketSetLeon(cModel* pl, CLOTH_INFO* pCloth)
     if (pG->pl_costume != 0) {
         return;
     }
-    pCloth->Num = 24;
+    pCloth->Num = 7;
     pCloth->pCloth = leonJacketP;
     pCloth->pLeft = leonJacketLp;
-    pCloth->pRight = leonJacketRp;
+    pCloth->pRight = 0;
     pCloth->pUpLeft = 0;
     pCloth->pUpRight = 0;
     pCloth->pParent = leonJacketUp;
@@ -414,7 +441,7 @@ void testJacketSetLeon(cModel* pl, CLOTH_INFO* pCloth)
     pCloth->pWindSin = leonJacketWindS;
     pCloth->pWindRate = leonJacketWindR;
     pCloth->pAtset = leonJacketAt;
-    pCloth->At_num = 6;
+    pCloth->At_num = 2;
     pCloth->Gravity = 25.0f;
     pCloth->pEm_at = 0;
     pCloth->Rate = 0.5f;
@@ -427,10 +454,19 @@ void testJacketSetLeon(cModel* pl, CLOTH_INFO* pCloth)
     PenClothSet(pl, pCloth, 100.0f);
 }
 
+#ifdef __psp__
+extern "C" u32 re4_smalloff;
+#endif
 // Jacket (costume 0): the Move3 variant with parallel collision.
 void testJacketMoveLeon(cModel* pl, CLOTH_INFO* pCloth)
 {
     if (pG->pl_costume == 0) {
+#ifdef __psp__
+        if (!(re4_smalloff & 1) && (pG->Frame_cnt & 1)) {   // P1: the jacket at 15 Hz (pendulum.cpp PenClothKeep3)
+            PenClothKeep3(pl, pCloth);
+            return;
+        }
+#endif
         PenClothMove3(pl, pCloth);
     }
 }
@@ -479,7 +515,7 @@ void testHolsterMoveLeon(cModel* pl, CLOTH_INFO* pCloth)
 // Ashley's hair: 21 links, 7 collision spheres in events (evt) else 5, Flag 0x302.
 void testHairSetGirl(cModel* pl, CLOTH_INFO* pCloth, int mode)
 {
-    pCloth->Num = 21;
+    pCloth->Num = 5;
     pCloth->pCloth = girlHairP;
     pCloth->pLeft = 0;
     pCloth->pRight = 0;
@@ -518,10 +554,40 @@ void testHairMoveGirl(cModel* pl, CLOTH_INFO* pCloth)
     PenClothMove(pl, pCloth);
 }
 
+// Ashley, game_costume 2 (PS2 fn_00249e20): one hair link with the girlHairAt volumes.
+void testHair2SetGirl(cModel* pl, CLOTH_INFO* pCloth)
+{
+    pCloth->Num = 1;
+    pCloth->pCloth = girlHair2P;
+    pCloth->pLeft = 0;
+    pCloth->pRight = 0;
+    pCloth->pUpLeft = 0;
+    pCloth->pUpRight = 0;
+    pCloth->pParent = girlHair2Up;
+    pCloth->pChild = girlHair2Up;
+    pCloth->pMax = girlHair2Max;
+    pCloth->pWindSin = girlHair2WindS;
+    pCloth->pWindRate = girlHair2WindR;
+    pCloth->pAtset = girlHairAt;
+    pCloth->At_num = 5;
+    pCloth->pGravity = 0;
+    pCloth->pRate = 0;
+    pCloth->Gravity = 15.0f;
+    pCloth->Rate = 0.75f;
+    pCloth->Bundle_num = 4;
+    pCloth->WindSin = 0.0f;
+    pCloth->Stretchy = 1.0f;
+    pCloth->Move_rate = 0.5f;
+    pCloth->pEm_at = 0;
+    pCloth->Flag = 0x302;
+    pCloth->pPtbl = 0;
+    PenClothSet(pl, pCloth, 100.0f);
+}
+
 // Ashley's skirt: 48 links (a ring of 4 x 12) with 11 volumes (a different set in events).
 void testSkirtSetGirl(cModel* pl, CLOTH_INFO* pCloth, int mode)
 {
-    pCloth->Num = 48;
+    pCloth->Num = 12;
     pCloth->pCloth = girlSkirtP;
     pCloth->pLeft = girlSkirtLp;
     pCloth->pRight = 0;
@@ -731,7 +797,7 @@ void girlLapelMove(cModel* pl)
 // Luis's hair: 26 links.
 void testHairSetLuis(cModel* pl, CLOTH_INFO* pCloth)
 {
-    pCloth->Num = 26;
+    pCloth->Num = 8;
     pCloth->pCloth = luisHairP;
     pCloth->pLeft = 0;
     pCloth->pRight = 0;
@@ -769,38 +835,30 @@ void testHairMoveLuis(cModel* pl, CLOTH_INFO* pCloth)
 // into `li 10; beq; li 2` after reload, so nothing is hoisted above the zero stores).
 void testDressSetAda(cModel* pl, CLOTH_INFO* c, int evt)
 {
-    f32 rate;
-
-    c->Num = 146;
-    c->pCloth = adaDressP;
-    c->pLeft = adaDressLp;
-    c->pUpLeft = adaDressULp;
-    c->pParent = adaDressUp;
-    c->pChild = adaDressDp;
-    c->pMax = adaDressMax;
-    c->pWindSin = adaDressWindS;
-    c->pWindRate = adaDressWindR;
-    c->pAtset = adaDressAt;
-    c->At_num = 35;
-    c->Gravity = 20.0f;
-    rate = 0.7f;
-    c->WindSin = 0.0f;
-    c->Stretchy = 1.0f;
+    c->Num = 12;
+    c->pCloth = adaDress2P;
+    c->pLeft = 0;
     c->pRight = 0;
+    c->pUpLeft = 0;
     c->pUpRight = 0;
+    c->pParent = adaDress2Up;
+    c->pChild = adaDress2Dp;
     c->pGravity = 0;
     c->pRate = 0;
+    c->pMax = adaDress2Max;
+    c->pWindSin = adaDress2WindS;
+    c->pWindRate = adaDress2WindR;
+    c->pAtset = adaDress2At;
+    c->At_num = 6;
+    c->Gravity = 10.0f;
+    c->Rate = 0.6f;
+    c->Bundle_num = 4;   // PS2 stores 0; GC count kept as for the other chains
+    c->WindSin = 0.0f;
+    c->Stretchy = 1.0f;
+    c->Move_rate = 0.5f;
     c->pEm_at = 0;
-    c->Rate = rate;
-    c->Flag = 0;
+    c->Flag = 0x200;
     c->pPtbl = 0;
-    if (evt) {
-        c->Move_rate = rate;
-        c->Bundle_num = 2;
-    } else {
-        c->Move_rate = rate;
-        c->Bundle_num = 10;
-    }
     PenClothSet(pl, c, 100.0f);
 }
 

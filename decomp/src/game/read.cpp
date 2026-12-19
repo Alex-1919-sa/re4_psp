@@ -1,5 +1,6 @@
 // game/read: room / core / option / enemy / player / weapon data loading (D:/Bio4/Prog/read.cpp).
 // In readEmData, the do-while(0) around the DLL_MALLOC clear gives `m` enough weight to keep r29.
+#include "route_ck.h"
 #include "types.h"
 #include "atari.h"
 #include "light.h"
@@ -92,7 +93,11 @@ MODULE_DAT WepReadModule __attribute__((aligned(32)));
 #define CORE_DATA_ADDR ((void*) 0x80578000)
 #define CORE_DATA_MAX 0x234000
 #define OPTION_DATA_ADDR ((void*) 0x807AC000)
+#if RE4_PSP
+#define OPTION_DATA_MAX 0xA0000   // the PS2 file is 602 KB (psp_prelude.h RE4_OPT_EXTRA)
+#else
 #define OPTION_DATA_MAX 0x40000
+#endif
 #define PL_DATA_ADDR 0x807EC000
 #define WEP_DATA_ADDR ((void*) 0x80904000)
 #define WEP_DATA_MAX 0x70000
@@ -182,6 +187,9 @@ void ReadAreaData()
         }
     }
     pG->Rtp = GetDataExt(pG->pRoom, "RTP", 0);
+#ifdef RE4_PSP
+    RouteCkSetLoadedRoom();
+#endif
     pG->RoomMes = GetDataExt(pG->pRoom, "MDT", 0);
     pG->pOsd = GetDataExt(pG->pRoom, "OSD", 0);
     pG->pEmi = (EmiData*) GetDataExt(pG->pRoom, "EMI", 0);
@@ -222,6 +230,9 @@ void OptionDataRead()
     req = DVD_READ_N(name, OPTION_DATA_ADDR, 0, 0, 0, 0x11);
     Dvd.ReadCheck(req, &info);
     if (info.read_size[0][0] > OPTION_DATA_MAX) {
+#if RE4_PSP
+        glue_fatal("%s: %d bytes, the slot holds %d\n", name, (int) info.read_size[0][0], OPTION_DATA_MAX);
+#endif
         pLog->err(0, 0, "OPTION_DAT IS TOO LARGE(%d/%d)", 0, OPTION_DATA_MAX);
         TaskSleep(60);
     }

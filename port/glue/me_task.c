@@ -1,3 +1,4 @@
+#include <stddef.h>
 /* me_task.c - code that runs on the Media Engine (and, for the same results, on the main CPU): the MIST task and the
  * job kernels. Rules for everything here (the ME has no libc, no VFPU, no syscalls, and the firmware's $gp):
  *   - no calls out of this file except the me-core-mapper inline cache ops in me_task;
@@ -60,29 +61,31 @@ void me_clip_run(MeClip *c)
     MeCV *poly = c->poly;
     u32 nk = 0, nn = 0;
     const int use_oc = nvtx <= ME_OC_MAX;
+    f32 pk[5][4];                               /* the planes in the stream's s16 units (k folded in) */
+    for (int q = 0; q < 5; q++) { for (int a = 0; a < 3; a++) pk[q][a] = pl[q][a] * k; pk[q][3] = pl[q][3]; }
+    const f32 a0 = pk[0][0], b0 = pk[0][1], c0 = pk[0][2], d0 = pk[0][3], a1 = pk[1][0], b1 = pk[1][1], c1 = pk[1][2], d1 = pk[1][3];
+    const f32 a2 = pk[2][0], b2 = pk[2][1], c2 = pk[2][2], d2 = pk[2][3], a3 = pk[3][0], b3 = pk[3][1], c3 = pk[3][2], d3 = pk[3][3];
+    const f32 a4 = pk[4][0], b4 = pk[4][1], c4 = pk[4][2], d4 = pk[4][3];
+#define ME_OC(ps) ({ f32 x_ = (ps)[0], y_ = (ps)[1], z_ = (ps)[2]; union { f32 f; u32 u; } e0, e1, e2, e3, e4; \
+        e0.f = a0 * x_ + b0 * y_ + c0 * z_ + d0; e1.f = a1 * x_ + b1 * y_ + c1 * z_ + d1; \
+        e2.f = a2 * x_ + b2 * y_ + c2 * z_ + d2; e3.f = a3 * x_ + b3 * y_ + c3 * z_ + d3; \
+        e4.f = a4 * x_ + b4 * y_ + c4 * z_ + d4; \
+        (u32)((e0.u >> 31) | (e1.u >> 31) << 1 | (e2.u >> 31) << 2 | (e3.u >> 31) << 3 | (e4.u >> 31) << 4); })
     if (use_oc) {
-        f32 pk[5][4];                           /* the planes in the stream's s16 units (k folded in) */
-        for (int q = 0; q < 5; q++) { for (int a = 0; a < 3; a++) pk[q][a] = pl[q][a] * k; pk[q][3] = pl[q][3]; }
-        const f32 a0 = pk[0][0], b0 = pk[0][1], c0 = pk[0][2], d0 = pk[0][3], a1 = pk[1][0], b1 = pk[1][1], c1 = pk[1][2], d1 = pk[1][3];
-        const f32 a2 = pk[2][0], b2 = pk[2][1], c2 = pk[2][2], d2 = pk[2][3], a3 = pk[3][0], b3 = pk[3][1], c3 = pk[3][2], d3 = pk[3][3];
-        const f32 a4 = pk[4][0], b4 = pk[4][1], c4 = pk[4][2], d4 = pk[4][3];
         const u8 *vp = vb + po;
-        for (u32 v = 0; v < nvtx; v++, vp += vs) {
-            const s16 *ps = (const s16 *)vp;
-            f32 x = ps[0], y = ps[1], z = ps[2];
-            union { f32 f; u32 u; } e0, e1, e2, e3, e4;
-            e0.f = a0 * x + b0 * y + c0 * z + d0; e1.f = a1 * x + b1 * y + c1 * z + d1;
-            e2.f = a2 * x + b2 * y + c2 * z + d2; e3.f = a3 * x + b3 * y + c3 * z + d3;
-            e4.f = a4 * x + b4 * y + c4 * z + d4;
-            oc[v] = (u8)((e0.u >> 31) | (e1.u >> 31) << 1 | (e2.u >> 31) << 2 | (e3.u >> 31) << 3 | (e4.u >> 31) << 4);
-        }
+        for (u32 v = 0; v < nvtx; v++, vp += vs) oc[v] = (u8)ME_OC((const s16 *)vp);
     }
     for (u32 t = 0; t + 2 < ni; t += 3) {
+        u32 o0, o1, o2;
         if (use_oc && ix[t] < nvtx && ix[t + 1] < nvtx && ix[t + 2] < nvtx) {
-            u32 o0 = oc[ix[t]], o1 = oc[ix[t + 1]], o2 = oc[ix[t + 2]];
-            if (o0 & o1 & o2) continue;          /* outside one plane entirely */
-            if (!(o0 | o1 | o2)) { keep[nk++] = ix[t]; keep[nk++] = ix[t + 1]; keep[nk++] = ix[t + 2]; continue; }
+            o0 = oc[ix[t]]; o1 = oc[ix[t + 1]]; o2 = oc[ix[t + 2]];
+        } else {                                /* 2026-12-11: clip cells (nv 0) and stray indices: the same codes inline (pd was 1.4 % on the device) */
+            o0 = ME_OC((const s16 *)(vb + ix[t] * vs + po));
+            o1 = ME_OC((const s16 *)(vb + ix[t + 1] * vs + po));
+            o2 = ME_OC((const s16 *)(vb + ix[t + 2] * vs + po));
         }
+        if (o0 & o1 & o2) continue;              /* outside one plane entirely */
+        if (!(o0 | o1 | o2)) { keep[nk++] = ix[t]; keep[nk++] = ix[t + 1]; keep[nk++] = ix[t + 2]; continue; }
         f32 pp[3][3], d[3][5];
         int bad[5] = {0, 0, 0, 0, 0};
         unsigned outside = 0;
@@ -94,6 +97,9 @@ void me_clip_run(MeClip *c)
         int rej = 0;
         for (int q = 0; q < 5; q++) if (bad[q] == 3) rej = 1;
         if (rej) continue;                      /* outside one plane entirely */
+        for (int q = 0; q < 4 && !rej; q++)
+            if (pd(c->sp[q], pp[0]) < 0.0f && pd(c->sp[q], pp[1]) < 0.0f && pd(c->sp[q], pp[2]) < 0.0f) rej = 1;
+        if (rej) continue;                      /* not on the screen: no cutting, no drawing */
         if (!outside || nn + 18 > c->out_cap) { keep[nk++] = ix[t]; keep[nk++] = ix[t + 1]; keep[nk++] = ix[t + 2]; continue; }
         int cnt = 3, cur = 0;
         for (int a = 0; a < 3; a++) cv_get(&poly[a], vb, ix[t + a], col, nrm, vs, po, k);
@@ -127,6 +133,7 @@ void me_clip_run(MeClip *c)
     }
     c->nk = nk; c->nn = nn; c->use_oc = use_oc;
 }
+#undef ME_OC
 
 /* a clip job: outputs from the list's arena half, then the sublist the CPU's CALL points at. No room: the part is
  * drawn unclipped (as nr_clip_part's caller does when the vertex pool is full). */
@@ -229,6 +236,61 @@ static s32 mix_dec(MeVoiceSt *s, u32 me, u32 loop)
     return y;
 }
 
+/* music (P2): one raw ring entry (left + right VAG frame) decoded into s->buf */
+static void mus_frame(MeMusSt *s, const MeMusIn *in, u32 me)
+{
+    const u8 *e = in->raw + (s->rd & in->mask) * 32;
+    if (me) meCoreDcacheInvalidateRange((void *)((u32)e & ~63u), 64);   /* every entry: the CPU may have filled the other half of the line since */
+    u32 m = e[1], k0 = m & 31, kn = e[17];
+    if (kn > 28) kn = 28;
+    if (m & 0x80) { s->h[0][0] = in->h0[0][0]; s->h[0][1] = in->h0[0][1]; s->h[1][0] = in->h0[1][0]; s->h[1][1] = in->h0[1][1]; }
+    else if (m & 0x40) s->h[0][0] = s->h[0][1] = s->h[1][0] = s->h[1][1] = 0;
+    for (u32 c = 0; c < 2; c++) {
+        const u8 *fr = e + c * 16;
+        s32 sh = 12 - (fr[0] & 15), fl = fr[0] >> 4, s1 = s->h[c][0], s2 = s->h[c][1];
+        if (fl > 4) fl = 0;
+        s32 a = VF0[fl], bb = VF1[fl];
+        s16 *o = s->buf + c;
+        for (u32 k = 0; k < 28; k++) {
+            u32 b = fr[2 + (k >> 1)];
+            s32 nib = (s32)((k & 1) ? b >> 4 : b & 15);
+            s32 y = ((a * s1 + bb * s2 + 32) >> 6) + ((((nib ^ 8) - 8) << 12) >> (12 - sh));
+            y = y > 32767 ? 32767 : y < -32768 ? -32768 : y;
+            s2 = s1; s1 = y;
+            if (k >= k0 && k < kn) { *o = (s16)y; o += 2; }
+        }
+        s->h[c][0] = s1; s->h[c][1] = s2;
+    }
+    s->nl = kn > k0 ? kn - k0 : 0;
+    s->pl = 0;
+    s->rd++;
+}
+
+static void mus_run(const MeMixJob *j)
+{
+    const u32 n = j->n;
+    for (u32 i = 0; i < j->nmus; i++) {
+        const MeMusIn *in = &j->mus_in[i];
+        MeMusSt *s = &j->mus_st[i];
+        if (s->on != in->on) { s->on = in->on; s->rd = s->played = s->nl = s->pl = 0; s->h[0][0] = s->h[0][1] = s->h[1][0] = s->h[1][1] = 0; }
+        s->miss = 0;
+        if (!in->play) continue;
+        s32 gq = in->g0, dq = (in->g1 - in->g0) / (s32)n;
+        s16 *o = j->out;
+        u32 k = 0;
+        for (; k < n; k++, gq += dq) {
+            while (s->pl >= s->nl && s->rd != in->wr) mus_frame(s, in, j->me);
+            if (s->pl >= s->nl) break;                          /* the ring ran dry */
+            s32 l = o[2 * k] + ((s->buf[2 * s->pl] * gq) >> 15), r = o[2 * k + 1] + ((s->buf[2 * s->pl + 1] * gq) >> 15);
+            o[2 * k] = (s16)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+            o[2 * k + 1] = (s16)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+            s->pl++;
+        }
+        s->played += k;
+        s->miss = n - k;
+    }
+}
+
 #define MIX_BLK 128                             /* stereo frames per pass: the s32 accumulator (1 KB) stays in the cache */
 void me_mix_run(const MeMixJob *j)
 {
@@ -289,13 +351,13 @@ void me_mix_run(const MeMixJob *j)
         }
         s16 *o = j->out + 2 * b0;
         for (u32 k = 0; k < 2 * bn; k++) { s32 x = acc[k]; o[k] = (s16)(x > 32767 ? 32767 : x < -32768 ? -32768 : x); }
-    }
+    }    if (j->nmus) mus_run(j);
 }
 
 /* ---- the ME side ---- */
 static u8 me_oc[ME_OC_MAX] __attribute__((aligned(64)));
 static MeCV me_poly[20] __attribute__((aligned(64)));
-static u32 me_cursor[2];
+static u32 me_cursor[16] __attribute__((aligned(64)));   /* [0..1] used; a whole cache line (2026-12-06): as u32[2] it shared a line with CPU globals (me_mode, me_st_tris): the ME's write-back of that line put stale CPU values back (OSD tris grew to 200k/frame) and the CPU's could rewind the ME's arena cursor */
 #define ME_JOBS_PER_TASK 3                      /* ~0.25 ms each: the firmware's SAS/ATRAC calls wait for the task */
 
 static inline void inv(const void *p, u32 n) { if (n) meCoreDcacheInvalidateRange((void *)((u32)p & ~63u), (((u32)p & 63u) + n + 63u) & ~63u); }
@@ -312,6 +374,12 @@ static int me_job_ok(const MeCtl *ctl, const MeJob *j)
 {
     if (j->kind == ME_JOB_CLIP)
         return j->list < 2 && me_addr_ok(j->sub, ME_SUB_WORDS * 4) && me_addr_ok(ctl->arena[j->list], ME_ARENA);
+    if (j->kind == ME_JOB_SAT)
+        return me_addr_ok(j->sat, sizeof *j->sat) && !((u32)j->sat & 63);
+    if (j->kind == ME_JOB_OT)
+        return me_addr_ok(j->ot, sizeof *j->ot) && !((u32)j->ot & 63);
+    if (j->kind == ME_JOB_ROUTE)
+        return me_addr_ok(j->route, sizeof *j->route) && !((u32)j->route & 63);
     if (j->kind == ME_JOB_OCCL) return me_addr_ok(j->o.dst, OCCL_PYR) && me_addr_ok(j->o.done, 4);
     if (j->kind == ME_JOB_BONE_PROBE || j->kind == ME_JOB_BLEND_PROBE)
         return j->bones.count <= 4096 && me_addr_ok(j->bones.words, j->bones.count * sizeof *j->bones.words);
@@ -320,29 +388,50 @@ static int me_job_ok(const MeCtl *ctl, const MeJob *j)
 
 /* one pass over the mixer request and up to max ring jobs; 1 when it did any work. The MIST task (me_task) and the
  * reset-vector worker (me_worker_loop, the default) share it. */
-static int me_pass(MeCtl *ctl, int max)
+/* the sound mix request: served when pending (the audio thread sleeps on it). 1 when it mixed. */
+static int me_pass_mix(MeCtl *ctl)
 {
     int did = 0;
-    inv(ctl, sizeof *ctl);
     MeMix *mx = ctl->mix;
     if (mx) {                                   /* the sound mix first: the audio thread waits for it */
         inv(mx, sizeof *mx);
-        if (mx->req != mx->done && !(me_addr_ok(mx->job.out, mx->job.n * 4) && me_addr_ok(mx->job.st, mx->job.nv * sizeof *mx->job.st))) {
+        if (mx->req != mx->done && !(me_addr_ok(mx->job.out, mx->job.n * 4) && me_addr_ok(mx->job.st, mx->job.nv * sizeof *mx->job.st)
+                                     && (!mx->job.nmus || me_addr_ok(mx->job.mus_st, mx->job.nmus * sizeof *mx->job.mus_st)))) {
             ctl->bad++; mx->done = mx->req; wb((const void *)&mx->done, 64);   /* bad mix request: served empty, the CPU's timeout path does not fire */
         } else if (mx->req != mx->done) {
             const MeMixJob *mj = &mx->job;
             inv(mj->in, mj->nv * sizeof *mj->in);
             inv(mj->st, mj->nv * sizeof *mj->st);
+            inv(mj->mus_in, mj->nmus * sizeof *mj->mus_in);
+            inv(mj->mus_st, mj->nmus * sizeof *mj->mus_st);
             me_mix_run(mj);
             wb(mj->st, mj->nv * sizeof *mj->st);
+            wb(mj->mus_st, mj->nmus * sizeof *mj->mus_st);
             wb(mj->out, mj->n * 4);
             mx->done = mx->req;
             wb((const void *)&mx->done, 64);
+            ctl->mixes++;
             did = 1;
         }
     }
+    return did;
+}
+
+static int me_pass(MeCtl *ctl, int max)
+{
+    inv(ctl, sizeof *ctl);
+    int did = me_pass_mix(ctl);
     u32 rd = ctl->rd, wr = ctl->wr;
     for (int n = 0; rd != wr && n < max; n++) {
+        /* meoff round 2 (2026-12-15): the mix request between two jobs too, not only before a batch (a 16-job clip burst
+         * held the audio thread for the whole batch). ME_CTL_MIX_BATCH (meoff 0x1): the old order. */
+        if (n && !(ctl->flags & ME_CTL_MIX_BATCH)) {
+            MeMix *mx = ctl->mix;
+            if (mx) {
+                inv(mx, sizeof *mx);
+                if (mx->req != mx->done && me_pass_mix(ctl)) ctl->mix_between++;
+            }
+        }
         did = 1;
         MeJob *j = &ctl->jobs[rd % ME_RING];
         inv(j, sizeof *j);
@@ -359,6 +448,47 @@ static int me_pass(MeCtl *ctl, int max)
             if (c->out) wb(c->out, c->nn * (u32)c->vs);
             wb(j->sub, ME_SUB_WORDS * 4);
             wb(j, sizeof *j);
+        } else if (j->kind == ME_JOB_SAT) {
+            MeSatBatch *batch = j->sat;
+            inv(batch, offsetof(MeSatBatch, node));
+            if (batch->nodeCount <= SAT_BATCH_NODES && batch->regionCount <= SAT_BATCH_REGIONS) {
+                inv(batch->node, batch->nodeCount * sizeof *batch->node);
+                for (u32 i = 0; i < batch->regionCount; ++i)
+                    me_sat_candidates(batch, i);
+                wb(batch->next, batch->regionCount * sizeof *batch->next);
+                __asm__ volatile ("sync" ::: "memory");
+                batch->done = batch->ticket;
+                wb(&batch->done, 64);
+            } else {
+                ctl->bad++;
+            }
+        } else if (j->kind == ME_JOB_OT) {
+            MeOtBatch *batch = j->ot;
+            inv(batch, sizeof *batch);
+            if (batch->count <= OT_BATCH_MAX && batch->bucketCount > 0 && batch->bucketCount < OT_BATCH_CULLED) {
+                for (u32 i = 0; i < batch->count; ++i)
+                    batch->bucket[i] = me_ot_bucket(batch, i);
+                wb(batch->bucket, sizeof batch->bucket);
+                __asm__ volatile ("sync" ::: "memory");
+                batch->done = batch->ticket;
+                wb(&batch->done, 64);
+            } else {
+                ctl->bad++;
+            }
+        } else if (j->kind == ME_JOB_ROUTE) {
+            MeRouteBatch *batch = j->route;
+            inv(batch, sizeof *batch);
+            if (batch->pointCount <= ROUTE_BATCH_POINTS && batch->queryCount <= ROUTE_BATCH_QUERIES) {
+                for (u32 i = 0; i < batch->queryCount; ++i) {
+                    me_route_rank(batch->points, batch->pointCount, &batch->queries[i], batch->result[i]);
+                }
+                wb(batch->result, sizeof batch->result);
+                __asm__ volatile ("sync" ::: "memory");
+                batch->done = batch->ticket;
+                wb(&batch->done, 64);
+            } else {
+                ctl->bad++;
+            }
         } else if (j->kind == ME_JOB_OCCL) {
             inv(j->o.src, OCCL_W * OCCL_H * 4);
             me_occl_run(&j->o);
@@ -405,10 +535,15 @@ MIST_TASK(me_task, index, param, {
  * program: no trigger, no CPU thread. It polls the ring and the mixer request until ctl->quit. */
 void me_worker_loop(MeCtl *ctl)
 {
+    u32 idle = 0;
     for (;;) {
         if (!me_pass(ctl, 1 << 30)) {
             if (ctl->quit) break;                       /* inv in me_pass read it fresh */
             for (volatile int i = 0; i < 400; i++) {}   /* ~2 us idle: fewer bus reads while the ring is empty */
+            if ((++idle & 63) == 0) {                   /* ME load probe (round 2): the CPU logs passes per second */
+                ctl->idle = idle;
+                wb((const void *)&ctl->rd, 64);
+            }
         } else {
             ctl->ntask++;
             wb((const void *)&ctl->rd, 64);

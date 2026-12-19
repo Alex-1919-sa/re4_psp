@@ -30,7 +30,22 @@ typedef struct NrMesh {
     u32 *billboard_state[2];                   /* texture lists for the mesh billboard and crown */
     u32 billboard_tris;                         /* far LOD triangles behind a whole-model billboard */
     u32 k2;                                     /* model content key (trisdump.txt) */
+    u8 dxt;                                     /* a part binds a DXT texture: the next CLUT load needs ge_clut_pre (nr_state_call) */
+    /* rigid: the part boxes packed in one array (2026-12-06): the part loop read them through m->ent[i]->h, two dependent
+     * cache misses per part (device cpusamp: those two loads ~0.5 ms a frame in r101). skip = no entry (ent[i] NULL) */
+    struct NrPBox { s16 bmin[3], bmax[3]; u8 small, skip; u16 pad; } *pbox;
 } NrMesh;
+
+/* 2026-12-19 (r50d candle glow in wrong colours, PSP only): the DXT -> CLUT reset (gx.c ge_clut_pre) was recorded into a fragment only
+ * when a DXT texture happened to be bound while recording; replayed in another order it was missing. Now fragments never hold it:
+ * the mesh draw does it before, the few meshes with a DXT part before every state list and for the next draw after them. */
+static int nr_cur_dxt;
+static inline void nr_state_call(const void *list)
+{
+    ge_clut_pre();
+    sceGuCallList(list);
+    ge_tex_dxt = nr_cur_dxt;
+}
 
 #define NR_HASH 256
 static NrMesh *nr_tab[NR_HASH];
@@ -45,6 +60,7 @@ static int nr_cm;                               /* nr_draw left the GE's colour 
 static u32 nr_vc_plain, nr_vc_col, nr_trim_n, nr_trim_saved;              /* entry bytes of meshes drawn plain / with vertex colours (memory study 2026-11-19) */
 static int nr_nodraw;                           /* nr_part: texture state only (the clipper draws the part itself) */
 static u32 nr_clip_parts, nr_clip_tris, nr_clip_new, nr_clip_verts, nr_clip_idx;
+static u32 nr_ck_in, nr_ck_clip, nr_ck_out;   /* cliptab.py cells per log period: drawn whole, clipped, skipped */
 static u32 nr_clip_state_saved;
 static int nr_clip_state_reuse;                 /* nrclipstate.txt: skip repeated exact texture-state lists in clipped part runs */
 
@@ -58,6 +74,7 @@ static u32 nr_lv_draw[NR_LV], nr_lv_tris[NR_LV], nr_lv_own[NR_LV];   /* level pr
 static int nr_packet_mode;
 static u32 nr_bb_fast_frame = ~0u, nr_bb_texlist_frame = ~0u;
 static u32 nr_packet_bytes, nr_packet_hits, nr_packet_parts, nr_packet_bad;
+static u32 nr_bmask_parts[2];                 /* part loop: parts tested / plane tests the model box made unnecessary */
 #define NR_PACKET_BUDGET (64u * 1024u)
 
 static void nr_flush(void)                      /* room change / sidecar entries freed: the lists point into them */
@@ -74,7 +91,7 @@ static void nr_flush(void)                      /* room change / sidecar entries
             for (int l = 0; l < NR_LV; ++l) free_late(m->packet[l].list);
             free_late(m->billboard_state[0]); free_late(m->billboard_state[1]);
             free_late(m->bb); free_late(m->crown);
-            free(m->sfrag); free(m->frag); free(m->ent); free(m->ptri); free(m->draw); free(m->state_id); free(m); m = n;
+            free(m->sfrag); free(m->frag); free(m->ent); free(m->ptri); free(m->draw); free(m->state_id); free(m->pbox); free(m); m = n;
         }
         nr_tab[i] = 0;
     }
@@ -89,16 +106,22 @@ int nr_enabled(void)
             lf = st_frames;
             glue_log("nr: per 120 frames: %u instances (%u culled, %u small, %u skinned), %u tris/frame; meshes built %u, refused %u; fallbacks:", nr_inst, nr_culled, nr_small, nr_skinned, nr_frame_tris / 120, nr_built, nr_badn);
             for (int i = 0; i < 32; i++) if (nr_why[i]) glue_log(" %d:%u", i, nr_why[i]);
+            glue_log(" | tex psm:nomip/mip");
+            for (int i = 0; i < 16; i++) if (tex_census[i][0] | tex_census[i][1]) glue_log(" %d:%u/%u", i, tex_census[i][0], tex_census[i][1]);
             glue_log(" | shadow quads %u (no texture %u) |", nr_shadow_n, nr_shadow_miss); nr_shadow_n = nr_shadow_miss = 0;
             glue_log(" | budget scale %.2f over %u peak %u | fog %d %.0f..%.0f col %06x far %.0f/%.0f lod %.0f |", nr_far_scale, nr_budget_over, nr_budget_peak, fog_on, fog_s, fog_e, (unsigned)fog_col, dl_far, dl_far_prop, dl_lod_dist); nr_budget_over = nr_budget_peak = 0;
             nr_clip_tris += me_st_kept; nr_clip_new += me_st_new; me_st_kept = me_st_new = 0;
-            glue_log(" | clip %u parts %u kept %u new tris, %u verts %u idx tested, %u state calls saved |", nr_clip_parts, nr_clip_tris, nr_clip_new, nr_clip_verts, nr_clip_idx, nr_clip_state_saved); nr_clip_parts = nr_clip_tris = nr_clip_new = nr_clip_verts = nr_clip_idx = nr_clip_state_saved = 0;
+            glue_log(" | clip %u parts %u kept %u new tris, %u verts %u idx tested, %u state calls saved | cells in %u clip %u out %u |", nr_clip_parts, nr_clip_tris, nr_clip_new, nr_clip_verts, nr_clip_idx, nr_clip_state_saved, nr_ck_in, nr_ck_clip, nr_ck_out); nr_clip_parts = nr_clip_tris = nr_clip_new = nr_clip_verts = nr_clip_idx = nr_clip_state_saved = 0; nr_ck_in = nr_ck_clip = nr_ck_out = 0;
             glue_log(" vc plain %u KB col %u KB, trimmed %u entries %u KB |", nr_vc_plain >> 10, nr_vc_col >> 10, nr_trim_n, nr_trim_saved >> 10);
+            if (st_near_frames) glue_log(" near clip: %u frames, %u draws |", st_near_frames, st_near_draws);
+            st_near_frames = st_near_draws = 0;
             glue_log(" billboards %u draws in %u queue runs (%u tris/frame replaced, %u as mesh), density drops %u, keep %u%%, %u meshes %u KB | crowns %u draws, %u far as full mesh, %u meshes |", nr_bb_draws, nr_bbq_runs, nr_bb_saved / 120, nr_bb_near, nr_bb_density_drop, nr_bb_density_keep, nr_bb_n, nr_bb_bytes >> 10, nr_cr_draws, nr_cr_near, nr_cr_n); nr_bb_draws = nr_bb_saved = nr_bb_near = nr_cr_draws = nr_cr_near = nr_bbq_runs = nr_bb_density_drop = 0;
             glue_log(" lv draws %u/%u/%u own %u/%u tris/frame %u/%u/%u lod2 %.0f |", nr_lv_draw[0], nr_lv_draw[1], nr_lv_draw[2], nr_lv_own[1], nr_lv_own[2],
                      nr_lv_tris[0] / 120, nr_lv_tris[1] / 120, nr_lv_tris[2] / 120, dl_lod2_dist);
             memset(nr_lv_draw, 0, sizeof nr_lv_draw); memset(nr_lv_tris, 0, sizeof nr_lv_tris); memset(nr_lv_own, 0, sizeof nr_lv_own);
             glue_log(" built: %u verts, %u list idx, %u strip idx; persistent transfers %u\n", nr_snv, nr_sni, nr_sns, nr_upload_cmds);
+            glue_log("nr bmask: parts/frame %u, tests skipped/frame %u of 6 each\n", nr_bmask_parts[0] / 120, nr_bmask_parts[1] / 120);
+            nr_bmask_parts[0] = nr_bmask_parts[1] = 0;
             if (nr_packet_mode) {
                 glue_log("nr packet: %u models, %u parts, %u mismatches, %u bytes\n",
                          nr_packet_hits, nr_packet_parts, nr_packet_bad, nr_packet_bytes);
@@ -169,6 +192,7 @@ static DlEnt *dl_twin(DlEnt *e)
 }
 
 /* one part into the open call list; 0 = cannot be drawn natively */
+#define FRAG_WORDS 4200                         /* nr_frag: texture state + one PRIM word per strip (strips.py: at most 4000) */
 static int nr_part(NrMesh *m, const u8 *part, int far, u32 *bytes, u32 *tris, int s16uv, const DlEnt **skin_e, int skin)
 {
     const u8 *dl = part + 0x20;
@@ -185,7 +209,7 @@ static int nr_part(NrMesh *m, const u8 *part, int far, u32 *bytes, u32 *tris, in
     if (!h->ni) return 1;
     if (!skin && e->compact) { if (!(e = dl_twin(e))) { nr_why[25]++; return 0; } h = e->h; }   /* a GE-skinned sidecar entry of a rigid (be_flag 0x4000) model: the full arrays again */
     if (skin ? !e->sk || e->btex : e->compact || e->btex) { nr_why[25]++; return 0; }
-    if (!skin && h->col && !e->lit && !e->trimmed) {                    /* the game's prelit colours, once (as dl_draw) */
+    if (!skin && h->col && !e->lit && !e->trimmed && !e->scn) {                    /* the game's prelit colours, once (as dl_draw) */
         const u8 *ac = *(const u8 *const *)(m->d + 0x0C);
         int vcs = vsz(1, h->flags & 1);
         u8 *o = (u8 *)e->vb + 4;
@@ -204,7 +228,9 @@ static int nr_part(NrMesh *m, const u8 *part, int far, u32 *bytes, u32 *tris, in
     if ((gem == 7 || gem == 3) && ge_fixed) { sceGuDisable(GU_TEXTURE_2D); sceGuDisable(GU_ALPHA_TEST); goto notex; }   /* gecycle 7: no texture state, untextured (GE split probe) */
     bound_mf = 0;
     if (flag & 4) {
-        if (!nr_texobj(ap, m->tpl, m->atpl, at, s16uv) || !tex_bind_pair(tp, ap)) { nr_why[27]++; return 0; }
+        /* PS2 rooms keep the alpha in the colour texture and `at` names an unrelated texture (2026-12-04): no pair, so
+           the colour texture alone, alpha tested on its own alpha */
+        if (!(nr_texobj(ap, m->tpl, m->atpl, at, s16uv) && tex_bind_pair(tp, ap)) && !tex_bind_native(tp)) { nr_why[27]++; return 0; }
         sceGuEnable(GU_ALPHA_TEST);
         sceGuAlphaFunc(GU_GREATER, part[0x14], 0xFF);
     } else {
@@ -233,19 +259,28 @@ notex:
     /* vertices: the entry's buffer (coloured models: with the colours), strip when shorter than the list */
     int col = h->col, nrm = h->flags & 1;
     int vt = GU_TEXTURE_16BIT | (nrm ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D | (col ? GU_COLOR_8888 : 0);
+    int sl = far && e->idx_lod;
     const u16 *ix = e->idx, *st = e->strip;
     u32 ni = h->ni, ns = e->ns;
-    if (far && e->idx_lod) { ix = e->idx_lod; ni = h->ni_lod; st = e->strip_lod; ns = e->ns_lod; }
+    if (sl) { ix = e->idx_lod; ni = h->ni_lod; st = e->strip_lod; ns = e->ns_lod; }
     if (e->trimmed) {                           /* dl_trim: only the unindexed streams are left (drawn plain) */
         int k = far;                            /* unv[1] / unv[2] fall back to the level before */
         vt = GU_TEXTURE_16BIT | (e->unvs == 14 ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT | GU_TRANSFORM_3D;
-        if (!nr_nodraw && !(gem == 2 && ge_fixed)) sceGuDrawArray(e->unprim[k], vt, e->unc[k], 0, e->unv[k]), *bytes += e->unc[k] * ge_fetch_bytes(vt);
+        if (!nr_nodraw && !(gem == 2 && ge_fixed)) sceGuDrawArray(wire_on ? GU_LINE_STRIP : e->unprim[k], vt, e->unc[k], 0, e->unv[k]), *bytes += e->unc[k] * ge_fetch_bytes(vt);
         col = 0; nrm = e->unvs == 14;
     }
     else if (nr_nodraw) ;
     else if (gem == 2 && ge_fixed) ;            /* gecycle 2: no rigid draws */
-    else if (st && ns < ni) sceGuDrawArray(GU_TRIANGLE_STRIP, vt, ns, st, e->vb), *bytes += ns * ge_fetch_bytes(vt);
-    else sceGuDrawArray(GU_TRIANGLES, vt, ni, ix, e->vb), *bytes += ni * ge_fetch_bytes(vt);
+    else if (e->scn) {                          /* strips.py scenery: separate strips, then the single triangles, all sequential; the GE reads on after a PRIM */
+        const u16 *c = e->scn_cnt[sl];
+        u32 k = e->scn_prims[sl] & 0xFFFF, sg = e->scn_prims[sl] >> 16, n = sg;
+        sceGuDrawArray(wire_on ? GU_LINE_STRIP : k ? GU_TRIANGLE_STRIP : GU_TRIANGLES, vt & ~GU_INDEX_16BIT, k ? c[0] : sg, 0, sl ? e->vb_lod : e->vb);
+        for (u32 q = 0; q < k; q++) { n += c[q]; if (q) sceGuSendCommandi(4, (wire_on ? GU_LINE_STRIP : GU_TRIANGLE_STRIP) << 16 | c[q]); }
+        if (k && sg) sceGuSendCommandi(4, (wire_on ? GU_LINE_STRIP : GU_TRIANGLES) << 16 | sg);
+        *bytes += n * ge_fetch_bytes(vt & ~GU_INDEX_16BIT);
+    }
+    else if (st && ns < ni) sceGuDrawArray(wire_on ? GU_LINE_STRIP : GU_TRIANGLE_STRIP, vt, ns, st, e->vb), *bytes += ns * ge_fetch_bytes(vt);
+    else sceGuDrawArray(wire_on ? GU_LINE_STRIP : GU_TRIANGLES, vt, ni, ix, e->vb), *bytes += ni * ge_fetch_bytes(vt);
     *tris += ni / 3;
     if (m->frac != h->frac && m->box.nv) { nr_why[29]++; return 0; }   /* one model matrix for all parts */
     m->frac = h->frac; m->col |= col; m->nrm |= nrm;
@@ -261,18 +296,24 @@ notex:
 /* one GE fragment (CALL list ending in RET) for a part; 0 = cannot. empty: 1 with *out 0 */
 static int nr_frag(NrMesh *m, const u8 *part, int far, int skin, int s16uv, u32 **out, u32 *tris, const DlEnt **e)
 {
-    u32 cap = 96, *buf = memalign(64, cap * 4), bytes = 0;
+    static u32 scratch[FRAG_WORDS] __attribute__((aligned(64)));
+    u32 cap = FRAG_WORDS, *buf = scratch, bytes = 0;
     *out = 0; *e = 0; *tris = 0;
-    if (!buf) return 0;
     sceKernelDcacheWritebackInvalidateRange(buf, cap * 4);   /* libgu writes the list through the uncached address */
     sceGuStart(GU_CALL, buf);
+    int outer_dxt = ge_tex_dxt;
+    ge_tex_dxt = 0;
     int ok = nr_part(m, part, far, &bytes, tris, s16uv, e, skin);
+    m->dxt |= ge_tex_dxt; ge_tex_dxt = outer_dxt;   /* recorded, not executed */
     u32 used = (u32)sceGuCheckList() + 16;      /* bytes written (an offset), the RET to come */
     sceGuFinish();
     for (u32 *p = buf; (*p >> 24) != 0x0B; p++) if ((*p >> 24) == 0xEA) nr_upload_cmds++;
     ge_clut = 0;
-    if (!ok || used > cap * 4) { free(buf); if (ok) nr_why[30]++; return 0; }
-    if (!*e) { free(buf); return 1; }           /* an empty part */
+    if (!ok || used > cap * 4) { if (ok) nr_why[30]++; return 0; }
+    if (!*e) return 1;                          /* an empty part */
+    if (!(buf = memalign(64, (used + 63) & ~63u))) return 0;
+    memcpy(buf, (void *)((u32)scratch | 0x40000000u), used);
+    sceKernelDcacheWritebackInvalidateRange(buf, (used + 63) & ~63u);   /* later read and patched through the uncached address */
     *out = buf;
     return 1;
 }
@@ -334,6 +375,17 @@ static int nr_build_frags(NrMesh *m)
             }
         }
     }
+    if (!m->skin && (m->pbox = memalign(64, np * sizeof *m->pbox))) {
+        for (u32 i = 0; i < np; i++) {
+            struct NrPBox *b = &m->pbox[i];
+            const DlEnt *e = m->ent[i];
+            b->skip = !e;
+            if (!e) continue;
+            memcpy(b->bmin, e->h->bmin, sizeof b->bmin);
+            memcpy(b->bmax, e->h->bmax, sizeof b->bmax);
+            b->small = e->h->small & 1;           /* bit 1: cliptab.py cell table */
+        }
+    }
     return 1;
 }
 
@@ -341,8 +393,8 @@ static int nr_build_frags(NrMesh *m)
  * directions seen on the walks through the room; bbbake.py: LOD tool bake, T4 atlas) closest to the camera direction. */
 #define BB_K1 0xB111B0A2u
 #define CROWN_K1 0xB111B0A3u
-#define BB_PX 160.0f                            /* (user 2026-11-21: was 192, swapped in too early) switch when the model is under this many pixels (32-texel cells) */
-#define BB_MIN 3600.0f                          /* (was 3000) and never nearer than this (mm, the view study's range) */
+#define BB_PX 64.0f                             /* (user 2026-12-19: was 160, swapped in too close) switch when the model is under this many pixels: the 64-texel cell then is never magnified */
+#define BB_MIN 10000.0f                         /* (was 3600) and never nearer than this (mm, viewpaths.py BB_MIN: no view was baked for less) */
 /* bbdensity.txt: keep percentage of far static billboards, selected by world transform + model key. */
 static u32 nr_bb_density_hash(const NrMesh *m, const f32 pm[3][4])
 {
@@ -397,9 +449,9 @@ static int nr_bb_far(const NrMesh *m, const f32 mv[3][4], f32 depth)   /* under 
 }
 static inline void nr_bb_texture_state(const void *clut, const void *tex, u32 w, u32 hh)
 {
-    sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
+    ge_clut_pre(); sceGuClutMode(GU_PSM_8888, 0, 0xFF, 0);
     sceGuClutLoad(2, clut);
-    sceGuTexMode(GU_PSM_T4, 0, 0, 0);
+    ge_tex_mode(GU_PSM_T4, 0, 0);
     sceGuTexImage(0, w, hh, w, tex);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
@@ -416,17 +468,21 @@ static __attribute__((noinline)) void nr_bb_texture_list(u32 **cached, const voi
             return;
         }
         sceKernelDcacheWritebackInvalidateRange(list, 256);
+        int outer_dxt = ge_tex_dxt;
+        ge_tex_dxt = 0;
         sceGuStart(GU_CALL, list);
         nr_bb_texture_state(clut, tex, w, hh);
         sceGuFinish();
+        ge_tex_dxt = outer_dxt;
         *cached = list;
     }
+    ge_clut_pre();
     sceGuCallList(*cached);
 }
 
 static u32 nr_bb_col(NrMesh *m, int vcol, u32 color, f32 s)   /* the billboard's colour: needs the model's lights (lights_select) */
 {
-    if (vcol) return 0xFFFFFFFFu;               /* baked with the vertex colours */
+    if (vcol) return (m->col & 2) && re4_bake_l > 0.0f && re4_bake_l < 0.999f ? col_mul(0xFFFFFFFFu, re4_bake_l) : 0xFFFFFFFFu;   /* baked with the vertex colours (PS2 baked: x the cut's factor, doubled) */
     /* ambient + 0.7 x the lights at the model (the old rigid shortcut) */
     int nsel = m->nrm && chan_light[0] ? lights_select(&m->box) : 0, a[3] = {ambc[0].r, ambc[0].g, ambc[0].b};
     for (int j = 0; j < nsel; j++) {
@@ -454,7 +510,7 @@ static __attribute__((noinline)) void nr_bb_draw2(NrMesh *m, const u8 *b, const 
         ge_lit_off();
         sceGuEnable(GU_TEXTURE_2D);
         sceGuEnable(GU_ALPHA_TEST);
-        sceGuAlphaFunc(GU_GREATER, 0x80, 0xFF);
+        sceGuAlphaFunc(GU_GREATER, 0x14, 0xFF);   /* coverage alpha, blended (bbbake.py ALPHA_MIN) */
         sceGuDisable(GU_CULL_FACE);
         if (gx_state_groups) st_cull_dirty = 1;
         else st_shadow_ok = 0;
@@ -505,11 +561,13 @@ static void nr_bb_draw(NrMesh *m, const u8 *b, const f32 mv[3][4], int vcol, u32
 
 /* Billboard queue (2026-11-27): the far billboards of opaque models (blend 0) are queued by nr_draw with their colour (the model's
  * lights are current then) and drawn in one loop (nr_bb_flush): no per-draw front end, the billboard code stays in the I-cache.
- * Blend mode 0 is src-alpha blending (soft edges), so the draw order must stay: the queue is drawn before any other nr_draw and at
- * the run's end (nr_shadow_flush, before the foot shadows as before); only runs of consecutive billboards are batched.
+ * 2026-12-19: their soft edges blend and write depth, so everything solid behind must be drawn first (else a fringe of the sky stays
+ * around them: r109's posts, user "ghosting"). The queue waits until a blended or depthless draw, an immediate draw or the run's end
+ * (nr_shadow_flush) and is drawn far to near. Crowns (twigs of a nearer mesh) go through it too.
  * r2off bit 0x20000: drawn in place (old). */
 #define NR_BBQ 96
-static struct { NrMesh *m; const f32 (*v)[4]; f32 pm[3][4], mv[3][4]; u32 col; u8 x2, best; s8 z; } nr_bbq[NR_BBQ];
+static struct { NrMesh *m; const u8 *b; const f32 (*v)[4]; f32 pm[3][4], mv[3][4], depth; u32 col; u8 x2, best; s8 z; } nr_bbq[NR_BBQ];
+static f32 nr_c_depth;
 static int nr_bbq_n;
 static void nr_bb_flush(void)
 {
@@ -518,28 +576,34 @@ static void nr_bb_flush(void)
     int n = nr_bbq_n, z = -100, zc = nms_z, cc = nms_cull, bc = nms_blend, nat = nr_state_native;
     NrBillboardState state = {0};
     nr_bbq_n = 0;
+    u8 ord[NR_BBQ];                             /* far to near */
+    for (int i = 0; i < n; i++) {
+        int j = i;
+        for (; j > 0 && nr_bbq[ord[j - 1]].depth < nr_bbq[i].depth; j--) ord[j] = ord[j - 1];
+        ord[j] = (u8)i;
+    }
     frame_begin(); imm_leave();
     for (int i = 0; i < n; i++) {
-        NrMesh *m = nr_bbq[i].m;
-        if (nr_bbq[i].z != z) { z = nr_bbq[i].z; nr_model_state(z, 0, 0); state.blob = NULL; }
+        NrMesh *m = nr_bbq[ord[i]].m;
+        if (nr_bbq[ord[i]].z != z) { z = nr_bbq[ord[i]].z; nr_model_state(z, 0, 0); state.blob = NULL; }
         if (proj_dirty | vp_dirty) apply_view_slow();
         /* Interior draws sharing a camera only need a new GU_MODEL. The
          * first and last full loads establish and restore the matrix shadows. */
-        if (nr_bb_run_state >= 2 && i > 0 && i + 1 < n && nr_bbq[i].v == nr_bbq[i - 1].v) {
+        if (nr_bb_run_state >= 2 && i > 0 && i + 1 < n && nr_bbq[ord[i]].v == nr_bbq[ord[i - 1]].v) {
             ScePspFMatrix4 model;
-            dl_model_matrix(&model, split_now() ? nr_bbq[i].pm : nr_bbq[i].mv,
+            dl_model_matrix(&model, split_now() ? nr_bbq[ord[i]].pm : nr_bbq[ord[i]].mv,
                             power_of_two(15 - m->frac));
-            sceGuSetMatrix(GU_MODEL, &model);
+            ge_matrix43(0x3A, GU_MODEL, &model);
             model_shadow_ok = 0;
         } else {
-            glue_gx_view_model(nr_bbq[i].v, nr_bbq[i].pm);
-            GXLoadPosMtxImm(nr_bbq[i].mv, 0);
+            glue_gx_view_model(nr_bbq[ord[i]].v, nr_bbq[ord[i]].pm);
+            GXLoadPosMtxImm(nr_bbq[ord[i]].mv, 0);
             GXSetCurrentMtx(0);
             dl_matrices(m->frac);
         }
-        nr_bb_best = nr_bbq[i].best;
+        nr_bb_best = nr_bbq[ord[i]].best;
         gsig_kind(1);
-        nr_bb_draw2(m, m->bb, nr_bbq[i].mv, nr_bbq[i].col, nr_bbq[i].x2, nr_bb_run_state ? &state : NULL);
+        nr_bb_draw2(m, nr_bbq[ord[i]].b, nr_bbq[ord[i]].mv, nr_bbq[ord[i]].col, nr_bbq[ord[i]].x2, nr_bb_run_state ? &state : NULL);
         if (!nr_bb_run_state || i + 1 == n) {
             sceGuDisable(GU_ALPHA_TEST);
             nr_forget();
@@ -549,6 +613,14 @@ static void nr_bb_flush(void)
     }
     if (nat) nr_model_state(zc, cc, bc);       /* mid-model (a blended draw follows): the model's own state again */
     else nr_model_done();
+}
+
+static void nr_bb_queue(NrMesh *m, const u8 *b, const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], u32 col, int x2, int view)
+{
+    if (nr_bbq_n == NR_BBQ) nr_bb_flush();
+    typeof(nr_bbq[0]) *q = &nr_bbq[nr_bbq_n++];
+    q->m = m; q->b = b; q->v = v; memcpy(q->pm, pm, sizeof q->pm); memcpy(q->mv, mv, sizeof q->mv);
+    q->depth = nr_c_depth; q->col = col; q->x2 = (u8)x2; q->best = (u8)view; q->z = 0;
 }
 
 static NrMesh *nr_mesh(const void *d, const void *tpl, const void *atpl, int skin)
@@ -612,7 +684,7 @@ int nr_dyn(const void *d, const void *tpl, const void *atpl, const void *pos, co
     if (!m) return 0;
     for (u32 i = 0; i < m->np; i++) {
         const DlEnt *e = m->ent[i];
-        if (e && (e->unv[0] || !e->pidx || (e->h->col && !e->vb_plain))) return 0;
+        if (e && (e->scn || e->unv[0] || !e->pidx || (e->h->col && !e->vb_plain))) return 0;
     }
     for (u32 i = 0; i < m->np; i++) {
         const DlEnt *e = m->ent[i];
@@ -680,6 +752,14 @@ static void nr_budget_frame(void)
      * everything); the budget scale only moves the far-list switch (dl_lod_dist) nearer: far parts draw their low list.
      * Tried the game's own far plane (VIEW::setFarPlane, village 70 m): 1 instance a frame fewer, no gain. */
     f32 far = fog_on && fog_e > 0.0f ? fog_e : 1e9f;
+    static f32 scenery_boot = -1.0f;
+    if (scenery_boot < 0.0f) scenery_boot = glue_scenery_far;
+    if (re4_w1_on && !(re4_worldoff & 2) && fog_on && far > re4_w1_far) {
+        /* W1 (2026-12-14): draw distance cut to re4_w1_far under fog (fog_fit ends the fog there); the game's scenery models
+         * (trans.cpp kindid 2) past it get no batch, lights or draw. No fog (interiors): unchanged. worldoff 2: off */
+        far = re4_w1_far;
+        glue_scenery_far = scenery_boot > 0.0f && scenery_boot < far ? scenery_boot : far;
+    } else glue_scenery_far = scenery_boot;
     dl_far = far;
     dl_far_prop = far;                          /* small parts too: at 0.75 they vanished before the fog covered them (user, 2026-11-20) */
     f32 lod = nr_lod_base * nr_far_scale;
@@ -788,19 +868,31 @@ static NR_COLD void nr_var_load(void)
  * near plane and the four side planes at NR_GUARD x the view pyramid; whole triangles inside go out as one indexed draw, the
  * clipped ones as new vertices (position, texture coordinate, colour, normal interpolated). */
 #define NR_GUARD 5.0f
+#define NR_GUARD_X 8.0f                         /* 1920 of the 2048 px half window (480 px screen) */
+#define NR_GUARD_Y 14.0f                        /* 1904 of 2048 (272 px screen) */
 #define NR_CLIP_VERTS 3000
 #define NR_OC_MAX 16384                         /* nr_clip_part outcode cache (vertices per entry); larger entries test per triangle */
 
+/* 2026-12-19: the visible screen's side planes (2 % margin). A cell or triangle outside one is never seen: skipped instead of clipped
+ * against the much wider guard band (r102 cut ~2950 new triangles a frame, 0 of 128 cells skipped; the ME needed > 60 ms).
+ * r2off 0x80000000: off */
+static f32 nr_sp[4][4];
 static void nr_guard_planes(f32 pl[5][4])
 {
     const f32 (*m)[4] = posmtx[cur_pnmtx];
     for (int q = 0; q < 4; q++) {
         int axis = q / 2;
-        f32 sign = (q & 1) ? -1.0f : 1.0f, a = sign * proj[axis][axis], b = sign * proj[axis][2] - NR_GUARD;
+        /* 2026-12-11: per axis, near the GE's +-2048 window (x 8 x 240 = 1920 px, y 14 x 136 = 1904 px). At 5 x both
+         * (+-1200 x 680 px) parts that never reach the window were clipped: CPU clip ~15 % of a PS2-data frame on the
+         * device (dev_ab_A_samp: me_clip_run 9.0 %, cv_put 3.1 %). r2off 0x8: 5 x both (old) */
+        f32 g = (re4_r2off & 0x8) ? NR_GUARD : axis ? NR_GUARD_Y : NR_GUARD_X;
+        f32 sign = (q & 1) ? -1.0f : 1.0f, a = sign * proj[axis][axis], b = sign * proj[axis][2] - g;
         for (int k = 0; k < 4; k++) pl[q][k] = a * m[axis][k] + b * m[2][k];
+        f32 bs = sign * proj[axis][2] - ((re4_r2off & 0x80000000u) ? 1000.0f : 1.02f);
+        for (int k = 0; k < 4; k++) nr_sp[q][k] = a * m[axis][k] + bs * m[2][k];
     }
     f32 n = proj[2][3] / (proj[2][2] - 1.0f), f = proj[2][3] / proj[2][2];
-    if ((band_now || band_prev) && n > 0.0f && n < dl_near_min && f > dl_near_min * 2) n = dl_near_min;
+    if ((band_now || band_prev) && n > 0.0f && n < dl_near_min && f > dl_near_min * 2) n = near_draw ? NEAR_Z : dl_near_min;
     for (int k = 0; k < 3; k++) pl[4][k] = -m[2][k];
     pl[4][3] = -m[2][3] - n;
 }
@@ -867,6 +959,75 @@ static int nr_clipbox_masked(const GeHead *h, f32 k, const f32 pl[5][4], unsigne
 }
 
 /* 1 = the part was drawn here (state + draws); 0 = it stays inside the guard band: the caller draws its fragment */
+/* a cliptab.py cell box (s16 sidecar units) against the guard planes (k folded in): 0 inside all, 1 straddles, 2 outside one */
+static inline int nr_cell_class(const s16 *b, const f32 pk[5][4], const f32 sk[4][4])
+{
+    int r = 0;
+    for (int q = 0; q < 4; q++) {               /* outside the visible screen */
+        f32 hi = sk[q][3];
+        for (int a = 0; a < 3; a++) hi += sk[q][a] * b[sk[q][a] > 0.0f ? 3 + a : a];
+        if (hi < 0.0f) return 2;
+    }
+    for (int q = 0; q < 5; q++) {
+        f32 hi = pk[q][3], lo = pk[q][3];
+        for (int a = 0; a < 3; a++) {
+            f32 u = pk[q][a] * b[a], v = pk[q][a] * b[3 + a];
+            if (u > v) { hi += u; lo += v; } else { hi += v; lo += u; }
+        }
+        if (hi < 0.0f) return 2;
+        if (lo < 0.0f) r = 1;
+    }
+    return r;
+}
+static void nr_cell_draw(u32 vt, const u8 *vb, const u16 *ix, u32 n, const void *state, int *ss)
+{
+    if (*ss) { nr_state_call(state); *ss = 0; }
+    gsig_kind(2);
+    sceGuDrawArray(GU_TRIANGLES, vt | GU_INDEX_16BIT, n, ix, vb);
+    st_tris += n / 3;
+}
+/* one clip job (ME, or here when the ring is full); 0: no vertex pool room (the caller draws unclipped) */
+static int nr_clip_emit(MeClip *cc, u32 vt, const u8 *vb, int vs, const void *state, int *ss)
+{
+    MeClip c = *cc;
+    u32 ni = c.ni;
+    int slot;
+    u32 *sub = me_clip_submit(&c, vt, &slot);   /* ME (or inline) job: outputs + sublist in the ME arena */
+    if (sub) {
+        gsig_kind(2);
+        if (*ss) { nr_state_call(state); *ss = 0; }   /* exact command prefix shared with state_id */
+        u32 *f = gu_list->current;              /* the GE must not pass this CALL before the job is done */
+        sceGuCallList(sub);
+        me_commit(slot, f);
+        nr_clip_parts++; nr_clip_verts += c.nv <= NR_OC_MAX ? c.nv : 0; nr_clip_idx += ni;
+        return 1;
+    }
+    u32 need = ((ni * 2 + 15) & ~15u) + ((NR_CLIP_VERTS * vs + 15) & ~15u);
+    if (vp_used + need > VP_CAP) return 0;       /* never the GE list: sceGuGetMemory inside the model's draw hangs the frame */
+    c.keep = ge_vmem(ni * 2);
+    c.out = ge_vmem(NR_CLIP_VERTS * vs);
+    c.out_cap = NR_CLIP_VERTS; c.oc = me_cpu_oc; c.poly = me_cpu_poly;
+    me_clip_run(&c);
+    /* 2026-12-11 (frame plan N1): give back the unused tail of the NR_CLIP_VERTS reservation (c.out is the last ge_vmem).
+     * Without it ~9 CPU clips a frame filled the 256 KB pool (peak 255 KB): later parts drew unclipped (the GE drops
+     * triangles past its window) and vpool_writeback walked the untouched space. r2off 0x800: no trim (old). */
+    if (!(re4_r2off & 0x800)) {
+        u32 end = (u32)((u8 *)c.out - vpool[cur_list]) + ((c.nn * vs + 15) & ~15u);
+        if (end < vp_used && end >= vp_wb) vp_used = end;   /* never below a writeback mark */
+    }
+    u16 *keep = c.keep;
+    u8 *nv = c.out;
+    u32 nk = c.nk, nn = c.nn;
+    int use_oc = c.use_oc;
+    gsig_kind(2);
+    if (*ss) { nr_state_call(state); *ss = 0; }   /* exact command prefix shared with state_id */
+    if (nk) { ge_vdone(keep, nk * 2); sceGuDrawArray(GU_TRIANGLES, vt | GU_INDEX_16BIT, nk, keep, vb); }
+    if (nn) { ge_vdone(nv, nn * vs); sceGuDrawArray(GU_TRIANGLES, vt, nn, 0, nv); }
+    nr_clip_parts++; nr_clip_tris += nk / 3; nr_clip_new += nn / 3; nr_clip_verts += use_oc ? c.nv : 0; nr_clip_idx += ni;
+    st_tris += nk / 3 + nn / 3;
+    return 1;
+}
+
 static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const void *state, const DlEnt *e,
                                                   int far, f32 k, f32 pl[5][4], int *guard_mask, int send_state)
 {
@@ -893,39 +1054,42 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
     const u8 *vb = (const u8 *)(col || !h->col ? e->vb : e->vb_plain);
     const u16 *ix = far && e->idx_lod ? e->idx_lod : e->idx;
     u32 ni = far && e->idx_lod ? h->ni_lod : h->ni;
+    u32 cnv = h->nv;
+    if (e->scn && far && e->idx_lod) { vb = e->vb_lod; cnv = e->nv_lod; }
     if (!vb || !ix || !ni) return 0;
     u32 vt = GU_TEXTURE_16BIT | (nrm ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT | GU_TRANSFORM_3D | (col ? GU_COLOR_8888 : 0);
     MeClip c;                                   /* the loop lives in me_task.c (me_clip_run): the same code on the ME or here */
-    c.vb = vb; c.ix = ix; c.ni = ni; c.nv = h->nv; c.vs = vs; c.po = po; c.col = col; c.nrm = nrm; c.k = k;
+    c.vb = vb; c.ix = ix; c.ni = ni; c.nv = cnv; c.vs = vs; c.po = po; c.col = col; c.nrm = nrm; c.k = k;
     for (int q = 0; q < 5; q++) for (int a = 0; a < 4; a++) c.pl[q][a] = pl[q][a];
-    int slot;
-    u32 *sub = me_clip_submit(&c, vt, &slot);   /* ME (or inline) job: outputs + sublist in the ME arena */
-    if (sub) {
-        gsig_kind(2);
-        if (send_state) sceGuCallList(state); /* exact command prefix shared with state_id */
-        u32 *f = gu_list->current;              /* the GE must not pass this CALL before the job is done */
-        sceGuCallList(sub);
-        me_commit(slot, f);
-        nr_clip_parts++; nr_clip_verts += h->nv <= NR_OC_MAX ? h->nv : 0; nr_clip_idx += ni;
+    for (int q = 0; q < 4; q++) for (int a = 0; a < 4; a++) c.sp[q][a] = nr_sp[q][a];
+    int ss = send_state;
+    if (e->nck && !(far && e->idx_lod) && !(re4_r2off & 0x400000)) {
+        /* 2026-12-11: cliptab.py cells. Inside cells draw straight from idx (runs of neighbours merged), outside cells are
+         * skipped, only straddling cells are clipped (c.nv = 0: per-triangle tests, no pass over the whole part's
+         * vertices). Device PS2 data before: ~95 % of the clipper's triangles needed nothing. r2off 0x400000: whole part (old) */
+        f32 pk[5][4];
+        for (int q = 0; q < 5; q++) { for (int a = 0; a < 3; a++) pk[q][a] = pl[q][a] * k; pk[q][3] = pl[q][3]; }
+        f32 sk[4][4];
+        for (int q = 0; q < 4; q++) { for (int a = 0; a < 3; a++) sk[q][a] = nr_sp[q][a] * k; sk[q][3] = nr_sp[q][3]; }
+        const u8 *cp = e->ck;
+        u32 r0 = 0, rn = 0, c0 = 0, cn = 0;     /* the open run of inside cells / of straddling cells (one draw / one clip job each) */
+        c.nv = 0;
+        for (u32 i = 0; i <= e->nck; i++, cp += 20) {
+            u32 first = i < e->nck ? ((const u32 *)cp)[0] : ni, cnt = i < e->nck ? ((const u32 *)cp)[1] : 0;
+            int cls = i < e->nck ? nr_cell_class((const s16 *)(cp + 8), pk, sk) : 3;
+            if (rn && (cls != 0 || r0 + rn != first)) { nr_cell_draw(vt, vb, ix + r0, rn, state, &ss); rn = 0; }
+            if (cn && (cls != 1 || c0 + cn != first)) {
+                c.ix = ix + c0; c.ni = cn;
+                if (!nr_clip_emit(&c, vt, vb, vs, state, &ss)) nr_cell_draw(vt, vb, ix + c0, cn, state, &ss);   /* no room: unclipped */
+                cn = 0;
+            }
+            if (cls == 0) { nr_ck_in++; if (!rn) r0 = first; rn += cnt; }
+            else if (cls == 1) { nr_ck_clip++; if (!cn) c0 = first; cn += cnt; }
+            else if (cls == 2) nr_ck_out++;
+        }
         return 1;
     }
-    u32 need = ((ni * 2 + 15) & ~15u) + ((NR_CLIP_VERTS * vs + 15) & ~15u);
-    if (vp_used + need > VP_CAP) return 0;       /* never the GE list: sceGuGetMemory inside the model's draw hangs the frame */
-    c.keep = ge_vmem(ni * 2);
-    c.out = ge_vmem(NR_CLIP_VERTS * vs);
-    c.out_cap = NR_CLIP_VERTS; c.oc = me_cpu_oc; c.poly = me_cpu_poly;
-    me_clip_run(&c);
-    u16 *keep = c.keep;
-    u8 *nv = c.out;
-    u32 nk = c.nk, nn = c.nn;
-    int use_oc = c.use_oc;
-    gsig_kind(2);
-    if (send_state) sceGuCallList(state); /* exact command prefix shared with state_id */
-    if (nk) { ge_vdone(keep, nk * 2); sceGuDrawArray(GU_TRIANGLES, vt | GU_INDEX_16BIT, nk, keep, vb); }
-    if (nn) { ge_vdone(nv, nn * vs); sceGuDrawArray(GU_TRIANGLES, vt, nn, 0, nv); }
-    nr_clip_parts++; nr_clip_tris += nk / 3; nr_clip_new += nn / 3; nr_clip_verts += use_oc ? h->nv : 0; nr_clip_idx += ni;
-    st_tris += nk / 3 + nn / 3;
-    return 1;
+    return nr_clip_emit(&c, vt, vb, vs, state, &ss);
 }
 
 /* nr_cull: the model box against the frustum before the caller sets up lights (trans.cpp: LightSetModel only for
@@ -1033,7 +1197,7 @@ static NR_COLD void nr_plain(NrMesh *m)
         /* an unindexed stream without normals (stride 10) only for a mesh without normals, or the GE lights it without normals
          * (2026-11-19: r101 ground at half brightness, a light straight above darkened it); stride 14 streams keep them */
         int un = e && e->unv[l] && (!(e->h->flags & 1) || e->unvs == 14);
-        if (!m->frag[i] || !e ||(!un && (!e->vb_plain || !e->h->col))) continue;
+        if (!m->frag[i] || !e || e->scn || (!un && (!e->vb_plain || !e->h->col))) continue;
         if (un && !l && !(gx_dbg & 0x200000)) dl_trim((DlEnt *)e);   /* gxdbg 200000: keep whole entries (A/B) */
         if (un && vg_capacity) {
             const void *old = e->unv[l];
@@ -1044,7 +1208,7 @@ static NR_COLD void nr_plain(NrMesh *m)
         for (; *u >> 24 != 0x0B; u++) {         /* to the RET: VTYPE without the colour, VADDR (and its BASE) = vb_plain */
             if (*u >> 24 == 0x12) *u &= ~((7u << 2) | (un ? ((e->unvs == 14 ? 0 : 3u << 5) | (3u << 11)) : 0));
             else if (*u >> 24 == 0x01) { *u = 0x01000000u | (a & 0xFFFFFF); if (u[-1] >> 24 == 0x10) u[-1] = 0x10000000u | ((a >> 8) & 0xF0000); }
-            else if (un && *u >> 24 == 0x04) *u = 0x04000000u | e->unprim[l] << 16 | e->unc[l];
+            else if (un && *u >> 24 == 0x04) *u = 0x04000000u | (wire_on ? GU_LINE_STRIP : e->unprim[l]) << 16 | e->unc[l];
         }
     }
     m->col = 0;
@@ -1052,7 +1216,7 @@ static NR_COLD void nr_plain(NrMesh *m)
 static NR_COLD void lit_dump(const char *w, int nsel, f32 f, int dbl, u32 color, u32 amb)   /* litprobe 3 (2026-11-20, dark scenes): one-shot light values */
 {
     static int nd;
-    if (nr_litprobe != 3 || nd >= 24) return;
+    if (nr_litprobe != 3 || nd >= 80 || st_frames < 3893) return;   /* 3895: the first shot of tour.py */
     nd++;
     glue_log("litd %s nat %d nsel %d f %.2f dbl %d col %08x amb %08x ambc %d %d %d ext %.0f %.0f %.0f mask %02x\n", w, nat_on, nsel, f, dbl, color, amb,
              ambc[0].r, ambc[0].g, ambc[0].b, sel_extra[0], sel_extra[1], sel_extra[2], chan_mask[0]);
@@ -1074,9 +1238,11 @@ static NR_COLD u32 nr_idp_begin(void)
     sceGuEnable(GU_FOG); sceGuFog(0.0f, 0.001f, (idp & 31) << 3 | ((idp >> 5) & 63) << 10 | 0xF80000u);
     return idp;
 }
+/* the mesh draws its vertex colours: the game's channel takes them, or PS2 baked colours (col 2: always, unlit) */
+#define NR_VCOL(m) (((m)->col & 2) || ((m)->col && (chan_matsrc[0] == 1 || (chan_light[0] && chan_ambsrc[0] == 1))))
 static NR_COLD void nr_first_draw(NrMesh *m)    /* first draw: does the game take this mesh's vertex colours? */
 {
-    int want = m->col && (chan_matsrc[0] == 1 || (chan_light[0] && chan_ambsrc[0] == 1));
+    int want = NR_VCOL(m);
     m->vc = want ? 1 : 2;
     for (u32 i = 0; i < m->np; i++) if (m->ent[i]) { if (want) nr_vc_col += m->ent[i]->bytes; else nr_vc_plain += m->ent[i]->bytes; }
     if (!want) nr_plain(m);
@@ -1121,16 +1287,34 @@ static NR_COLD void nr_tdump_log(const f32 v[3][4], const f32 pm[3][4], const Nr
 static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u32 color, f32 s, int dbl,
                                                         const void *pal, f32 depth)
 {
-    f32 f = dbl ? s * 0.5f : s;
+    f32 f = s * 0.5f;                           /* lit: always with the GE's doubling (the PS2's sum reaches 255 = 2.0) */
     /* vertex colours only when the game's channel takes them (as material()): most scenery carries colours but is lit
      * with the material colour; with lighting on the GE ignores the stored colours (sceGuColorMaterial(0)) */
     if (__builtin_expect(!m->vc, 0)) nr_first_draw(m);
-    int vcol = m->col && (chan_matsrc[0] == 1 || (chan_light[0] && chan_ambsrc[0] == 1));
+    int vcol = NR_VCOL(m);
     if (__builtin_expect(!nr_var_loaded, 0)) nr_var_load();
     /* the cached GE light / material state can be out of step with the GE after rigid draws with lights (a skinned Leon came out black in r218):
      * every draw sends its lighting state again */
-    ge_nl = -1; ge_lit_on = -1; ge_amb = 0x12345678u; ge_diff_bad = 1;
-    if (vcol && chan_light[0] && m->nrm && !nr_old_vcol) {
+    if (re4_staticoff & 1) ge_nl = -1;          /* 2026-12-16 (L1): the registers stay; ge_lit_set compares lights and bound */
+    ge_lit_on = -1; ge_amb = 0x12345678u; ge_diff_bad = 1;
+    if (m->col & 2) {                           /* PS2 baked room colours (128 = 1.0): the PS2 draws them unlit */
+        /* x the model colour (SMX MaterialColor, scroll.cpp SmdInit). 2026-12-05: r208's light overlays (white 2.0, alpha
+         * band 0 / 128 over the arches) carry 0x11..0x3c there; without it they drew as hard white arcs. The GE: lighting
+         * with no lights, the ambient light = the colour, the vertex colour as ambient material */
+        /* 2026-12-18: data x the LIT's largest PS2 factor (ps2body PS2_FACTOR); here x 2 (the GS's 128 = 1.0) x this cut's
+         * factor / that one (re4_bake_l, 0: old data, as before) */
+        f32 bl = re4_bake_l;
+        u32 bc = bl > 0.0f && bl < 0.999f ? col_mul(color, bl) : color;
+        if ((bc & 0xFFFFFFu) != 0xFFFFFFu) {
+            sceGuColorMaterial(GU_AMBIENT);
+            nr_cm = 1;
+            ge_lit_set(0, 0xFF000000u | bc, 1.0f);
+        } else ge_lit_off();
+        /* 2026-12-06: not doubled. With x2 r101's ground drew 151 (PCSX2 64, Dolphin 79); without 78. Textures and stored
+         * colours match the PS2 (GS dump: vertex colours median 63, stored 54): the doubling the GS modulate implies is
+         * already in the converted data (cause not found; 2026-12-18: found, the PS2 colour factor, see bl above) */
+        frag_2x(bl > 0.0f);
+    } else if (vcol && chan_light[0] && m->nrm && !nr_old_vcol) {
         /* the game's channel lights with the vertex colour as material (and / or ambient): GX = colour x (ambient + sum of lights);
          * the GE does the same with a colour material (2026-11-15: without the lights r225's cave walls came out pale) */
         int nsel = lights_select(&m->box), mt = chan_matsrc[0] == 1, am = chan_ambsrc[0] == 1;
@@ -1140,7 +1324,7 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
         sceGuColorMaterial(am ? GU_AMBIENT | (mt ? GU_DIFFUSE : 0) : mt ? GU_AMBIENT | GU_DIFFUSE : 0);
         nr_cm = 1;
         if (!mt) { sceGuMaterial(am ? GU_DIFFUSE : GU_AMBIENT | GU_DIFFUSE, color); ge_diff = color; ge_diff_bad = 0; }
-        frag_2x(dbl);
+        frag_2x(1);
         lit_bound(&m->box, pal ? 1.5f : 1.0f);
         ge_lit_set(nsel, col_mul(am ? 0xFFFFFFFFu : (0xFF000000u | ambc[0].b << 16 | ambc[0].g << 8 | ambc[0].r), f), f * 2.0f);
         if (nr_litprobe == 3) lit_dump("vc", nsel, f, dbl, color, ge_amb);
@@ -1154,7 +1338,7 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
             nr_old_rigid_set(nsel, color, s, m->col);
         } else if (nsel) {
             sceGuMaterial(GU_AMBIENT | GU_DIFFUSE, color); ge_diff = color; ge_diff_bad = 0;   /* GX: colour x (ambient + lights), see above */
-            frag_2x(dbl);
+            frag_2x(1);
             lit_bound(&m->box, pal ? 1.5f : 1.0f);   /* skinned: the bind-pose box, grown for the pose */
             { int ar = ambc[0].r + (int)sel_extra[0], ag = ambc[0].g + (int)sel_extra[1], ab = ambc[0].b + (int)sel_extra[2];
               ge_lit_set(nsel, col_mul(0xFF000000u | (ab > 255 ? 255 : ab) << 16 | (ag > 255 ? 255 : ag) << 8 | (ar > 255 ? 255 : ar), f), f * 2.0f); }
@@ -1182,7 +1366,7 @@ static inline __attribute__((always_inline)) void nr_submit_skin(const NrMesh *m
     for (u32 i = 0; i < m->np; i++) {
         const DlEnt *e = m->ent[i];
         if (!e) continue;
-        if (last_state != m->state_id[i]) sceGuCallList(m->frag[NR_LV * i]);
+        if (last_state != m->state_id[i]) nr_state_call(m->frag[NR_LV * i]);
         last_state = m->state_id[i];
         int vt = GU_TEXTURE_16BIT | (e->h->flags & 1 ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D;
         sk_draw(e, pal, far && e->sk->nb_lod, vt, m->frac);
@@ -1228,7 +1412,7 @@ static int nr_packet_level(const NrMesh *m, f32 k)
 
 static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
 {
-    if (m->dyn || m->crown || !m->box.nv || m->np < 4 || m->np > 128 ||
+    if (m->dyn || m->dxt || m->crown || !m->box.nv || m->np < 4 || m->np > 128 ||
         proj_type != 0 || (gx_dbg & (0x400 | 0x40000)) ||
         nr_clipbox_mode == 2 || nr_clipbox_mode == 4) return 0;
     int level = nr_packet_level(m, k);
@@ -1245,7 +1429,7 @@ static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
                 lo[a] = h->bmin[a] * k;
                 hi[a] = h->bmax[a] * k;
             }
-            int outside = box_test(lo, hi, h->small, &depth);
+            int outside = box_test(lo, hi, h->small & 1, &depth);
             int part_level = depth <= dl_lod_dist ? 0 : depth <= dl_lod2_dist ? 1 : 2;
             if (outside || part_level != level ||
                 (m->sfrag[i] && nr_clipbox_corners(h, k, guard))) {
@@ -1303,29 +1487,39 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
         if (nr_bb_view(m->crown, mv)) cr = depth > dl_lod2_dist ? 2 : 1; else { cr = 0; nr_cr_near++; }
     } else if (m->crown) cr = 0;
     int test_box = m->np > 1 && !m->dyn;
+    u32 box_mask = 63;
+    if (test_box && m->box.nv) {               /* 2026-12-06: only the frustum planes the whole model box straddles */
+        f32 lo[3], hi[3];
+        for (int a = 0; a < 3; ++a) { lo[a] = m->box.bmin[a] * k; hi[a] = m->box.bmax[a] * k; }
+        box_mask = box_need_mask(lo, hi);
+        nr_bmask_parts[0] += m->np; nr_bmask_parts[1] += m->np * __builtin_popcount(~box_mask & 63);
+    }
     int test_guard = proj_type == 0 && !(gx_dbg & 0x40000);
     /* Each eligible part shares this draw's model matrix and projection. */
     int guard_mask = -1;
     f32 planes[5][4];
     u32 last_state = ~0u;
     u32 last_clip_state = ~0u;
+    const struct NrPBox *pb = m->pbox;
+    if (!pb) test_box = 0;                      /* (allocation failed: draw every part) */
     for (u32 i = 0; i < m->np; i++) {
-        const DlEnt *e = m->ent[i];
-        if (!e) continue;
-        const GeHead *h = e->h;
         f32 pd = depth;
         if (test_box) {
+            const struct NrPBox *b = &pb[i];
+            if (b->skip) continue;
             f32 lo[3], hi[3];
             for (int axis = 0; axis < 3; ++axis) {
-                lo[axis] = h->bmin[axis] * k;
-                hi[axis] = h->bmax[axis] * k;
+                lo[axis] = b->bmin[axis] * k;
+                hi[axis] = b->bmax[axis] * k;
             }
-            if (box_test(lo, hi, h->small, &pd)) {
+            if (box_test_mask(lo, hi, b->small, &pd, box_mask)) {
                 st_culled++;
                 nr_tlv[3]++;
                 continue;
             }
         }
+        const DlEnt *e = m->ent[i];
+        if (!e) continue;
         int pf = cr >= 0 ? cr : proj_type != 0 || pd <= dl_lod_dist ? 0 : pd > dl_lod2_dist ? 2 : 1;
         nr_tlv[pf]++;
         if (__builtin_expect(nr_nostatic == 1, 0)) continue;
@@ -1349,7 +1543,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
         }
         if (__builtin_expect(nr_nostatic == 2, 0)) continue;
         last_clip_state = ~0u;
-        sceGuCallList(last_state == m->state_id[i] ? m->draw[NR_LV * i + pf] : m->frag[NR_LV * i + pf]);
+        if (last_state == m->state_id[i]) sceGuCallList(m->draw[NR_LV * i + pf]); else nr_state_call(m->frag[NR_LV * i + pf]);
         last_state = m->state_id[i];
         st_tris += m->ptri[NR_LV * i + pf];
         nr_lv_draw[pf]++; nr_lv_tris[pf] += m->ptri[NR_LV * i + pf];
@@ -1358,7 +1552,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
     return cr;
 }
 
-int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void *d, const void *tpl, const void *atpl, u32 color, int scale, const void *pal)
+static int nr_draw_run(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void *d, const void *tpl, const void *atpl, u32 color, int scale, const void *pal)
 {
     (void)d; (void)tpl; (void)atpl;
     frame_begin(); imm_leave();
@@ -1396,19 +1590,16 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     if (!(re4_r2off & 0x20000) && nr_state_native && nms_blend == 0 && nms_z == 0 && bb_far
         && st_frames >= nr_bb_fast_frame && !nr_litprobe && !gd_nolight && !idp) {
         if (__builtin_expect(!m->vc, 0)) nr_first_draw(m);
-        f32 s = scale == 2 ? 4.0f : scale == 1 ? 2.0f : 1.0f;
-        int vcol = m->col && (chan_matsrc[0] == 1 || (chan_light[0] && chan_ambsrc[0] == 1));
+        f32 s = scale * 0.25f;
+        int vcol = NR_VCOL(m);
         u32 billboard_color = nr_bb_col(m, vcol, color, s);
-        if (nr_bbq_n == NR_BBQ) nr_bb_flush();
-        typeof(nr_bbq[0]) *q = &nr_bbq[nr_bbq_n++];
-        q->m = m; q->v = v; memcpy(q->pm, pm, sizeof q->pm); memcpy(q->mv, mv, sizeof q->mv);
-        q->col = billboard_color; q->x2 = vcol && s >= 2.0f; q->best = (u8)bb_view; q->z = 0;
+        nr_bb_queue(m, m->bb, v, pm, mv, billboard_color, vcol && ((m->col & 2) && re4_bake_l > 0.0f ? 1 : s >= 1.0f), bb_view);
         nr_bb_saved += m->billboard_tris;
         nr_inst++; st_draws++; nr_frame_tris += 2; nr_ftris += 2;   /* the triangle budget sees them in draw order */
         if (scope) glue_scope_end(SCOPE_NATIVE_DRAW);
         return 1;
     }
-    if (nr_bbq_n) {                             /* any other draw: the queued billboards first (draw order kept), then this draw's matrices again */
+    if (nr_bbq_n && !(nr_state_native && nms_blend == 0 && nms_z == 0)) {   /* not solid: the queued billboards first, then this draw's matrices again */
         nr_bb_flush();
         glue_gx_view_model(v, pm);
         GXLoadPosMtxImm(mv, 0);
@@ -1417,13 +1608,14 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     dl_matrices(m->frac);
     f32 k = power_of_two(-m->frac), depth = nr_c_depth;
     int far = depth > dl_lod_dist && proj_type == 0;
-    f32 s = scale == 2 ? 4.0f : scale == 1 ? 2.0f : 1.0f;
-    int dbl = s >= 2.0f;
+    /* 2026-12-19: scale = the PS2's colour factor x 4 (calc_src_col: 128 = 1.0); it was the GameCube's, twice that */
+    f32 s = scale * 0.25f;
+    int dbl = s >= 1.0f;
     if (bb_far) nr_bb_best = bb_view;
     int vcol;
     if (__builtin_expect(bb_far && st_frames >= nr_bb_fast_frame && !nr_litprobe && !gd_nolight, 0)) {
         if (__builtin_expect(!m->vc, 0)) nr_first_draw(m);
-        vcol = m->col && (chan_matsrc[0] == 1 || (chan_light[0] && chan_ambsrc[0] == 1));
+        vcol = NR_VCOL(m);
         /* The billboard uses its own colour and texture state. Invalidate
          * the mesh lighting shadow for the next geometry draw. */
         ge_nl = -1;
@@ -1436,6 +1628,8 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     memset(nr_tlv, 0, sizeof nr_tlv);
     gsig_kind(pal ? 3 : 1);
     nr_bb_near += bb_ok && !bb_far;
+    ge_clut_pre();
+    nr_cur_dxt = m->dxt;
     if (bb_far) {
         nr_bb_draw(m, m->bb, mv, vcol, color, s, dbl);
         nr_bb_saved += m->billboard_tris;
@@ -1445,6 +1639,9 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
         int cr = nr_submit_rigid(m, mv, depth, k);
         if (cr > 0) {                           /* nr_bb_best: the view nr_bb_view picked above */
             if (nr_cm) { sceGuColorMaterial(0); nr_cm = 0; }
+            if (nr_state_native && nms_blend == 0 && nms_z == 0 && !near_draw && !idp) {
+                nr_bb_queue(m, m->crown, v, pm, mv, nr_bb_col(m, vcol, color, s), vcol && dbl, (int)nr_bb_best);
+            } else
             nr_bb_draw(m, m->crown, mv, vcol, color, s, dbl);
             nr_bb_draws--; nr_cr_draws++;
         }
@@ -1458,9 +1655,37 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     st_draws++;
     nr_frame_tris += st_tris - t0;
     nr_ftris += st_tris - t0;
+    osd_nr_tris += st_tris - t0;
     if (nr_tdump_frame && st_frames == nr_tdump_frame) nr_tdump_log(v, pm, m, idp, st_tris - t0, pal != 0, bb_far, depth, k);
     if (scope) glue_scope_end(SCOPE_NATIVE_DRAW);
     return 1;
+}
+/* 1 = a character or a small rigid model (weapon) inside dl_near_min (gx.c near_on); only characters ask for the mode */
+static int nr_near_model(const NrMesh *m, const f32 mv[3][4], int skin)
+{
+    if (skin) {                                 /* the root's depth; the head and arms reach ~450 towards the camera */
+        if (nr_c_depth < -450.0f || fabsf(mv[0][3]) > 1000.0f) return 0;
+        near_want = 1;
+        return 1;
+    }
+    if (nr_c_depth >= dl_near_min) return 0;
+    f32 k = power_of_two(-m->frac);
+    for (int a = 0; a < 3; a++) if ((m->box.bmax[a] - m->box.bmin[a]) * k > 1500.0f) return 0;
+    return 1;
+}
+int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void *d, const void *tpl, const void *atpl, u32 color, int scale, const void *pal)
+{
+    NrMesh *m = nr_c_mesh;
+    f32 depth = nr_c_depth;
+    int twice = m && depth < dl_near_min + 450.0f && proj_type == 0 && nr_near_model(m, mv, pal || m->dyn) && near_on;
+    int r = nr_draw_run(v, pm, mv, d, tpl, atpl, color, scale, pal);
+    if (__builtin_expect(twice, 0)) {
+        nr_cull_put(m, depth);
+        near_draw = proj_dirty = 1; st_near_draws++;
+        nr_draw_run(v, pm, mv, d, tpl, atpl, color, scale, pal);
+        near_draw = 0; proj_dirty = 1;
+    }
+    return r;
 }
 
 /* Foot shadow blob (game/foot_shadow.cpp drawShadowParts): one flat textured quad on the floor, black, alpha = the sprite's alpha x

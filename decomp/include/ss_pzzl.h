@@ -92,4 +92,12 @@ void tempSpaceDisp(int sw);
 extern int pzzlDbgNo;
 extern f32 pzzlDbgPos;
 
+// Entries of ss_pzzl.dat / omk_pzzl.dat behind the item models, by their GameCube number.
+#if RE4_PSP
+// PSP port: the PS2 archives hold eight items less (0xC8), so these sit 0x10 lower (sscrn.rel reads 0x194..0x19B).
+#define PZZL_TAIL_PTR(arc, no) SS_ARC_PTR(arc, (no) - 0x10)
+#else
+#define PZZL_TAIL_PTR(arc, no) SS_ARC_PTR(arc, no)
+#endif
+
 #endif

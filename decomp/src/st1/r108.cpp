@@ -88,7 +88,9 @@ static void r108_str_check();
 // (Room_flg bit 1); action colour on area 4.
 void R108Init()
 {
+#if !RE4_PSP   // the port maps the scissored band to the whole screen (gx.c); off = squashed picture with black bars
     SysFlagOff(pG, SYS_SCISSOR_ON);
+#endif
 #line 44 "D:/Bio4/Prog/r108.cpp"
     r108_work = (R108Work*) MEM_CALLOC(sizeof(R108Work), 1, 0xd);
 

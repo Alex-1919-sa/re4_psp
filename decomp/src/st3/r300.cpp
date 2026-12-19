@@ -85,7 +85,7 @@ extern "C" void* r300_memset(void*, ...) asm("memset");
 // Reference store: the work pointer and the field are reloaded after it.
 
 // Room id through the struct-member view of pG: the load stays below a preceding member store.
-#define GS_ROOM_ID (*(u16*) &pG->stage_no)
+#define GS_ROOM_ID (G_ROOM_ID)
 
 static u8 r300_texTbl0[0x20];
 static u8 r300_texTbl1[0x20];
@@ -694,6 +694,9 @@ static void setTexRender()
         pLog->err(0, 0, "R300Init() : Manager alloc failed!!");
     }
     obj = SmdGetObjPtr(0xE);
+    if (!obj) {   // PSP port: not in the PS2 room file
+        return;
+    }
     obj->pModelInfo->setTexBlendTbl(tbl1);
     obj->pModelInfo->setBlendRatio(0xFF);
     obj->pModelInfo->setBlendType(1);
@@ -746,7 +749,9 @@ static void Evt_R300S00_Func(Event* e)
 
     switch (e->GetFuncType()) {
     case 0:
+#if !RE4_PSP   // the port maps the scissored band to the whole screen (gx.c); off = squashed picture with black bars
         SysFlagOff(pG, SYS_SCISSOR_ON);
+#endif
         break;
     case 1:
         switch (e->GetNowCut()) {

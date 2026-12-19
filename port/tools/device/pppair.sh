@@ -16,6 +16,7 @@ done
 (( start % 120 == 0 && end % 120 == 0 && start < capture && capture < end )) || exit 2
 printf -v shot 'shot_%05d.tga' "$capture"
 
+sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" -e "s/^GameVolume = .*/GameVolume = 0/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini   # runs are silent, no dumps (as run.sh)
 app=${PPSSPP_BIN:-/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL}
 game=$(mktemp -d "$HOME/.config/ppsspp/PSP/GAME/RE4Perf.XXXXXX")
 pp=
@@ -38,8 +39,7 @@ trap 'exit 143' TERM
 cp build/link/EBOOT.PBP "$game/"
 cp "$input" "$game/input.txt"
 printf '\n%s SHOT\n' "$capture" >> "$game/input.txt"
-ln -s "${PP_DISC:-$PWD/build/disc_snd}" "$game/disc"
-cp -P build/run/snap_tpl/re4.gcm build/run/snap_tpl/re4_2.gcm "$game/"
+ln -s "${PP_DISC:-$PWD/build/disc_act}" "$game/disc"
 for mode in control trial; do
     output="build/run/${label}_${mode}_pp"
     if [[ "$mode" == trial ]]; then

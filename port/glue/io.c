@@ -68,15 +68,18 @@ BOOL PADInit(void) { sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL
 /* test input script (ms0:/PSP/GAME/RE4PSP/input.txt, optional): lines "<read no> <buttons> [frames]", buttons
  * joined with '+' from A B X Y Z L R START UP DOWN LEFT RIGHT and SU SD SL SR (the stick); held for [frames] reads (default 6), OR-ed with the
  * real controls. For unattended test runs (title prompts, a route into the village). */
-typedef struct { u32 at, hold; u32 b; f32 tp[4]; u32 room; } PadEvt;   /* b: GC buttons, bits 16-19 stick up / down / left / right; bit 31 teleport */
+typedef struct { u32 at, hold; u32 b; f32 tp[4]; u32 room, rsf; } PadEvt;   /* b: GC buttons, bits 16-19 stick up / down / left / right; bit 31 teleport */
 void re4_test_teleport(float x, float y, float z, float ry);
-void re4_test_room(unsigned room, float x, float y, float z, float ry);
+void re4_test_room(unsigned room, float x, float y, float z, float ry, unsigned rsf);
 void re4_test_save(void);
 void re4_test_aim(void);
+void re4_test_pose(unsigned read_no);
 void re4_test_goitem(void);
 static PadEvt pad_evt[512];
 static int npad_evt = -1;
-static u32 pad_reads;
+u32 pad_reads;   /* gx.c logs it with SHOTF shots (test) */
+u32 glue_shotf[16]; int glue_shotf_n;   /* SHOTF frames (gx.c) */
+int glue_shot_user;                            /* SELECT + Circle: gx.c swap_now writes shot_rNNN_NN.png */
 u32 glue_shot_req;                             /* gx.c swap_now writes the finished frame */
 static void pad_script_load(void)
 {
@@ -104,6 +107,10 @@ static void pad_script_load(void)
             e->at = at; e->hold = 1; e->b = 0x40000000u;
             continue;
         }
+        if (sscanf(line, "%u %63s", &at, btn) == 2 && !strcmp(btn, "SHOTF")) {   /* "<frame> SHOTF": by presented frame (test) */
+            if (glue_shotf_n < 16) glue_shotf[glue_shotf_n++] = at;
+            continue;
+        }
         if (sscanf(line, "%u %63s", &at, btn) == 2 && !strcmp(btn, "SHOT")) {  /* "<read no> SHOT": framebuffer to shot_<no>.tga (test) */
             PadEvt *e = &pad_evt[npad_evt++];
             e->at = at; e->hold = 1; e->b = 0x08000000u;
@@ -119,10 +126,10 @@ static void pad_script_load(void)
             e->at = at; e->hold = 1; e->b = 0x10000000u;
             continue;
         }
-        unsigned rm;
-        if (sscanf(line, "%u ROOM %x %f %f %f %f", &at, &rm, &tx, &ty, &tz, &tr) == 6) {   /* "<read no> ROOM 101 x y z rot": door jump (room tour) */
+        unsigned rm, rsf = 0;
+        if (sscanf(line, "%u ROOM %x %f %f %f %f %x", &at, &rm, &tx, &ty, &tz, &tr, &rsf) >= 6) {   /* "<read no> ROOM 101 x y z rot [room save flags, hex]": door jump (room tour) */
             PadEvt *e = &pad_evt[npad_evt++];
-            e->at = at; e->hold = 1; e->b = 0x04000000u; e->room = rm; e->tp[0] = tx; e->tp[1] = ty; e->tp[2] = tz; e->tp[3] = tr;
+            e->at = at; e->hold = 1; e->b = 0x04000000u; e->room = rm; e->rsf = rsf; e->tp[0] = tx; e->tp[1] = ty; e->tp[2] = tz; e->tp[3] = tr;
             continue;
         }
         if (sscanf(line, "%u TP %f %f %f %f", &at, &tx, &ty, &tz, &tr) >= 4) {
@@ -151,13 +158,12 @@ u32 PADRead(PADStatus *st)
     sceCtrlPeekBufferPositive(&d, 1);
     memset(st, 0, 4 * sizeof *st);
     u16 b = 0;
-    if (d.Buttons & PSP_CTRL_LEFT) b |= GC_LEFT;
-    if (d.Buttons & PSP_CTRL_RIGHT) b |= GC_RIGHT;
-    if (d.Buttons & PSP_CTRL_DOWN) b |= GC_DOWN;
-    if (d.Buttons & PSP_CTRL_UP) b |= GC_UP;
+    /* the d-pad is the right analog stick and nothing else (user, 2026-12-19); menus use the analog nub */
+    u16 dp = (d.Buttons & PSP_CTRL_LEFT ? GC_LEFT : 0) | (d.Buttons & PSP_CTRL_RIGHT ? GC_RIGHT : 0) |
+             (d.Buttons & PSP_CTRL_DOWN ? GC_DOWN : 0) | (d.Buttons & PSP_CTRL_UP ? GC_UP : 0);
     if (d.Buttons & PSP_CTRL_CROSS) b |= GC_A;
-    if (d.Buttons & PSP_CTRL_CIRCLE) b |= GC_B;
-    if (d.Buttons & PSP_CTRL_SQUARE) b |= GC_X;
+    if (d.Buttons & PSP_CTRL_SQUARE) b |= GC_B;   /* layout set by the user, 2026-12-19; cockpit.cpp picks the icons */
+    if (d.Buttons & PSP_CTRL_CIRCLE) b |= GC_X;
     if (d.Buttons & PSP_CTRL_TRIANGLE) b |= GC_Y;
     if (d.Buttons & PSP_CTRL_START) b |= GC_START;
     if (d.Buttons & PSP_CTRL_SELECT) b |= GC_Z;
@@ -168,7 +174,7 @@ u32 PADRead(PADStatus *st)
     for (int k = 0; k < npad_evt; k++)
         if (pad_reads >= pad_evt[k].at && pad_reads < pad_evt[k].at + pad_evt[k].hold) {
             if (pad_evt[k].b == 0x08000000u) {
-                if (pad_reads == pad_evt[k].at) glue_shot_req = pad_reads;
+                if (pad_reads == pad_evt[k].at) { glue_shot_req = pad_reads; re4_test_pose(pad_reads); }
             } else if (pad_evt[k].b == 0x10000000u) {
                 if (pad_reads == pad_evt[k].at) re4_test_goitem();
             } else if (pad_evt[k].b == 0x20000000u) {
@@ -178,7 +184,7 @@ u32 PADRead(PADStatus *st)
             } else if (pad_evt[k].b == 0x04000000u) {
                 if (pad_reads == pad_evt[k].at) {
                     glue_log("pad: room jump r%03x\n", pad_evt[k].room);
-                    re4_test_room(pad_evt[k].room, pad_evt[k].tp[0], pad_evt[k].tp[1], pad_evt[k].tp[2], pad_evt[k].tp[3]);
+                    re4_test_room(pad_evt[k].room, pad_evt[k].tp[0], pad_evt[k].tp[1], pad_evt[k].tp[2], pad_evt[k].tp[3], pad_evt[k].rsf);
                 }
             } else if (pad_evt[k].b & 0x80000000u) {
                 if (pad_reads == pad_evt[k].at) {
@@ -189,6 +195,20 @@ u32 PADRead(PADStatus *st)
         }
     b |= (u16)sb;
     pad_reads++;
+    {   /* SELECT + Circle = screenshot (user, 2026-12-19). The game sees neither of them, so SELECT alone (map) counts when it is let go */
+        static u8 sel, combo, pulse;
+        if (b & GC_Z) {
+            if ((b & GC_X) && !combo) combo = glue_shot_user = 1;
+            sel = 1;
+            b &= ~(GC_Z | GC_X);
+        } else {
+            if (sel && !combo) pulse = 2;
+            sel = 0;
+            if (!(b & GC_X)) combo = 0;
+            if (combo) b &= ~GC_X;              /* Circle still held after SELECT */
+            if (pulse) { pulse--; b |= GC_Z; }
+        }
+    }
     st[0].button = b;
     int x = (int)d.Lx - 128, y = 127 - (int)d.Ly;
     x = x < 0 ? -( (-x <= 24) ? 0 : ((-x - 24) * 128 / 104) )
@@ -201,9 +221,10 @@ u32 PADRead(PADStatus *st)
     if (sb & 0x80000) x = 127;
     st[0].stickX = (s8)(x > 127 ? 127 : x < -128 ? -128 : x);
     st[0].stickY = (s8)(y > 127 ? 127 : y < -128 ? -128 : y);
-    /* PSP has one stick: the d-pad also drives the C stick (look / scope zoom); 59 = the game's C_RANGE (full GC deflection) */
-    st[0].substickX = (b & GC_RIGHT) ? 59 : (b & GC_LEFT) ? -59 : 0;
-    st[0].substickY = (b & GC_UP) ? 59 : (b & GC_DOWN) ? -59 : 0;
+    /* C stick (look / scope zoom); 59 = the game's C_RANGE (full GC deflection). A pad script's UP .. RIGHT are the game's d-pad too */
+    dp |= (u16)sb;
+    st[0].substickX = (dp & GC_RIGHT) ? 59 : (dp & GC_LEFT) ? -59 : 0;
+    st[0].substickY = (dp & GC_UP) ? 59 : (dp & GC_DOWN) ? -59 : 0;
     st[0].analogA = (b & GC_A) ? 255 : 0;
     st[0].analogB = (b & GC_B) ? 255 : 0;
     for (int i = 1; i < 4; i++) st[i].err = -1;                /* PAD_ERR_NO_CONTROLLER */
@@ -233,8 +254,6 @@ void glue_volatile_release(void)
 #define ARAM_PAGE (1u << 20)
 static u8 *aram_page[ARAM_SIZE / ARAM_PAGE];
 static u8 *vol_base;                           /* the volatile partition's first byte, 0 until locked */
-static u32 vol_used[4];                        /* glue_volatile_suspend: bytes of each page that went to vol.tmp (0 = page not held there) */
-#define VOL_CHUNK (64u << 10)
 static int zero4k(const u8 *b) { const u32 *w = (const u32 *)b; for (int i = 0; i < 1024; i++) if (w[i]) return 0; return 1; }
 /* memmap.c: how much of each ARAM page holds data (non-zero 4 KB blocks) */
 void glue_aram_usage(void)
@@ -248,68 +267,6 @@ void glue_aram_usage(void)
         tot += nz * 4; pages++;
     }
     glue_log("  ARAM: %u pages held, %u KB non-zero\n", pages, tot);
-}
-static void vol_path(char *p, int n) { snprintf(p, n, "%svol.tmp", glue_root); }
-/* The system save data dialog (card.c) stays in its INIT state while the volatile partition is locked (it needs it
- * itself). The user partition has ~3 MB free on a PSP, too little for copies, so the ARAM pages held in the volatile
- * partition go to ms0:/PSP/GAME/RE4PSP/vol.tmp (each up to its last non-zero 4 KB block, written straight from the page
- * in 64 KB chunks, no buffer), then it is unlocked; glue_volatile_resume locks it again, reads them back and deletes
- * the file. 0 = done, -1 = a write failed (nothing changed, the partition stays locked). */
-int glue_volatile_suspend(void)
-{
-    char path[160];
-    u32 t0 = (u32)(sceKernelGetSystemTimeWide() / 1000), tot = 0;
-    SceUID fd;
-    if (!vol_held) return 0;
-    vol_path(path, sizeof path);
-    fd = sceIoOpen(path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-    if (fd < 0) { glue_log("ARAM: %s: open failed %08x\n", path, (unsigned)fd); return -1; }
-    for (int i = 0; i < 4; i++) vol_used[i] = 0;
-    for (u32 pg = 0; pg < ARAM_SIZE / ARAM_PAGE; pg++) {
-        u8 *m = aram_page[pg];
-        if (!m || m < vol_base || m >= vol_base + (4u << 20)) continue;
-        u32 slot = (m - vol_base) / ARAM_PAGE, n = ARAM_PAGE;
-        while (n && zero4k(m + n - 4096)) n -= 4096;       /* trailing all-zero 4 KB blocks */
-        for (u32 o = 0; o < n; o += VOL_CHUNK) {
-            u32 c = n - o < VOL_CHUNK ? n - o : VOL_CHUNK;
-            if (sceIoWrite(fd, m + o, c) != (int)c) goto fail;
-        }
-        vol_used[slot] = n; tot += n;
-    }
-    if (sceIoClose(fd) < 0) { sceIoRemove(path); return -1; }
-    glue_log("ARAM: volatile pages out: %u KB to vol.tmp in %u ms\n", tot >> 10, (u32)(sceKernelGetSystemTimeWide() / 1000) - t0);
-    sceKernelVolatileMemUnlock(0);
-    return 0;
-fail:
-    glue_log("ARAM: vol.tmp write failed, save skipped\n");
-    sceIoClose(fd); sceIoRemove(path);
-    return -1;
-}
-void glue_volatile_resume(void)
-{
-    void *p = 0; int sz = 0;
-    char path[160];
-    u32 t0 = (u32)(sceKernelGetSystemTimeWide() / 1000);
-    if (!vol_held) return;
-    if (sceKernelVolatileMemLock(0, &p, &sz) < 0) glue_fatal("ARAM: the volatile partition cannot be locked again\n");
-    vol_path(path, sizeof path);
-    SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
-    if (fd < 0) glue_fatal("ARAM: vol.tmp cannot be opened to restore the pages (%08x)\n", (unsigned)fd);
-    for (u32 pg = 0; pg < ARAM_SIZE / ARAM_PAGE; pg++) {
-        u8 *old = aram_page[pg];
-        if (!old || old < vol_base || old >= vol_base + (4u << 20)) continue;
-        u32 slot = (old - vol_base) / ARAM_PAGE, n = vol_used[slot];
-        u8 *m = (u8 *)p + (old - vol_base);                          /* the partition has been at the same place so far */
-        aram_page[pg] = m;
-        for (u32 o = 0; o < n; o += VOL_CHUNK) {
-            u32 c = n - o < VOL_CHUNK ? n - o : VOL_CHUNK;
-            if (sceIoRead(fd, m + o, c) != (int)c) glue_fatal("ARAM: vol.tmp read failed, the pages are lost\n");
-        }
-        memset(m + n, 0, ARAM_PAGE - n);
-    }
-    sceIoClose(fd); sceIoRemove(path);
-    vol_base = p;
-    glue_log("ARAM: volatile pages back in %u ms\n", (u32)(sceKernelGetSystemTimeWide() / 1000) - t0);
 }
 static u32 aram_top = ARAM_BASE;
 static u8 *aram_get(u32 a, int alloc)
@@ -376,7 +333,7 @@ void ARQPostRequest(void *req, u32 owner, u32 type, u32 prio, u32 src, u32 dst, 
         if (dst <= ARAM_SIZE && len <= ARAM_SIZE - dst) aram_copy(dst, (u8 *)src, len, 1);
         else glue_log("ARAM: write %08x+%x past the end\n", dst, len);
     } else {
-        if (src <= ARAM_SIZE && len <= ARAM_SIZE - src) aram_copy(src, (u8 *)dst, len, 0);
+        if (src <= ARAM_SIZE && len <= ARAM_SIZE - src) { aram_copy(src, (u8 *)dst, len, 0); glue_tex_range_written((void *)dst, len); }
         else glue_log("ARAM: read %08x+%x past the end\n", src, len);
     }
     if (cb) { glue_lock(); cb((u32)req); glue_unlock(); }

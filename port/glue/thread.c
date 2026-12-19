@@ -21,7 +21,8 @@ typedef struct {
     void *(*func)(void *);
     void *param;
     void *queue;                   /* the OSThreadQueue it sleeps on */
-    void *op_ra; int op;           /* hang dump: the last OS call made on this thread (1 suspend 2 resume 3 sleep 4 wakeup) and its caller */
+    void *op_ra; int op;
+    int prio;                      /* PSP priority from OSCreateThread (never changed later); 0 = unknown */           /* hang dump: the last OS call made on this thread (1 suspend 2 resume 3 sleep 4 wakeup) and its caller */
 } GThread;
 
 static GThread th[MAXT];
@@ -61,6 +62,8 @@ static GThread *slot(void *os)
     return 0;
 }
 
+static struct LibcSp *libc_register(void);
+static void libc_unregister(void);
 /* the game's main thread: registered by the PSP entry before re4_game_main */
 void glue_thread_init_main(void)
 {
@@ -69,6 +72,7 @@ void glue_thread_init_main(void)
     g->uid = main_uid; g->started = 1;
     g->wake = sceKernelCreateSema("re4_main_wake", 0, 0, 0x7FFFFFFF, 0);
     os_state(g, OS_RUNNING);
+    libc_register();
 }
 
 void *OSGetCurrentThread(void)
@@ -93,6 +97,7 @@ static int entry(SceSize args, void *argp)
 {
     (void)args;
     re4_fpu_noexc();
+    libc_register();                                       /* replaces a dead thread's entry on this stack */
     GThread *g = *(GThread **)argp;
     void *r = g->func(g->param);
     (void)r;
@@ -102,6 +107,7 @@ static int entry(SceSize args, void *argp)
     sceKernelDeleteSema(g->wake);
     g->used = 0;
     glue_unlock();
+    libc_unregister();
     sceKernelExitDeleteThread(0);
     return 0;
 }
@@ -119,6 +125,7 @@ BOOL OSCreateThread(void *t, void *(*func)(void *), void *param, void *stack, u3
         g->used = 0;
     }
     g = slot(t);
+    g->prio = psp_prio(priority);
     g->func = func; g->param = param; g->suspend = 1; g->started = 0; g->queue = 0; g->selfwait = 0;
     g->uid = sceKernelCreateThread("re4_task", entry, psp_prio(priority), PSP_STACK,
                                    PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU, 0);
@@ -135,6 +142,10 @@ static void suspend_other(GThread *g);
 /* is thread u of higher priority (lower PSP number) than the caller? */
 static int outranks(SceUID u)
 {
+    if (!(re4_kernoff & 8)) {                             /* K-prio: the priority known from OSCreateThread, no ReferThreadStatus (3 us) */
+        GThread *g = by_uid(u);
+        if (g && g->prio) return g->prio < sceKernelGetThreadCurrentPriority();
+    }
     SceKernelThreadInfo ti;
     ti.size = sizeof ti;
     if (sceKernelReferThreadStatus(u, &ti) < 0) return 0;
@@ -204,9 +215,54 @@ static volatile int *libc_depth_of(SceUID u, int add)
     return 0;
 }
 u32 glue_n_libc;                       /* libc lock takes (gx.c prof calls line) */
+/* K-libc (kernoff bit 2 = old path, 2026-12-15): the depth by stack range. The thread is found from $sp in a small
+ * table, so a libc lock costs no GetThreadId / CpuSuspendIntr syscalls (~100 + 85 pairs a frame). Each entry is only
+ * written by its own thread (depth++ before the mutex, depth-- after it): suspend_other, with interrupts off, sees
+ * depth 0 only while the thread holds no libc mutex. Task threads register at start (a dead thread's stack may be
+ * reused: the stale entry is replaced); other threads on first use. Interrupt context (no thread id): old path. */
+typedef struct LibcSp { u32 lo, hi; SceUID uid; volatile int depth; } LibcSp;
+static LibcSp lsp[NLIBC];
+static LibcSp *libc_register(void)
+{
+    SceUID u = sceKernelGetThreadId();
+    SceKernelThreadInfo ti;
+    ti.size = sizeof ti;
+    if (u < 0 || sceKernelReferThreadStatus(u, &ti) < 0 || !ti.stack || ti.stackSize <= 0) return 0;
+    u32 lo = (u32)ti.stack, hi = lo + (u32)ti.stackSize;
+    LibcSp *e = 0;
+    int st = sceKernelCpuSuspendIntr();
+    for (int i = 0; i < NLIBC; i++) {
+        if (lsp[i].hi && lsp[i].lo < hi && lo < lsp[i].hi) lsp[i].hi = 0;   /* an old thread's stack, or our own old entry */
+        if (!lsp[i].hi && !e) e = &lsp[i];
+    }
+    if (e) { e->uid = u; e->depth = 0; e->lo = lo; e->hi = hi; }
+    sceKernelCpuResumeIntr(st);
+    return e;
+}
+static void libc_unregister(void)
+{
+    u32 sp; __asm__ volatile("move %0, $sp" : "=r"(sp));
+    for (int i = 0; i < NLIBC; i++) if (lsp[i].hi && sp - lsp[i].lo < lsp[i].hi - lsp[i].lo) lsp[i].hi = 0;
+}
+static inline LibcSp *libc_self(void)
+{
+    u32 sp; __asm__ volatile("move %0, $sp" : "=r"(sp));
+    for (int i = 0; i < NLIBC; i++) if (lsp[i].hi && sp - lsp[i].lo < lsp[i].hi - lsp[i].lo) return &lsp[i];
+    return 0;
+}
+static int libc_sp_depth(SceUID u)
+{
+    for (int i = 0; i < NLIBC; i++) if (lsp[i].hi && lsp[i].uid == u) return lsp[i].depth;
+    return 0;
+}
 static void libc_enter(void)
 {
     glue_n_libc++;
+    if (!(re4_kernoff & 2)) {
+        LibcSp *e = libc_self();
+        if (!e) e = libc_register();
+        if (e) { e->depth++; return; }
+    }
     SceUID u = sceKernelGetThreadId();
     int st = sceKernelCpuSuspendIntr();
     for (int i = 0; i < NLIBC; i++) if (libc_th[i].uid == u) { ++libc_th[i].depth; sceKernelCpuResumeIntr(st); return; }
@@ -216,6 +272,14 @@ static void libc_enter(void)
 }
 static void libc_leave(void)
 {
+    LibcSp *e = libc_self();
+    if (e && e->depth > 0) {
+        if (--e->depth == 0 && pending_any) {
+            extern int glue_lock_held_by_me(void);
+            if (!glue_lock_held_by_me()) glue_suspend_point();
+        }
+        return;
+    }
     SceUID u = sceKernelGetThreadId();
     int st = sceKernelCpuSuspendIntr(), zero = 0;
     for (int i = 0; i < NLIBC; i++) if (libc_th[i].uid == u) {
@@ -246,7 +310,7 @@ static void suspend_other(GThread *g)
     ti.size = sizeof ti;
     int st = sceKernelCpuSuspendIntr();                     /* the check and the suspend in one piece */
     volatile int *d = libc_depth_of(g->uid, 0);
-    if ((d && *d > 0) || (sceKernelReferThreadStatus(g->uid, &ti) >= 0 && (ti.status & PSP_THREAD_WAITING) && ti.waitId == glue_lock_uid())) {
+    if ((d && *d > 0) || libc_sp_depth(g->uid) > 0 || (sceKernelReferThreadStatus(g->uid, &ti) >= 0 && (ti.status & PSP_THREAD_WAITING) && ti.waitId == glue_lock_uid())) {
         if (!g->pending) { g->pending = 1; pending_any++; }
     } else {
         sceKernelSuspendThread(g->uid);
@@ -343,6 +407,7 @@ void OSExitThread(void *val)
     GThread *g = by_uid(me);
     if (g) { if (g->pending) { g->pending = 0; pending_any--; } os_state(g, OS_MORIBUND); sceKernelDeleteSema(g->wake); g->used = 0; }
     glue_unlock();
+    libc_unregister();
     sceKernelExitDeleteThread(0);
 }
 

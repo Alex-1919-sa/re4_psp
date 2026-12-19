@@ -133,6 +133,7 @@ void re4_occl_note(int room, const f32 v[3][4], const f32 proj11, u32 frame)
 
 /* gx.c frame_begin, list open, before the clear: the depth pass from the predicted next camera */
 extern u32 ge_ext_gen;
+void *list_mem(int size);                        /* gx.c: sceGuGetMemory without its stall update */
 void occl_pass(void *draw_fb)
 { ge_ext_gen++;   /* nr_model_state: depth / fog / blend no longer known */
     if (occl_on() <= 0 || !cam_frame) return;
@@ -160,7 +161,7 @@ void occl_pass(void *draw_fb)
     sceGuEnable(GU_DEPTH_TEST);
     sceGuDepthFunc(GU_GEQUAL);
     sceGuDepthMask(GU_FALSE);                   /* GU_FALSE = depth writes on */
-    struct C { u32 c; s16 x, y, z, pad; } *cv = sceGuGetMemory(2 * sizeof(struct C));
+    struct C { u32 c; s16 x, y, z, pad; } *cv = list_mem(2 * sizeof(struct C));
     cv[0] = (struct C){0xFFFFFFFFu, 0, 0, 0, 0};
     cv[1] = (struct C){0xFFFFFFFFu, OCCL_W, OCCL_H, 0, 0};
     sceGuSendCommandi(211, ((GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT) << 8) | 1);   /* clear mode, this rectangle only */
@@ -236,6 +237,8 @@ void occl_frame_end(void)
 }
 
 /* 1: the box (centre c, half sizes h, world axes) cannot be seen from the camera v (frame N+1, exact) */
+int re4_occl_enabled(void) { return occl_on() > 0; }   /* ModelTrans skips the bone box when off (smalloff 0x10 = old) */
+
 int re4_occl_hidden(int room, const f32 v[3][4], const f32 c[3], const f32 h[3])
 {
     if (occl_on() <= 0) return 0;

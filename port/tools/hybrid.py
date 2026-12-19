@@ -4,7 +4,7 @@
 Edge-collapse decimation cannot thin a twiggy tree: removing a twig shortens it (r103 #59 keeps 553 triangles even at
 8 px of error). But most of those triangles are twigs thinner than a pixel at the far switch distance. So:
   thick (local thickness >= THIN_PX at the switch depth): kept as mesh, decimated with gemodel._decimate(hmax);
-  thin: baked into one billboard per view direction (the LOD tool's billboards.build on the thin triangles only).
+  thin: baked into one billboard per view direction (billboards.build on the thin triangles only).
 Local thickness of a triangle: a ray from its centroid along the inward normal to the first other triangle (the far
 wall of the branch); no hit (open sheets, cards) counts as thick, so walls and foliage cards stay mesh."""
 import json
@@ -58,12 +58,9 @@ def thin_mask(P, idx, dist, px_per_unit=235.0):
 
 
 def crown(model, thin, views, size_mm, centre, cell=64, tex_root=None):
-    """model: the LOD tool mesh JSON (dict); thin: per part a bool array over its triangles -> billboard blob (bbbake.pack)
+    """model: the mesh JSON (lod_export.py) (dict); thin: per part a bool array over its triangles -> billboard blob (bbbake.pack)
     of the thin triangles only, or None"""
-    lod = os.path.join(ROOT, "..", "LOD-tool")
-    sys.path.insert(0, os.path.join(lod, "lod"))
     sys.path.insert(0, HERE)
-    os.environ.setdefault("LOD_LIB", os.path.join(ROOT, "build", "bin", "liblod.dylib"))
     import billboards
     import bbbake
     sub = dict(model, parts=[])
@@ -72,12 +69,12 @@ def crown(model, thin, views, size_mm, centre, cell=64, tex_root=None):
         sub["parts"].append(dict(p, idx=ix.reshape(-1).tolist()))
     if not any(p["idx"] for p in sub["parts"]):
         return None
-    res, atlas = billboards.build(sub, views, merge_deg=15.0, cell=cell, tex_root=tex_root or lod)
+    res, atlas = billboards.build(sub, views, merge_deg=15.0, cell=cell, tex_root=tex_root or "")
     return bbbake.pack(res, atlas, float(size_mm), centre)
 
 
 def thin_parts(model):
-    """the LOD tool mesh JSON (mm) -> per part the thin mask at LOD_DIST, or None when the model is not twiggy enough"""
+    """the mesh JSON (lod_export.py) (mm) -> per part the thin mask at LOD_DIST, or None when the model is not twiggy enough"""
     th = [thin_mask(np.asarray(p["pos"], dtype=np.float64).reshape(-1, 3), p["idx"], LOD_DIST) if p["idx"] else np.zeros(0, bool)
           for p in model["parts"]]
     n, t = sum(len(m) for m in th), sum(int(m.sum()) for m in th)

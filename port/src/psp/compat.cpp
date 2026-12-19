@@ -26,6 +26,7 @@ extern "C" { int re4_sound_off = 1; int re4_snd_nomus = 1; int re4_snd_str = 0; 
 
 // Test hooks for the input script (port/glue/io.c "TP"): move the player; read the player's position for the frame log
 #include "player.h"
+#include "global.h"
 #include "scheduler.h"
 extern "C" void re4_test_teleport(float x, float y, float z, float ry)
 {
@@ -37,12 +38,54 @@ extern "C" void re4_test_teleport(float x, float y, float z, float ry)
 }
 // "<read no> ROOM 101 x y z rot" in input.txt (room tour): the door jump the room scripts use
 #include "sce_at.h"
-extern "C" void re4_test_room(unsigned room, float x, float y, float z, float ry)
+#include "sce_sys.h"
+#include "game.h"
+extern "C" void* malloc(__SIZE_TYPE__);
+#include <string.h>
+#include "room_data.h"
+#include "flag_rsf.h"
+// Every test jump starts from the same progress (2026-12-18): a copy of the new game's save image, loaded before each jump.
+// Without it the tour carried Ashley, lost life and story flags from room to room; the PS2 sweep loads a state per room.
+static u8* s_fresh;
+static unsigned s_room, s_rsf;   // "ROOM ... MASK": save flags (word 0) the room starts with, e.g. its intro event seen
+static void re4_test_fresh(void*)   // SceSys.pDoorFunc: gameDoordemo calls it once the old room is stopped (a load in r207's running event broke the jump)
+{
+    if (s_fresh == 0) return;
+    memcpy(pSaveData, s_fresh, ((SAVE_DATA_HEAD*) s_fresh)->size);
+    GameSave.load(pSaveData);
+    if (s_rsf && RoomData.getRoomSavePtr(s_room)) RsfFlags(s_room)[0] |= s_rsf;
+}
+static void re4_test_fresh_take()
+{
+    if (s_fresh || pSaveData == 0 || pSaveData->base == 0) return;
+    GameSave.save(pSaveData, -1);
+    s_fresh = (u8*) malloc(pSaveData->size);
+    if (s_fresh == 0) { glue_log("pad: no memory for the save image copy\n"); return; }
+    memcpy(s_fresh, pSaveData, pSaveData->size);
+}
+// the pose of a scripted SHOT, same fields as refsweep.py's PS2 pose.txt: Leon's position, camera position, target, yaw
+extern "C" void re4_test_pose(unsigned read_no)
 {
     if (pPL == 0) return;
+    CAMERA_POINT* c = &pG->Camera.param;
+    glue_log("pad: shot %u r%03x pose %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", read_no, pG->room_id,
+             pPL->pos.x, pPL->pos.y, pPL->pos.z, c->Campos.x, c->Campos.y, c->Campos.z, c->Target.x, c->Target.y, c->Target.z, pPL->ang.y);
+}
+extern "C" void re4_test_room(unsigned room, float x, float y, float z, float ry, unsigned rsf)
+{
+    s_room = room; s_rsf = rsf;
+    glue_log("pad: room jump state pl %p rno %d %d %d %d\n", (void*) pPL, pG->Rno0, pG->Rno1, pG->Rno2, pG->Rno3);
+    if (pPL == 0) return;
+    re4_test_fresh_take();
     Vec p = {x, y, z};
     Vec a = {0.0f, ry, 0.0f};
+    // the door refuses while Ashley is out of reach (CheckDoorJumpWithAshley): the 2026-12-06 tour stayed in r332 from
+    // r333 on with the HUD still running; a test jump skips that check
+    int keep = ScfFlagChk(pG, SCF_NO_ASHLEY_DIST_CK);
+    ScfFlagOn(pG, SCF_NO_ASHLEY_DIST_CK);
     SceAtExecRoomJump((u16) room, &p, &a, 0);
+    if (pG->Rno0 == 4) { SceSys.pDoorFunc = (TaskFunc) re4_test_fresh; SceSys.pDoorParam = 0; }
+    if (!keep) ScfFlagOff(pG, SCF_NO_ASHLEY_DIST_CK);
 }
 // "<read no> SAVE" in input.txt (test): the typewriter's save screen (what sceAtFunc_save does), in task slot 2 (only slots 0-3 run)
 void CardSave(int no, int f);

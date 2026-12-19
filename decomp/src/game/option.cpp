@@ -297,7 +297,7 @@ int top_menu(OptionScreen* pOpt)
         }
     }
     {
-        u8 mes[5] = {0x81, 0x82, 0x83, 0x84, 0x85};
+        u8 mes[5] = {MES_CORE(0x81), MES_CORE(0x82), MES_CORE(0x83), MES_CORE(0x84), MES_CORE(0x85)};
 
         cMes.MesSet(mes[pOpt->_rno1], x0, y0, pOpt->_msg_attr, 0, 0, 4);
     }
@@ -345,9 +345,9 @@ int retry_load_menu(OptionScreen* pOpt)
                 int no;
 
                 if (pOpt->_rno2 == 0) {
-                    no = 0x98;
+                    no = MES_CORE(0x98);
                 } else {
-                    no = 0x8A;
+                    no = MES_CORE(0x8A);
                 }
                 cMes.MesSet(no, x0, y0, (pOpt->_msg_attr | 0x40) & ~0x80, 0, 0, 4);
                 cMes.SetCursor(0, 1);
@@ -408,7 +408,7 @@ int retry_load_menu(OptionScreen* pOpt)
         if (confirm == 0) {
             static int x0 = 100;
             static int y0 = 245;
-            u8 mes[4] = {0x87, 0x88, 0x89, 0x86};
+            u8 mes[4] = {MES_CORE(0x87), MES_CORE(0x88), MES_CORE(0x89), MES_CORE(0x86)};
 
             cMes.MesSet(mes[pOpt->_rno2], x0, y0, pOpt->_msg_attr, 0, 0, 4);
         }
@@ -699,7 +699,7 @@ int controller_menu(OptionScreen* pOpt)
         IdSys.unitPtr(0x15, IDC_OPTION)->be_flag &= ~8;
     }
     {
-        u8 mes[4] = {0x8B, 0x8C, 0x92, 0x86};
+        u8 mes[4] = {MES_CORE(0x8B), MES_CORE(0x8C), MES_CORE(0x92), MES_CORE(0x86)};
 
         cMes.MesSet(mes[pOpt->_rno2], x0, y0, pOpt->_msg_attr, 0, 0, 4);
     }
@@ -851,7 +851,7 @@ int brightness_menu(OptionScreen* pOpt)
         u->col0[3] = 0xFF;
     }
     {
-        u8 mes[2] = {0x8D, 0x86};
+        u8 mes[2] = {MES_CORE(0x8D), MES_CORE(0x86)};
 
         cMes.MesSet(mes[pOpt->_rno2], x0, y0, pOpt->_msg_attr, 0, 0, 4);
     }
@@ -949,7 +949,7 @@ int audio_menu(OptionScreen* pOpt)
     }
     u->be_flag |= 8;
     {
-        u8 mes[4] = {0x8E, 0x8E, 0x8E, 0x86};
+        u8 mes[4] = {MES_CORE(0x8E), MES_CORE(0x8E), MES_CORE(0x8E), MES_CORE(0x86)};
 
         cMes.MesSet(mes[pOpt->_rno2], x0, y0, pOpt->_msg_attr, 0, 0, 4);
     }

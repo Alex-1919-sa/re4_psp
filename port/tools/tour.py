@@ -18,7 +18,7 @@ STALL = 30                                   # s without an osd: line (every ~4 
 
 def room_spawns():
     """(room code, x, y, z, rot) of each distinct room, first roominfo record, stages 1-4"""
-    d = bytes(conv.Disc(rooms.DISC1).file("debug/roominfo.dat"))
+    d = bytes(rooms.roominfo())
     n = struct.unpack(">I", d[:4])[0]
     out, seen = [], set()
     for st, o in enumerate(struct.unpack(">%dI" % n, d[4:4 + 4 * n])):
@@ -47,7 +47,7 @@ def script(spawns, secs, shots=()):
     return lines, t
 
 
-SPAWN_SHOT = (LOAD - 5,)                    # one shot at the spawn, before the walk (compare.py)
+SPAWN_SHOT = (LOAD - 5,)                    # one shot at the spawn, before the walk
 WALK_SHOTS = (LOAD + 30, LOAD + 120)        # two shots while walking: 1 s and 4 s into the walk (sweep.py)
 
 
@@ -56,8 +56,15 @@ def jump_frames(spawns, secs, shots=SPAWN_SHOT):
     return {code: [FIRST_JUMP + i * secs * 30 + o for o in shots] for i, (code, *_) in enumerate(spawns)}
 
 
+# room files without room code (no decomp/src/st3/r3xx.cpp) and without a door to them: leftovers, they hang (2026-12-19)
+DEAD = (0x313, 0x314, 0x322, 0x323, 0x324, 0x328, 0x534)   # r328: empty init, r534: one triangle; no way into either
+
+# room table position outside the level; the game's own way in (r331.cpp R331ExecEventS10)
+ENTRY = {0x333: (0x333, -646166.0, -12718.0, -588290.0, -1.78)}
+
+
 def select(stage=None, start=None, only=None):
-    sp = room_spawns()
+    sp = [ENTRY.get(r[0], r) for r in room_spawns() if r[0] not in DEAD]
     if stage:
         sp = [s for s in sp if s[0] >> 8 == stage]
     if start:
@@ -83,8 +90,9 @@ def watch(p, log, start, limit):
             room = int(m.group(1), 16)
         if b"stdout: osd:" in new:
             last_osd = time.time()
-        if time.time() - last_osd > STALL or (limit and time.time() - t0 > limit):
-            stalled = time.time() - last_osd > STALL
+        halt = b"stdout: HALT " in new     # 2026-12-17: the game's HALT (r313 SmdSet) keeps the osd: lines coming
+        if halt or time.time() - last_osd > STALL or (limit and time.time() - t0 > limit):
+            stalled = halt or time.time() - last_osd > STALL
             p.terminate()
             try:
                 p.wait(20)

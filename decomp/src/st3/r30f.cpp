@@ -1,4 +1,7 @@
 #include "types.h"
+
+// PSP port (PS2 room data, 2026-12-04): the PS2 archive puts the models and motions first (CAM at 0x29): the
+// collision table 5 is 0x2A, every index from 0x1F up is GC - 0x1B (st3_1.rel 0x8490-0xc530)
 #include "main_mem.h"
 #include "st_room.h"
 #include "atari.h"
@@ -223,23 +226,23 @@ void R30fInit()
     Vec pos = {0.0f, 0.0f, 0.0f};
     Vec rot = {0.0f, 0.0f, 0.0f};
 
-    r30f_work->bull = (cObjBull*) SetBull(ROOM_ARC_PTR(pG->pRoom, 0x1F), ROOM_ARC_PTR(pG->pRoom, 0x20), &pos, &rot, lv);
+    r30f_work->bull = (cObjBull*) SetBull(ROOM_ARC_PTR(pG->pRoom, 0x4), ROOM_ARC_PTR(pG->pRoom, 0x5), &pos, &rot, lv);
     if (r30f_work->bull) {
         {
             void* mot[12];
 
-            mot[0] = ROOM_ARC_PTR(pG->pRoom, 0x21);
-            mot[1] = ROOM_ARC_PTR(pG->pRoom, 0x22);
-            mot[2] = ROOM_ARC_PTR(pG->pRoom, 0x23);
-            mot[3] = ROOM_ARC_PTR(pG->pRoom, 0x24);
-            mot[4] = ROOM_ARC_PTR(pG->pRoom, 0x25);
-            mot[5] = ROOM_ARC_PTR(pG->pRoom, 0x26);
-            mot[6] = ROOM_ARC_PTR(pG->pRoom, 0x29);
-            mot[7] = ROOM_ARC_PTR(pG->pRoom, 0x2A);
-            mot[8] = ROOM_ARC_PTR(pG->pRoom, 0x2B);
-            mot[9] = ROOM_ARC_PTR(pG->pRoom, 0x2C);
-            mot[10] = ROOM_ARC_PTR(pG->pRoom, 0x2D);
-            mot[11] = ROOM_ARC_PTR(pG->pRoom, 0x36);
+            mot[0] = ROOM_ARC_PTR(pG->pRoom, 0x6);
+            mot[1] = ROOM_ARC_PTR(pG->pRoom, 0x7);
+            mot[2] = ROOM_ARC_PTR(pG->pRoom, 0x8);
+            mot[3] = ROOM_ARC_PTR(pG->pRoom, 0x9);
+            mot[4] = ROOM_ARC_PTR(pG->pRoom, 0xA);
+            mot[5] = ROOM_ARC_PTR(pG->pRoom, 0xB);
+            mot[6] = ROOM_ARC_PTR(pG->pRoom, 0xE);
+            mot[7] = ROOM_ARC_PTR(pG->pRoom, 0xF);
+            mot[8] = ROOM_ARC_PTR(pG->pRoom, 0x10);
+            mot[9] = ROOM_ARC_PTR(pG->pRoom, 0x11);
+            mot[10] = ROOM_ARC_PTR(pG->pRoom, 0x12);
+            mot[11] = ROOM_ARC_PTR(pG->pRoom, 0x1B);
             r30f_work->bull->setMotion(mot);
             r30f_work->bull->setNoSuspend(0);
             if (r30f_work->bull->Motion.pAttachCam == 0) {
@@ -259,13 +262,13 @@ void R30fInit()
     {
         Vec zero = {0.0f, 0.0f, 0.0f};
 
-        r30f_work->lift = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x30), ROOM_ARC_PTR(pG->pRoom, 0x31), &zero, &zero, 0x10, 1);
+        r30f_work->lift = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x15), ROOM_ARC_PTR(pG->pRoom, 0x16), &zero, &zero, 0x10, 1);
         if (r30f_work->lift) {
 #line 195 "D:/Bio4/Prog/r30f.cpp"
             r30f_work->lift->Motion.pAttachCam = (ATTACH_CAMERA*) MEM_ALLOC(0x98, 1, 0xd);
         }
     }
-    r30f_work->sat1 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x5), 0, (Vec*) &vecZero, (Vec*) &vecZero, 2);
+    r30f_work->sat1 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, (Vec*) &vecZero, (Vec*) &vecZero, 2);
 }
 
 // Enemy `no` of the list (entry 0x78 + no); a full room (more than 9 alive) only takes the forced ones.
@@ -675,7 +678,7 @@ static void track_move()
     r30f_work->lift->be_flag |= 2;
     if (r30f_work->truckNo == 1) {
         SceEventStart(1);
-        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x41), 0, 0, 0x200, 0);
+        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x26), 0, 0, 0x200, 0);
         r30f_work->lift->setNoSuspend(1);
         EstSet(r30f_work->lift, -1, 0, 0, EFF_ROOM, 0x15, 1, ESP_CORE_KIND_ROOM04, 0, 0);
         SndCall(6, 0x12, &r30f_work->lift->pList->pList->world, 0, 0x80000000, 0);
@@ -688,13 +691,13 @@ static void track_move()
     r30f_work->lift->setNoSuspend(0);
     r30f_work->lift->Motion.Seq_speed = 1.0f;
     if (r30f_work->truckNo == 0) {
-        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3B), 0, 0, 0x200, 0);
+        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x20), 0, 0, 0x200, 0);
     }
     if (r30f_work->truckNo == 1) {
-        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3E), 0, 0, 0x200, 0);
+        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x23), 0, 0, 0x200, 0);
     }
     if (r30f_work->truckNo == 2) {
-        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x2E), 0, 0, 0x200, 0);
+        r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x13), 0, 0, 0x200, 0);
     }
     EstSet(r30f_work->lift, -1, 0, 0, EFF_ROOM, 5, 0, ESP_CORE_KIND_ROOM00, 0, 0);
     SndCall(6, 0x16, &r30f_work->lift->pList->pList->world, 0, 0, 0);
@@ -772,15 +775,15 @@ static void track_move()
                 int no = r30f_work->truckNo;
 
                 if (no == 0) {
-                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3C), 0, 0, 1, 0);
+                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x21), 0, 0, 1, 0);
                     EstSet(0, -1, 0, 0, EFF_ROOM, 0x18, 0, ESP_CORE_KIND_NONE, 0, 0);
                 }
                 if (r30f_work->truckNo == 1) {
-                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3F), 0, 0, 1, 0);
+                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x24), 0, 0, 1, 0);
                     SceExec(0x12, (TaskFunc) track_destroy, 0, 0, 2, 0);
                 }
                 if (r30f_work->truckNo == 2) {
-                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x2F), 0, 0, 0x200, 0);
+                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x14), 0, 0, 0x200, 0);
                     EstSet(r30f_work->lift, -1, 0, 0, EFF_ROOM, 0x14, 0, ESP_CORE_KIND_NONE, r30f_work->lift, 0);
                     last_bomb();
                     SceExec(0x12, (TaskFunc) pl_gurd, 0, 0, 2, 0);
@@ -804,17 +807,17 @@ static void track_move()
                 hitT = 0;
                 RmfFlagOn(pG, RMF_TRACK_DIE);
                 if (r30f_work->truckNo == 0) {
-                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x3D), 0, 0, 1, 0);
+                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x22), 0, 0, 1, 0);
                     EstSet(0, -1, 0, 0, EFF_ROOM, 8, 0, ESP_CORE_KIND_NONE, 0, 0);
                     EstSet(r30f_work->lift, -1, 0, 0, EFF_ROOM, 9, 0, ESP_CORE_KIND_NONE, r30f_work->lift, 0);
                 }
                 if (r30f_work->truckNo == 1) {
-                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x40), 0, 0, 1, 0);
+                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x25), 0, 0, 1, 0);
                     EstSet(0, -1, 0, 0, EFF_ROOM, 0xA, 0, ESP_CORE_KIND_NONE, 0, 0);
                     EstSet(r30f_work->lift, -1, 0, 0, EFF_ROOM, 0xB, 0, ESP_CORE_KIND_NONE, r30f_work->lift, 0);
                 }
                 if (r30f_work->truckNo == 2) {
-                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x37), 0, 0, 1, 0);
+                    r30f_work->lift->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x1C), 0, 0, 1, 0);
                     EstSet(0, -1, 0, 0, EFF_ROOM, 0x10, 0, ESP_CORE_KIND_NONE, 0, 0);
                 }
                 SndCall(6, 0x15, &r30f_work->lift->pList->pList->world, 0, 0x80000000, 0);
@@ -892,9 +895,9 @@ static void R30f_ride()
         if (pSUB) {
             pSUB->setNoSuspend(1);
         }
-        MotionSetCore(pPL, &pPL->Motion, ROOM_ARC_PTR(pG->pRoom, 0x27), 0, 0, 0x201, 0);
+        MotionSetCore(pPL, &pPL->Motion, ROOM_ARC_PTR(pG->pRoom, 0xC), 0, 0, 0x201, 0);
         if (pSUB) {
-            MotionSetCore(pSUB, &pSUB->Motion, ROOM_ARC_PTR(pG->pRoom, 0x28), 0, 0, 0x201, 0);
+            MotionSetCore(pSUB, &pSUB->Motion, ROOM_ARC_PTR(pG->pRoom, 0xD), 0, 0, 0x201, 0);
         }
         SceSleep((u32) MotionGetMaxFrame(&pPL->Motion));
         pPL->setNoSuspend(0);
@@ -1014,7 +1017,7 @@ static void plemRide(cPlayer* p)
         pPL->dmg.set(0, 0x80);
         pPL->atari.offSca();
         pPL->atari.setPriority(2);
-        MotionSetCore(pPL, &pPL->Motion, ROOM_ARC_PTR(pG->pRoom, 0x27), 0, 0, 0x201, 0);
+        MotionSetCore(pPL, &pPL->Motion, ROOM_ARC_PTR(pG->pRoom, 0xC), 0, 0, 0x201, 0);
         p->r_no_3 = 0;
         p->r_no_2++;
     case 1:
@@ -1243,7 +1246,7 @@ void AreaSet(u32 no)
     switch (no) {
     case 1:
         setArea1();
-        r30f_work->sat2 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x5), 0, (Vec*) &vecZero, (Vec*) &vecZero, 3);
+        r30f_work->sat2 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, (Vec*) &vecZero, (Vec*) &vecZero, 3);
         break;
     case 2:
         setArea2();
@@ -1253,11 +1256,11 @@ void AreaSet(u32 no)
         break;
     case 4:
         setArea3();
-        r30f_work->sat3 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x5), 0, (Vec*) &vecZero, (Vec*) &vecZero, 4);
+        r30f_work->sat3 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, (Vec*) &vecZero, (Vec*) &vecZero, 4);
         break;
     case 5:
         SatMgr.destroy(r30f_work->sat2);
-        r30f_work->sat4 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x5), 0, (Vec*) &vecZero, (Vec*) &vecZero, 5);
+        r30f_work->sat4 = SatMgr.create(ROOM_ARC_PTR(pG->pRoom, 0x2A), 0, (Vec*) &vecZero, (Vec*) &vecZero, 5);
         break;
     case 6:
         setArea4();

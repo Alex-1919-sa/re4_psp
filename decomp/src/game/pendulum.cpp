@@ -1111,6 +1111,72 @@ void PenClothMove3(cModel* m, CLOTH_INFO* c)
     }
 }
 
+// PSP port (P1, 2026-12-14; smalloff 0x1 = every frame): Leon's jacket simulates at 15 Hz. On the frames in between the
+// links only follow the root's motion (as PenClothMove3 carries them) and the parts are re-aimed at the kept positions:
+// no gravity, wind, collision or constraint passes, speeds untouched. Concession: the coat moves less.
+void PenClothKeep3(cModel* m, CLOTH_INFO* c)
+{
+    Mtx mtx;
+    Vec v;
+    Vec a;
+    Vec b;
+    f32 ang;
+    cParts* parts;
+    PEN_INFO* w;
+    const u8* pp;
+    u32 i;
+
+    if (c->Num == 0) {
+        return;
+    }
+    if (m->be_flag & 0x00200000) {   // reset this frame: the full step
+        PenClothMove3(m, c);
+        return;
+    }
+    if (!(c->Flag & 0x20)) {
+        cParts* root = m->getPartsPtr(0);
+        PSVECSubtract(&root->world, &root->world_old, &a);
+        if (!(m->be_flag & 0x00100000)) {
+            PSVECScale(&a, &a, c->Move_rate);
+        }
+        for (i = 0, pp = c->pCloth; i < c->Num; i++, pp++) {
+            w = &PEN_PARTS(m, c, *pp)->Pen;
+            PSVECAdd(&w->Pos, &a, &w->Pos);
+        }
+    }
+    for (i = 0, pp = c->pCloth; i < c->Num; i++, pp++) {
+        parts = PEN_PARTS(m, c, *pp);
+        w = &parts->Pen;
+        if (c->pParent[i] < 0xFF) {
+            parts->world = penPartsNo(m, c, c->pParent[i])->Pen.Pos;
+        }
+        if (!(c->Flag & 8)) {
+            PSVECSubtract(&w->Pos, &parts->world, &v);
+            if (v.x == 0.0f && v.y == 0.0f && v.z == 0.0f) {
+                v = w->Normal;
+            } else {
+                VECNormalize(&v, &v);
+            }
+            PSVECScale(&v, &v, w->Length);
+            PSVECAdd(&parts->world, &v, &w->Pos);
+        }
+        PSMTXMultVecSR(parts->mat, &w->Normal, &a);
+        PSVECSubtract(&w->Pos, &parts->world, &b);
+        if (b.x == 0.0f && b.y == 0.0f && b.z == 0.0f) {
+            b = w->Normal;
+        } else {
+            VECNormalize(&b, &b);
+        }
+        ang = acosf(PSVECDotProduct(&a, &b));
+        if (ang > 0.01f && ang < PI - 0.01f) {
+            PSVECCrossProduct(&a, &b, &a);
+            PSMTXRotAxisRad(mtx, &a, ang);
+            PSMTXConcat(mtx, parts->mat, parts->mat);
+        }
+        TransMatrix(parts->mat, &parts->world);
+    }
+}
+
 // Dead-stripped from the DOL: only its constant pool survives (0.0, PI - 0.01, 0.2, 0.8, 0.01,
 // 0.3, 3.0 between PenClothMove3's and penClothAtMake's).
 static void penClothLinkMove(cModel* parts, PEN_INFO* w, Vec* a, Vec* b, f32 max, Mtx mtx, f32 rate)

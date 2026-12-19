@@ -49,7 +49,7 @@ static void clut_load(int mode, int nb, const void *p)
     u32 key = (u32)mode << 8 | (u32)nb;
     static u32 ge_clut_key;
     if (p == ge_clut && key == ge_clut_key) return;
-    sceGuClutMode(mode, 0, 0xFF, 0);
+    ge_clut_pre(); sceGuClutMode(mode, 0, 0xFF, 0);
     sceGuClutLoad(nb, p);
     ge_clut = p; ge_clut_key = key;
 }
@@ -120,11 +120,10 @@ static const u8 *vram_imm(const u8 *src, u32 size)
         if (slot < 0) { vi_miss++; return src; }
     }
     u8 *dst = (u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vi_head);
-    /* the GE copies it in list order (2026-11-26): the CPU memcpy to uncached VRAM was ~2 % of device samples with the
-     * effect sprites drawn (8 copies a frame), and the CPU is the bottleneck. 512-byte rows of 128 8888 pixels. */
-    sceKernelDcacheWritebackRange(src, size);
-    sceGuCopyImage(GU_PSM_8888, 0, 0, 128, sz >> 9, 128, (void *)src, 0, 0, 128, dst);
-    sceGuTexSync();
+    /* 2026-12-19: by the CPU. sceGuCopyImage in the list left these textures scrambled on the PSP (HUD, menu footer, map legend; not
+     * in PPSSPP). The range is free: no entry of the last two frames overlaps it, and the GE is at most one frame behind */
+    memcpy((void *)((u32)dst | 0x40000000u), src, size);
+    __asm__ volatile("sync" ::: "memory");
     sceGuTexFlush();
     vi[slot].src = src; vi[slot].off = vi_head; vi[slot].size = sz; vi[slot].frame = st_frames;
     vi_head += sz; vi_copies++;
@@ -218,9 +217,9 @@ static int mip_find(const TexObj *t, const u8 **vp)
 /* CMPR textures the converter made swizzled T4 in place (texconv.cmpr_t4, R1): their 16-colour palette (8888) from the
  * sidecar, found by the hash of the texels once per address; misses remembered (old DXT1 data: no palette) */
 #define T4_SALT 0x7C1A40D5u
-typedef struct { const u8 *img; u16 w, h; void *pal; const u8 *mp; u8 nl; u32 used; } T4Tex;   /* mp: levels 1.. in VRAM */
+typedef struct { const u8 *img; u16 w, h; void *pal; const u8 *mp; u8 nl, mpram; u32 used; } T4Tex;   /* mp: levels 1.. in VRAM, or a RAM copy (mpram) */
 static T4Tex t4_tex[256];                        /* 64 sets x 4 ways, LRU */
-static void t4_reset(void) { for (int i = 0; i < 256; i++) free_late(t4_tex[i].pal); memset(t4_tex, 0, sizeof t4_tex); }
+static void t4_reset(void) { for (int i = 0; i < 256; i++) { free_late(t4_tex[i].pal); if (t4_tex[i].mpram) free_late((void *)t4_tex[i].mp); } memset(t4_tex, 0, sizeof t4_tex); }
 #define T4_KEEP 16384
 static void *t4_keep[T4_KEEP];
 static int t4_nkeep;
@@ -234,8 +233,9 @@ static const T4Tex *t4_find(const TexObj *t)
         /* the palette cache is 4-way: an evicted palette is still referenced by native draw fragments (their CLUT load reads it when
          * the GE runs them), so it lives until the fragments go (nr_flush). 2026-11-15: Leon's garbled colours. */
         if (e->pal) { if (t4_nkeep < T4_KEEP) t4_keep[t4_nkeep++] = e->pal; else free_late(e->pal); }
+        if (e->mpram) { if (t4_nkeep < T4_KEEP) t4_keep[t4_nkeep++] = (void *)e->mp; else free_late((void *)e->mp); }   /* referenced by fragments like the palette */
         void *b = 0; u32 sz;
-        const u8 *mp = 0; u8 nl = 1;
+        const u8 *mp = 0; u8 nl = 1, mpram = 0;
         if (glue_ge_find(tex_hash(t), ((u32)t->w | (u32)t->h << 12 | 14u << 24) ^ T4_SALT, &b, &sz) && sz >= 64) {
             if (sz >= 68) {   /* offline mip levels (texconv.t4_mips): into VRAM, then only the palette stays in RAM */
                 u32 n = ((const u32 *)b)[16], total = 0;
@@ -243,7 +243,14 @@ static const T4Tex *t4_find(const TexObj *t)
                 /* not on the immediate path: its VRAM ring is reused within frames (mp is cached) and its GE copy needs a 16-aligned src */
                 if (n && n < 8 && 68 + total <= sz && !vt_imm) {
                     const u8 *src = (const u8 *)b + 68, *p = vram_tex(src, total);   /* +68: never 16-aligned, so the levels are dropped. 2026-11-28: vram_tex_any(src, total, 1) took them, neutral on r100 and the suspect of the dev_mip103 device freeze (r102 load): reverted until proven */
-                    if (p != src) { mp = p; nl = (u8)(1 + n); } else t4_nomip_vram++;
+                    if (p != src) { mp = p; nl = (u8)(1 + n); }
+                    else {
+                        /* 2026-12-06: +68 is never 16-aligned, so every level was dropped (no T4 mips anywhere: census
+                         * 4:N/0 on device). The GE samples the levels from a 16-aligned RAM copy instead */
+                        u8 *r = (gx_dbg & 0x1000) ? 0 : memalign(16, total);
+                        if (r) { memcpy(r, src, total); sceKernelDcacheWritebackRange(r, total); mp = r; mpram = 1; nl = (u8)(1 + n); }
+                        else t4_nomip_vram++;
+                    }
                     vram_tex_forget(src);   /* the blob's address can come back for another texture */
                 }
                 void *pal = memalign(64, 64);
@@ -251,11 +258,13 @@ static const T4Tex *t4_find(const TexObj *t)
             } else t4_nomip_none++;
             sceKernelDcacheWritebackRange(b, 64);
         } else { free_late(b); b = 0; }
-        e->img = t->img; e->w = t->w; e->h = t->h; e->pal = b; e->mp = mp; e->nl = nl;
+        e->img = t->img; e->w = t->w; e->h = t->h; e->pal = b; e->mp = mp; e->nl = nl; e->mpram = mpram;
     }
     e->used = ++tex_tick;
     return e;
 }
+static u32 tex_census[16][2];   /* binds by psm, [1] = with mip levels (2026-12-04 CLUT4/8 census; nr.h logs it) */
+#define TEX_CENSUS(p, l) (tex_census[(p) & 15][(l) > 1]++)
 static int tex_bind_native(const TexObj *t)
 {
     if (t->fmt == 14 && t->lv <= 1 && t->w >= 32 && t->h >= 8 && !(t->w & (t->w - 1)) && !(t->h & (t->h - 1)) && !(gx_dbg & 0x20000000)) {
@@ -263,12 +272,13 @@ static int tex_bind_native(const TexObj *t)
         const void *pal = e->pal;
         if (pal) {
             int nl = (gx_dbg & 0x1000) ? 1 : e->nl;   /* gxdbg 1000: one level */
-            if (ge_clut != pal) { sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad(2, pal); ge_clut = pal; }
-            sceGuTexMode(GU_PSM_T4, nl - 1, 0, 1);
+            if (ge_clut != pal) { ge_clut_pre(); sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad(2, pal); ge_clut = pal; }
+            ge_tex_mode(GU_PSM_T4, nl - 1, 1);
             tex_img(0, t->w, t->h, t->w, vram_tex(t->img, (u32)t->w * t->h / 2));
             const u8 *p = e->mp;
             for (int i = 1; i < nl; i++) { tex_img(i, t->w >> i, t->h >> i, t->w >> i, p); p += ((u32)t->w >> i) * ((u32)t->h >> i) / 2; }
             bound_lv = nl; bound_mf = nl > 1;
+            TEX_CENSUS(GU_PSM_T4, nl);
             return 1;
         }
     }
@@ -302,11 +312,12 @@ static int tex_bind_native(const TexObj *t)
     bound_lv = lv;
     if (gem == 8 && ge_fixed && n.psm == GU_PSM_DXT1) {   /* gecycle 8: DXT1 sampled as swizzled T4 (same bytes and size, no DXT decode): format probe */
         static u16 __attribute__((aligned(16))) gray[16] = {0x0000, 0x1082, 0x2104, 0x3186, 0x4208, 0x528a, 0x630c, 0x738e, 0x8410, 0x9492, 0xa514, 0xb596, 0xc618, 0xd69a, 0xe71c, 0xffff};
-        sceGuClutMode(GU_PSM_5650, 0, 0xff, 0); sceGuClutLoad(2, gray); ge_clut = gray;
-        sceGuTexMode(GU_PSM_T4, 0, 0, 1); tex_img(0, pow2(t->w), pow2(t->h), n.pw, base); bound_lv = 1; return 1;
+        ge_clut_pre(); sceGuClutMode(GU_PSM_5650, 0, 0xff, 0); sceGuClutLoad(2, gray); ge_clut = gray;
+        ge_tex_mode(GU_PSM_T4, 0, 1); tex_img(0, pow2(t->w), pow2(t->h), n.pw, base); bound_lv = 1; return 1;
     }
-    sceGuTexMode(n.psm, lv - 1, 0, n.swz);
+    ge_tex_mode(n.psm, lv - 1, n.swz);
     tex_img(0, pow2(t->w), pow2(t->h), n.pw, base);
+    TEX_CENSUS(n.psm, lv);
     return 1;
 }
 /* textures whose level 0 the converter could not convert in place (rows not a multiple of 16 bytes): a padded GE copy
@@ -345,6 +356,32 @@ static u32 tex_hash(const TexObj *t)
 /* level 0 kept as GX by the converter (rows not a multiple of 16 bytes: HUD strips, small icons): the padded GE copy
  * from the sidecar (gemodel.texture: u32 psm, pitch, height, swizzled, texels). Restored 2026-11-19 for the immediate path. */
 static SideTex side_tex[NSIDE];
+/* 2026-12-16: every texture cache here finds its entry by the texture's address (and size). A file read into memory
+ * that held another texture of that size (sub screens, file pages, the codec: no room change, so no reset) kept the
+ * old entry: on the device the codec's top-left background tile was drawn with the palette of the texture that had
+ * been there (PPSSPP: other heap addresses, not seen). dvd.c / io.c report each range they write
+ * (glue_tex_range_written, gx.c); the entries made from it are dropped at the next frame start. A dropped T4 / side /
+ * pair entry keeps its data until the cache reuses the slot, as on any miss. */
+static void tex_written_apply(void)
+{
+    typeof(tw_q[0]) r[16];
+    int st = sceKernelCpuSuspendIntr();
+    int n = tw_n > 16 ? 1 : tw_n;
+    memcpy(r, tw_q, sizeof r); tw_n = 0;
+    sceKernelCpuResumeIntr(st);
+    for (int j = 0; j < n; j++) {
+        const u8 *a = r[j].p; u32 len = r[j].len;
+        for (int i = 0; i < 64; i++) if (vi[i].src && (u32)(vi[i].src - a) < len) vi[i].src = 0;
+        for (int i = 0; i < NVT; i++) if (vt[i].src && (u32)(vt[i].src - a) < len) vt[i].src = 0;
+        for (int i = 0; i < 256; i++) {
+            if (t4_tex[i].img && (u32)(t4_tex[i].img - a) < len) t4_tex[i].img = 0;
+            if (mip_tex[i].img && (u32)(mip_tex[i].img - a) < len) mip_tex[i].img = 0;
+        }
+        for (int i = 0; i < NSIDE; i++) if (side_tex[i].img && (u32)(side_tex[i].img - a) < len) side_tex[i].img = 0;
+        for (int i = 0; i < 128; i++) if (pair_tex[i].img && ((u32)(pair_tex[i].img - a) < len || (u32)(pair_tex[i].mimg - a) < len)) pair_tex[i].img = 0;
+    }
+    imm_tex_ok = 0;                             /* the immediate path's "same texture as the last draw" */
+}
 static int tex_bind_side(const TexObj *t)
 {
     if (t->fmt > 9 || !gx_tile[t->fmt][2] || (u32)t->img < 0x08000000u || (u32)t->img >= 0x0C000000u) return 0;
@@ -363,9 +400,10 @@ static int tex_bind_side(const TexObj *t)
     if (!e->blob) return 0;
     int psm = (int)e->blob[0];
     if (!clut_bind(t, psm)) return 0;
-    sceGuTexMode(psm, 0, 0, (int)e->blob[3]);
+    ge_tex_mode(psm, 0, (int)e->blob[3]);
     tex_img(0, pow2(t->w), pow2(t->h), (int)e->blob[1], e->blob + 4);
     bound_lv = 1;
+    TEX_CENSUS(psm, 1);
     return 1;
 }
 static int tex_bind_pair(const TexObj *t, const TexObj *m)
@@ -401,10 +439,11 @@ static int tex_bind_pair(const TexObj *t, const TexObj *m)
         /* CLUT and texels into VRAM together: recorded native fragments keep both addresses after the blob is freed */
         const u8 *p = vram_tex((const u8 *)(e->blob + 4), total);
         const void *pal = p; p += 1024;
-        if (ge_clut != pal) { sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad(32, pal); ge_clut = pal; }
-        sceGuTexMode(GU_PSM_T8, nl - 1, 0, 1);
+        if (ge_clut != pal) { ge_clut_pre(); sceGuClutMode(GU_PSM_8888, 0, 0xff, 0); sceGuClutLoad(32, pal); ge_clut = pal; }
+        ge_tex_mode(GU_PSM_T8, nl - 1, 1);
         for (int lv = 0; lv < nl; lv++) { tex_img(lv, w >> lv, h >> lv, w >> lv, p); p += (u32)(w >> lv) * (u32)(h >> lv); }
         bound_lv = nl; bound_mf = nl > 1;
+        TEX_CENSUS(GU_PSM_T8, nl);
         return 1;
     }
     int nl = e->blob[3] > 1 ? (int)e->blob[3] : 1, w = t->w, h = t->h;   /* levels: gemodel.texture_pair (DXT3, 1 byte a texel) */
@@ -419,8 +458,9 @@ static int tex_bind_pair(const TexObj *t, const TexObj *m)
         tex_img(lv, pow2(w), pow2(h), pw, p);
         p += pw * ph;
     }
-    sceGuTexMode(GU_PSM_DXT3, nl - 1, 0, 0);
+    ge_tex_mode(GU_PSM_DXT3, nl - 1, 0);
     bound_lv = nl;
+    TEX_CENSUS(GU_PSM_DXT3, nl);
     return 1;
 }
 

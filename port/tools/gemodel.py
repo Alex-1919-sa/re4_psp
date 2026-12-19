@@ -14,6 +14,7 @@ per-frame data (skinned positions, the game's lit colours). The far-view list ke
 
 Per entry (little-endian, sections 16-aligned):
   u32 nv, ni, ni_lod; u8 col, frac, small, flags; s16 bmin[3], bmax[3]; u32 nv0
+               col: 1 = vertex colours, 2 = PS2 baked colours (128 = 1.0: nr.h draws them unlit, doubled)
                flags: 0x20 = the part is too big to split (stays whole: gx.c's guard-band clipper handles it in every view), 1 = normals (and nidx), 2 = texcoords s16 frac 8 stored as u16 + 32768 (else u16 frac 15 as is)
   vb[nv]       GE vertices: u16 u, v; [u32 abgr]; [s8 nx, ny, nz, 0]; s16 x, y, z; [0 with colour]   (the static
                positions; the normal is the model's, scaled to length 127, for PSP GE lighting; 14/10 bytes, 20/16 coloured)
@@ -48,6 +49,9 @@ LOD2_KEEP = float(os.environ.get("GEMODEL_LOD2_KEEP", "0.03"))   # super-low far
 NEAR_DIST, LOD_DIST, LOD2_DIST = 3000.0, 8000.0, 20000.0   # near: the usual camera distance; gx.c dl_lod_dist / dl_lod2_dist: where far / far2 start (_decimate's hmax and the gate)
 SMALL = 12000.0
 NOSPLIT_GROW = float(__import__("os").environ.get("GEMODEL_NOSPLIT_GROW", "2"))   # 2026-11-12: 8 removed the CPU clipper (7 % of a village frame) but the extra vertices cost the GE more (device 18.8 -> 14.5 fps)
+# 2026-12-16 (untested, off by default): a part that stays whole (nosplit) is split again with this coarser edge limit
+# (world units, e.g. 6000) instead of not at all. 0 = off, same output as before.
+NOSPLIT_SPLIT = float(__import__("os").environ.get("GEMODEL_NOSPLIT_SPLIT", "0"))
 SPLIT = float(__import__("os").environ.get("GEMODEL_SPLIT", "1800"))   # world units (~mm): the longest edge kept. 2026-11-07: 2500 (was off): the GE drops a triangle with a vertex outside its 4096-pixel window; on r101's path that left hill / ground holes (gxdbg 400000 1 pop detector; README 2026-11-07)
 SCALE = {}              # (id(data), model offset) -> the scale the room places it with (conv.py smd)
 
@@ -77,6 +81,7 @@ FILE = ""               # the disc path being converted (conv.py)
 # The zone / per-model decimation (r100 kept 15 %, r101 17 %: broken ground, missing trees, spikes, square wheels) only with GEMODEL_REDUCE=1.
 REDUCE = __import__("os").environ.get("GEMODEL_REDUCE", "0") == "1"
 EM_KEEP = float(__import__("os").environ.get("GEMODEL_EM_KEEP", "0.6" if REDUCE else "1"))   # RE4 Lite: enemy meshes (em/em*, skinned, no face morph) keep 60 % of their triangles; GEMODEL_EM_KEEP=1 turns it off
+UV_TOL = float(__import__("os").environ.get("GEMODEL_UV_TOL", "0.03"))   # _decimate: texcoord error a collapse may cause (share of the texture)
 ST_KEEP = float(__import__("os").environ.get("GEMODEL_ST_KEEP", "0.5"))   # 2026-11-12: static scenery (st*/, not skinned) keeps 50 %: GE triangle rate is the PSP frame limit
 # Triangle budgets (user, 2026-11-13): Leon ~4500 per model, enemies / NPCs ~2500 per model, a room (all st*/rNNN*
 # files together) ~15000. Rooms are sized by a count pass first: GEMODEL_COUNT=1 conv.py ... --only "st*" --out SCRATCH
@@ -185,13 +190,13 @@ LOD_PX_PER_UNIT = 235.0          # screen px of 1 unit at depth 1 (480 px wide, 
 STATS_GATE = {"far_retry": 0, "far_fail": 0, "far2_retry": 0, "far2_fail": 0}
 
 
-def _far_gated(idx, pos, vtx, triples, keep, min_tris, unit, dist, small=False, cap=1.0):
+def _far_gated(idx, pos, vtx, triples, keep, min_tris, unit, dist, small=False, cap=1.0, uv=None, uvtol=0.0, attr=None):
     """_far with a quality gate: the reduced list must stay within LOD_ERR_PX of the near list at view depth `dist`
     (units: `unit` per game unit). On failure the share doubles up to `cap`; past that: [] (caller falls back)."""
     tol = LOD_ERR_PX * dist / LOD_PX_PER_UNIT * unit   # _decimate's hmax; the gate allows its sampling slack (1.4x)
     k = "far2" if small else "far"
     while True:
-        out = _far(idx, pos, vtx, triples, keep, min_tris, small, hmax=tol)
+        out = _far(idx, pos, vtx, triples, keep, min_tris, small, hmax=tol, uv=uv, uvtol=uvtol, attr=attr)
         if not out or _surf_err(idx, out, pos, tol / 3) <= tol * 1.4:
             return out
         if keep >= cap:
@@ -201,15 +206,17 @@ def _far_gated(idx, pos, vtx, triples, keep, min_tris, unit, dist, small=False, 
         keep = min(cap, keep * 2)
 
 
-def _far(idx, pos, vtx, triples, keep, min_tris, small=False, hmax=None):
+def _far(idx, pos, vtx, triples, keep, min_tris, small=False, hmax=None, uv=None, uvtol=0.0, attr=None):
     """Far list (2026-11-20): seam-safe quadric collapse (_decimate) to `keep` of the triangles. The old grid clustering
     (_lod) merged seam vertices that share a position but not a UV, so far walls showed smeared / wrong texels (r103 house)."""
     if len(idx) // 3 < min_tris:
         return []
     bone = [struct.unpack_from("<h", vtx, t[0] * 8 + 6)[0] for t in triples]
     weld = {}
-    out = _decimate(list(idx), pos, [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], bone, keep, dmin=8 if small else None, hmax=hmax)
-    return out if out and len(out) < len(idx) * (1 if small else 7 / 10) else []
+    out = _decimate(list(idx), pos, [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], bone, keep, dmin=8 if small else None, hmax=hmax, uv=uv, uvtol=uvtol * (3 if small else 2) if attr else uvtol, attr=attr, comp=0 if attr else COMP_KEEP)
+    # attr = scenery (2026-12-19): small pieces shrink too (hmax keeps them in place; r219's fences and chandeliers are only such
+    # pieces), the texture may slide 2-3 x UV_TOL, and a far list pays off from 15 % fewer triangles
+    return out if out and len(out) < len(idx) * (1 if small else 85 / 100 if attr else 7 / 10) else []
 
 
 def _quadric(a, b, c, area=True):
@@ -312,7 +319,7 @@ def _list_tris(idx):
     return sorted(r)
 
 
-def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=False, turn=None, dmin=None, hmax=None):
+def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=False, turn=None, dmin=None, hmax=None, uv=None, uvtol=0.0, attr=None, comp=COMP_KEEP):
     """RE4 Lite: half-edge collapses to existing vertices, cheapest quadric error first, until `keep` of the
     triangles are left. Works on positions: a position on a texture / colour / normal seam (several vertices) moves
     with all its twins, each onto the twin of the target position next to it, so the seam stretches and never tears
@@ -327,12 +334,37 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
     distance: the plane quadrics let thin pointed branch tips go for free, a 7 m tree lost 68 cm of twigs at 70 %). sym: a collapse is repeated on the mirror side (the axis most positions mirror
     on), so symmetric models stay symmetric. turn (cosine): no face turns further than that from its original direction
     (wide gentle curves such as a truck's hood arch keep their shape; flat areas are not affected). Returns the new index list (unused
-    vertices are dropped by the caller)."""
+    vertices are dropped by the caller). uv (texcoord per vertex, 2026-12-18): a collapse is refused when a moved triangle's
+    texcoords leave its original texture mapping by more than uvtol (r214: a flat door with mirrored texcoords lost its
+    centre column and drew as streaks: plane quadrics see no error there). attr ((colour, normal) per vertex, 2026-12-19): PS2 models repeat a corner once per
+    strip with another colour / normal, and every repeat counted as a seam (r219: 42148 -> 42082 far triangles). Corners with
+    the same position, bone and texcoord collapse as one; each surviving triangle corner then takes the repeat whose colour
+    and normal are nearest to what it had, so hard light edges stay."""
     import heapq
+    idx0, twins = idx, {}
+    if attr is not None and uv is not None:
+        m_ = {}
+        for v in sorted(set(idx)):
+            twins.setdefault(m_.setdefault((pos[v], bone[v], uv[v]), v), []).append(v)
+        idx = [m_[pos[v], bone[v], uv[v]] for v in idx]
     tris = [list(idx[t:t + 3]) for t in range(0, len(idx) - 2, 3)]
+    otris = [tuple(t) for t in tris]
+    def uv_ok(t, u, v):                          # original face t's texture mapping at v's position vs v's texcoord
+        a, b, c = otris[t]
+        if u not in (a, b, c):
+            return True
+        A, P = pos[a], pos[v]
+        e1 = [pos[b][k] - A[k] for k in range(3)]; e2 = [pos[c][k] - A[k] for k in range(3)]; d = [P[k] - A[k] for k in range(3)]
+        g11 = sum(x * x for x in e1); g12 = sum(x * y for x, y in zip(e1, e2)); g22 = sum(x * x for x in e2)
+        det = g11 * g22 - g12 * g12
+        if det <= 1e-9 * max(g11 * g22, 1e-30):
+            return True
+        r1 = sum(x * y for x, y in zip(d, e1)); r2 = sum(x * y for x, y in zip(d, e2))
+        s_, t_ = (g22 * r1 - g12 * r2) / det, (g11 * r2 - g12 * r1) / det
+        return all(abs(uv[a][k] + s_ * (uv[b][k] - uv[a][k]) + t_ * (uv[c][k] - uv[a][k]) - uv[v][k]) <= uvtol for k in (0, 1))
     target = 0 if tol is not None else int(len(tris) * keep)
     if len(tris) < (dmin if dmin is not None else 8 if loose else DEC_MIN):
-        return idx
+        return idx0
     vt, grp = {}, {}                             # vertex -> its live triangles; position -> its vertices
     for t, (a, b, c) in enumerate(tris):
         for v in (a, b, c):
@@ -393,7 +425,7 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
         size = {}
         for a, b, c in tris:
             r = root(pid[a]); size[r] = size.get(r, 0) + 1
-        locked |= {p for p in grp if size.get(root(p), 0) <= COMP_KEEP}
+        locked |= {p for p in grp if size.get(root(p), 0) <= comp}
     def normal(a, b, c):
         ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
         vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
@@ -507,6 +539,8 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
                 n1 = normal(*(pos[v if w == u else w] for w in tr))
                 if n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= 0:
                     return False
+                if uv is not None and not uv_ok(t, u, v):
+                    return False
                 if turn is not None and n_orig[t]:   # no face turns more than the limit from where it started
                     ln = (n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]) ** .5
                     if ln > 1e-12 and (n1[0] * n_orig[t][0] + n1[1] * n_orig[t][1] + n1[2] * n_orig[t][2]) / ln < turn:
@@ -559,7 +593,14 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
             continue
         if collapse(pu, pv) and pu in mir and pv in mir and mir[pu] != pu:
             collapse(mir[pu], mir[pv])           # the same collapse on the other side: symmetric models stay symmetric
-    return [w for tr in tris if tr for w in tr]
+    if not twins:
+        return [w for tr in tris if tr for w in tr]
+    out = []
+    for t, tr in enumerate(tris):
+        for k, w in enumerate(tr or ()):
+            c, n = attr[idx0[3 * t + k]]
+            out.append(min(twins[w], key=lambda v: sum(abs(a - b) for a, b in zip(c, attr[v][0])) + sum(abs(a - b) for a, b in zip(n, attr[v][1]))))
+    return out
 
 
 def _split(idx, verts, limit):
@@ -808,7 +849,8 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
         bone = [struct.unpack_from("<h", vtx, t[0] * 8 + 6)[0] for t in triples]
         weld = {}                                # same coordinates (and bone) = one position, whatever the source index
         idx = _decimate(idx, pos, [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], bone, keep,
-                        hmax=LOD_ERR_PX * NEAR_DIST / LOD_PX_PER_UNIT * (1 << frac))   # 2026-11-21: near list within 2 px at 3 m
+                        hmax=LOD_ERR_PX * NEAR_DIST / LOD_PX_PER_UNIT * (1 << frac),
+                        uv=[(w[3], w[4]) for w in verts], uvtol=UV_TOL * (256 if tex_s16 else 32768), attr=None if enemy or skin else [(w[5], w[8]) for w in verts])   # 2026-11-21: near list within 2 px at 3 m
         used = sorted(set(idx).union(*(hyb or [])))
         remap = {v: i for i, v in enumerate(used)}
         idx = [remap[v] for v in idx]
@@ -821,14 +863,19 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
     small = int(all((bmax[k] - bmin[k]) / float(1 << frac) <= SMALL for k in range(3)))
     rel = 1.0 / keep if 0 < keep < 1 else 1.0    # the far levels are shares of the original, idx may already be at BASE_KEEP
     fk = min(1.0, (EM_LOD_KEEP if enemy else LOD_KEEP) * rel)
-    lod = hyb[0] if hyb else _far_gated(idx, pos, vtx, triples, fk, EM_LOD_MIN if enemy else LOD_MIN_TRIS, 1 << frac, LOD_DIST)
+    fuv = dict(uv=[(w[3], w[4]) for w in verts], uvtol=UV_TOL * (256 if tex_s16 else 32768), attr=None if enemy or skin else [(w[5], w[8]) for w in verts])
+    lod = hyb[0] if hyb else _far_gated(idx, pos, vtx, triples, fk, EM_LOD_MIN if enemy else LOD_MIN_TRIS, 1 << frac, LOD_DIST, **fuv)
     # far2 for every rigid part, small ones too (2026-11-20 probe: 80 % of far2 draws fell back to the full mesh)
     # gated (2026-11-21): a failing far2 doubles its share up to the far share; past that it is the far list itself
-    lod2 = hyb[1] if hyb else (_far_gated(idx, pos, vtx, triples, min(1.0, LOD2_KEEP * rel), 8, 1 << frac, LOD2_DIST, small=True, cap=fk) or lod) if not enemy else []   # super-low level (rigid streams only)
+    lod2 = hyb[1] if hyb else (_far_gated(idx, pos, vtx, triples, min(1.0, LOD2_KEEP * rel), 8, 1 << frac, LOD2_DIST, small=True, cap=fk, **fuv) or lod) if not enemy else []   # super-low level (rigid streams only)
     if lod:
         STATS["lod"] += 1
     sidx = _split(idx, verts, 1e30 if skin else limit)   # a GE-skinned part is not split (the GE clips nothing but the near plane, but the bones move the vertices anyway)
     nosplit = len(verts) - nv > NOSPLIT_GROW * nv
+    if nosplit and NOSPLIT_SPLIT > SPLIT:
+        del verts[nv:]
+        sidx = _split(idx, verts, limit * NOSPLIT_SPLIT / SPLIT)
+        nosplit = len(verts) - nv > NOSPLIT_GROW * nv
     lod_flat = 0
     if not lod and not nosplit and len(sidx) > len(idx) * 5 // 4:
         lod, lod_flat = idx, 8   # header flag 0x08: the far list is the unsplit list (same shape; gx.c uses it from 8 m). no far list: the unsplit list (the split only matters close by; the split grew r101's parts up to 5x)
@@ -850,7 +897,7 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
             vb += struct.pack("<I", r | g << 8 | b << 16 | a << 24)
         vb += nb + struct.pack("<hhh", x, y, z) + (b"\0\0" if col else b"")
 
-    head = struct.pack("<IIIBBBB3h3hI", nv, len(idx), len(lod), int(bool(col)), frac, small, int(bool(nrm)) | 2 * bool(tex_s16) | (0x10 if skin_ok else 0) | (0x20 if nosplit else 0) | (0 if skin_ok else 0x40) | lod_flat, *bmin, *bmax, nv0)
+    head = struct.pack("<IIIBBBB3h3hI", nv, len(idx), len(lod), 2 if col == 2 else int(bool(col)), frac, small, int(bool(nrm)) | 2 * bool(tex_s16) | (0x10 if skin_ok else 0) | (0x20 if nosplit else 0) | (0 if skin_ok else 0x40) | lod_flat, *bmin, *bmax, nv0)
     pidx = [t[0] for t in triples] + [0] * (nv - nv0)
     out = _pad(head) + _pad(bytes(vb)) + _pad(struct.pack("<%dH" % nv, *pidx))
     out += _pad(struct.pack("<%dH" % len(idx), *idx))
@@ -876,7 +923,8 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
         STATS["skin_lists"] += 1
     if rigid is None:
         rigid = not bool(skin)
-    if UNINDEX_RIGID and rigid and not skin_ok and idx:
+    # shortcut: PS2 baked-colour entries (col 2) stay indexed (the unindexed stream has no colour); give it a colour stream if GE time shows it
+    if UNINDEX_RIGID and rigid and not skin_ok and idx and col != 2:
         # Lazy import keeps gemodel usable both as conv.py's top-level module and in package-based tests.
         try:
             from .unindex_rigid import unindex_entry
@@ -932,7 +980,7 @@ def model(d, base, size):
     shift, vtxo, nvtx = d[base + 0x28], rd(0x30), struct.unpack_from("<H", d, base + 0x38)[0]
     if not pparts or not vtxo or not ptex or not nvtx:
         return
-    col = bool(flags & 0x80000000) and pclr
+    col = ((2 if flags & 0x08000000 else 1) if flags & 0x80000000 and pclr else 0)   # 2: PS2 baked colours (ps2swap FLAG_PS2_BAKED), 128 = 1.0
     vtx = bytes(d[base + vtxo:base + vtxo + nvtx * 8])
     tex = bytes(d[base + ptex:base + size])
     clr = bytes(d[base + pclr:base + size]) if col else b""
@@ -981,7 +1029,8 @@ def model(d, base, size):
         budget = HERO_TRIS if hero else NPC_TRIS if enemy else None
         keep = _zone_keep(FILE) if scenery else max(0.1, min(1.0, (budget - small) / big)) if big else 1.0
     if not REDUCE:                               # 2026-11-20 (user): every model at BASE_KEEP of its triangles (small screen); face-morph (shape) models stay whole
-        keep = BASE_KEEP if not rd(0x2C) else 1.0
+        # 2026-12-19 (user): Leon, Ashley and the other player models keep every triangle up close; their far list is as before
+        keep = BASE_KEEP if not rd(0x2C) and not hero else 1.0
     if BAKE and scenery and not COUNT:
         PENDING.append(dict(d=d, base=base, size=size, col=col, shift=shift, vtx=vtx, tex=tex, clr=clr, nrm=nrm, nrm_s8=nrm_s8,
                             s16=bool(flags & 0x80000000), k2=k2, limit=limit, keep=keep, pparts=pparts, ndl=ndl, ntex=rd(0x24)))
@@ -1057,19 +1106,23 @@ BB_K1 = 0xB111B0A2      # billboard blob of a model: (BB_K1, k2), bbbake.py, nr.
 CROWN_K1 = 0xB111B0A3   # crown billboard (hybrid.py: the thin triangles; drawn with the far / far2 lists, which then hold only the thick ones)
 HYBRID = os.environ.get("GEMODEL_HYBRID", "1") != "0"
 HYB = False             # set per model by model(): it has a crown
-BB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "build", "billboards")
+BB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "build", "billboards") if os.environ.get("GEMODEL_BB") == "1" else ""   # off since 2026-12-19 (halos, smears, no gain on the PSP); 1: bake them first (viewpaths.py, lod_export.py, bbbake.py)
 PAIR_SALT = 0x5A17F00D
 MIP_SALT = 0x3A1F00D5
 T4_SALT = 0x7C1A40D5
 
 
 def texture_clut(t4, w, h, pal, nmip=0, mips=b""):
-    """palette of a CMPR texture converted to swizzled T4 in place (texconv.cmpr_t4), keyed k1 = FNV-1a of the T4
-    texels, k2 = (w | h << 12 | 14 << 24) ^ T4_SALT. Entry: u32 16 colours ABGR (GE 8888 CLUT); with mip levels then
+    """palette of a CMPR texture converted to swizzled T4 in place (texconv.cmpr_t4), keyed k1 (returned, for the header stamp:
+    conv.tex_stamp) = FNV-1a of the T4 texels + palette (2026-12-19: texels alone gave r205's flat black another flat
+    texture's palette), k2 = (w | h << 12 | 14 << 24) ^ T4_SALT. Entry: u32 16 colours ABGR (GE 8888 CLUT); with mip levels then
     u32 nmip and the swizzled T4 levels 1..nmip (texconv.t4_mips, same palette)."""
-    ENTRIES[(fnv(t4), (w | h << 12 | 14 << 24) ^ T4_SALT)] = b"".join(struct.pack("<BBBB", *c) for c in pal) + (
+    clut = b"".join(struct.pack("<BBBB", *c) for c in pal)
+    k1 = fnv(bytes(t4) + clut)
+    ENTRIES[(k1, (w | h << 12 | 14 << 24) ^ T4_SALT)] = clut + (
         struct.pack("<I", nmip) + mips if nmip else b"")
     STATS["tex_t4"] = STATS.get("tex_t4", 0) + 1
+    return k1
 
 
 def texture_mips(ge0, w, h, nmip, mips):
@@ -1249,6 +1302,10 @@ def _entry_baked(vpos, uv, idx, lod, frac, limit, side, tex):
     ni_in = len(idx)
     sidx = _split(idx, verts, limit)
     nosplit = len(verts) - nv > NOSPLIT_GROW * nv   # (always splitting: r101 near 35k -> 214k triangles; those parts get the clipper)
+    if nosplit and NOSPLIT_SPLIT > SPLIT:
+        del verts[nv:]
+        sidx = _split(idx, verts, limit * NOSPLIT_SPLIT / SPLIT)
+        nosplit = len(verts) - nv > NOSPLIT_GROW * nv
     if not lod and not nosplit and len(sidx) > ni_in * 5 // 4:
         lod = idx              # no far list: the unsplit list (r101: a 369-triangle house part split to 1421, drawn 7 times)
     if nosplit:

@@ -80,14 +80,14 @@ int Esp3f_Alloc(u32 WorkSize, u32 Num, cEsp3f** ppEsp, cEffectCore* pEff_core)
         return 0;
     }
     e = (cEsp3f*)p;
-    e->info = *pEff_core;
+    EspSetCoreInfo(e, *pEff_core);
     w = &e->m_Free;
     w->nElem = per;
     w->nWork = n;
     for (i = 0; i < w->nWork; i++) {
         if (PullEsp(&c, 0x3f)) {
             c->m_Rno0 = 1;
-            c->info = *pEff_core;
+            EspSetCoreInfo(c, *pEff_core);
             w->pBuf[i] = c;
         } else {
             u32 j;

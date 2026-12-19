@@ -27,8 +27,11 @@ sys.path.insert(0, os.path.join(ROOT, "decomp", "tools", "motion"))
 import meshbin
 
 AFS_PATH = os.path.join(ROOT, "build/ps2/iso/DATA/BIO4DAT.AFS")
+BAKE_AMB = (0.0, 0.0, 0.0)   # added before BAKE_GAIN (ps2body.lit_amb), not to models with the PS2 flag 0x40000000
+BAKE_GAIN = 1.0              # baked room colours x this (ps2body.room_file: the room LIT's largest PS2 colour factor, 2026-12-18)
 T4 = {}                      # valid CMPR bytes -> (GE palette, T4 texels, width, height)
 T4_BAD = set()               # payloads ambiguous across palettes/dimensions; keep these as ordinary CMPR
+T4_FX = set()                # effect-pack payloads (gc_tpl soft_t4): T4 on any path (conv.tpl gives etc/ files no T4 otherwise)
 STATS = {"files": 0, "kept": 0, "models": 0, "textures": 0, "t4": 0}
 LOG = []
 
@@ -37,12 +40,19 @@ class Afs:
     """BIO4DAT.AFS: u32 'AFS\\0', count, {ofs, size}[count], {name table ofs, size}; names 0x30 each (0x20 chars).
     Names repeat (language sets, size-0 placeholders): the first non-empty entry of a name wins."""
     def __init__(self, path=AFS_PATH):
+        self.base = 0                    # byte offset of the archive in path
+        if not os.path.exists(path):     # no extracted copy: read DATA/BIO4DAT.AFS inside the PS2 ISO (ps2iso.py)
+            import ps2iso
+            path = ps2iso.ISO
+            self.base = ps2iso.find("DATA/BIO4DAT.AFS")[0]
+        self.path = path
         self.f = open(path, "rb")
+        self.f.seek(self.base)
         n = struct.unpack("<4xI", self.f.read(8))[0]
         t = struct.unpack("<%dI" % (2 * n), self.f.read(8 * n))
         self.ents = [(t[2 * i], t[2 * i + 1]) for i in range(n)]
         no, ns = struct.unpack("<II", self.f.read(8))
-        self.f.seek(no)
+        self.f.seek(self.base + no)
         nb = self.f.read(ns)
         self.index = {}
         for i in range(n):
@@ -55,7 +65,7 @@ class Afs:
         if i is None:
             return None
         o, s = self.ents[i]
-        self.f.seek(o)
+        self.f.seek(self.base + o)
         return self.f.read(s)
 
 
@@ -110,9 +120,13 @@ def build_body(d, n, rel, ents, new):
     out = bytearray(a32(16 + 8 * n))
     where = {}
     offs = []
+    put = {}                                     # id(new bytes) -> offset: one copy of data shared by several slots
     for i, (tag, o) in enumerate(ents):
-        if i in new:
+        if i in new and id(new[i]) in put:
+            offs.append(put[id(new[i])])
+        elif i in new:
             out += bytes(a32(len(out)) - len(out))
+            put[id(new[i])] = len(out)
             offs.append(len(out)); out += new[i]
         elif not o:
             offs.append(0)
@@ -171,27 +185,123 @@ def ps2_parts(b):
     return out
 
 
-def ps2_mesh(b, g):
-    """PS2 model bytes + the GameCube meshbin.Mesh of the same object -> a GameCube Mesh with the PS2 geometry"""
+def ps2_header(b):
+    """The GameCube header fields the PS2 BIN carries itself (LE): version 0x18, blend 0x1C, flags 0x24, heads at 0x50
+    (16 bytes each, b[9] of them). Checked against the GC BINs of pl00 and em10 (2026-12-04): heads and blend identical.
+    The PS2 BINs have no flip table (no pointer, no table anywhere on the PS2 disc): flipTbl stays 0."""
+    version, pblend, flags = struct.unpack_from("<II4xI", b, 0x18)
+    heads = []
+    for i in range(b[9]):
+        r = b[0x50 + 16 * i:0x60 + 16 * i]
+        heads.append(meshbin.Head(r[0], r[1], r[2], r[3], struct.unpack_from("<3f", r, 4)))
+    blend = None
+    if version == meshbin.VERSION_NEW and pblend:
+        blend = [struct.unpack_from("<4H", b, pblend + 4 + 8 * k) for k in range(struct.unpack_from("<i", b, pblend)[0])]
+    return version, flags, heads, blend
+
+
+SOFT_MAX = 64 * 64       # gc_tpl: soft-alpha textures up to this many texels become RGBA8 (4 bytes a texel)
+SOFT_SHARE = 0.10        # ... when more than this share of texels has a partial alpha (16 < a < 240)
+FLAG_PS2_BAKED = 0x08000000     # BIN flag (unused by the game): PS2 baked vertex colours, 128 = 1.0 (gemodel col byte 2)
+
+
+CELL_MM = float(os.environ.get("PS2_CELL", "2000"))   # room part split cell (mm); 0 = off. r101 PPSSPP: 4 m cells clip 4.1 M verts / 120 frames, 2 m 1.3 M (none 5.4 M)
+
+
+def _cells(tris, vtx, shift):
+    """2026-12-06: a big room part -> one part per CELL_MM grid cell (by triangle centroid). PS2 rooms keep large
+    parts; on the PSP r101 clipped ~36 a frame against the guard band (GC rooms ~11), which overflowed the ME clip ring
+    and put the clipping on the CPU. Smaller parts: only the cells near the camera cross the planes."""
+    if not CELL_MM or len(tris) < 64:
+        return [tris]
+    pos = {i: k[:3] for k, i in vtx.items()}
+    cell = CELL_MM * (1 << shift)
+    cen = [tuple(sum(pos[t[j][0]][a] for j in range(3)) / 3.0 for a in range(3)) for t in tris]
+    lo = [min(c[a] for c in cen) for a in range(3)]
+    hi = [max(c[a] for c in cen) for a in range(3)]
+    if all(hi[a] - lo[a] < cell for a in range(3)):
+        return [tris]
+    groups = {}
+    for t, c in zip(tris, cen):
+        groups.setdefault(tuple(int((c[a] - lo[a]) // cell) for a in range(3)), []).append(t)
+    STATS["cells"] = STATS.get("cells", 0) + len(groups) - 1
+    return [groups[k] for k in sorted(groups)]
+
+
+def ps2_mesh(b, g=None):
+    """PS2 model bytes (+ optionally the GameCube meshbin.Mesh of the same object, whose header tables are then kept)
+    -> a GameCube Mesh with the PS2 geometry"""
     shift = b[8]
     parts = ps2_parts(b)
-    rigid = g.weight_palette_num <= 1
+    version, flags, heads, blend = ps2_header(b)
+    # PS2 part bone lists and GC weight ids are both joint numbers (head parts_no): GC pl08 hair weights go up to 83 with
+    # 33 heads, its face uses {3, 4, 27, 28} = the PS2 face part's bones. A parts_no -> head index remap (2026-12-05) turned
+    # Leon's face sideways; rebind() moves weights on joints the GC skeleton places differently.
+    if g is None:
+        rigid = all(pal is None for _, _, bt in parts for pal, _ in bt)
+    else:
+        rigid = g.weight_palette_num <= 1
     vtx, nrm, tex, wts = {}, {}, {}, {}
+    # room / SMD BINs (no 0x200 flag): V1 = (s, t, 1, adc), V2 = RGBA baked vertex colour (128 = 1.0), no normals
+    # (2026-12-04: the ground textures came from V2 = colour read as UVs). Colours kept raw; nr.h draws them doubled.
+    # 2026-12-11: flag 0x10000000 (136 room BINs: r100 r101 r20e r22b r400 r500 r504 r506, e.g. r101's dead trees) is the
+    # lit layout without 0x200: V1 = normal + adc, V2 = (s, t, 1, flag), a weight palette first. Read as baked they took
+    # their UVs from the normals and their colours from the STQ (blue 1, alpha 0): red / green trunks, billboards too.
+    # 2026-12-19: 535 more BINs in 118 files (enemy and player weapons, some EFMs) have neither flag and are lit too: alpha 0,
+    # so invisible. The data decides: V1 of a baked vertex is (s, t, 1, adc), a normal's z is not 1 all over a mesh.
+    baked = not flags & 0x10000200 and all(v[1][2] == 1 for _, _, bt in parts for _, vs in bt for v in vs)
+    clr = {}
     if rigid:
-        wts = {i: i for i in range(len(g.weights))}
+        wts = {i: i for i in range(len(g.weights) if g else len(heads))}
     m_parts = []
     for rec, bones, batches in parts:
         tris = []
         for pal, verts in batches:
             idx = []
-            for v0, v1, v2 in verts:
-                wi = 0
+            if baked:
+                verts, fsum = [(v0, (0, 0, 0, v1[3]), (v1[0], v1[1]), v2) for v0, v1, v2 in verts], {}
+                start = 0
+                for i, (v0, v1, _, _) in enumerate(verts):
+                    if v1[3] and (i == 0 or not verts[i - 1][1][3]):
+                        start = i                            # strip restart: winding parity from here
+                    if i < 2 or v1[3]:
+                        continue
+                    a, bb, c = verts[i - 2][0], verts[i - 1][0], v0
+                    if (i - start) & 1:
+                        a, bb = bb, a
+                    u = (bb[0] - a[0], bb[1] - a[1], bb[2] - a[2]); w = (c[0] - a[0], c[1] - a[1], c[2] - a[2])
+                    fn = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0])
+                    ln = sum(q * q for q in fn) ** 0.5
+                    if ln:
+                        for j in (i - 2, i - 1, i):
+                            o = fsum.setdefault(j, [0.0, 0.0, 0.0])
+                            for k in range(3):
+                                o[k] += fn[k] / ln
+                nv = []
+                for i, (v0, v1, t, c) in enumerate(verts):
+                    f = fsum.get(i, [0.0, 1.0, 0.0]); ln = sum(q * q for q in f) ** 0.5 or 1.0
+                    nv.append((v0, (f[0] / ln * 127, f[1] / ln * 127, f[2] / ln * 127, v1[3]), t, c))
+                verts = nv
+            for vv in verts:
+                v0, v1, v2 = vv[:3]
+                ci = 0
+                if baked:
+                    r, g_, b_ = (max(0, min(255, int((q + (0 if flags & 0x40000000 else BAKE_AMB[k])) * BAKE_GAIN + 0.5))) for k, q in enumerate(vv[3][:3]))
+                    a = max(0, min(255, vv[3][3]))
+                    ci = clr.setdefault(r << 24 | g_ << 16 | b_ << 8 | min(255, a * 2), len(clr))
+                wi = bones[0] if rigid and g is None and bones else 0    # rigid: one matrix per head, the part's bone
                 if not rigid:
                     if pal is None:
                         raise ValueError("skinned batch without a weight palette")
                     ids, ws, cnt = pal[v0[3] >> 1]
                     inf = [(s, w) for s, w in zip(ids[:cnt], ws[:cnt]) if w > 0.0] or [(ids[0], 1.0)]   # weight-0 slots hold junk (em34: 30 of 12)
                     ids, ws, cnt = [s for s, _ in inf], [w for _, w in inf], len(inf)
+                    if any(s >= len(bones) for s in ids[:cnt]):
+                        # 2026-12-18: r202's EFF EFM model 1 (cannon debris) uses slots 11-16 with 7 bones (slots 0-6 are
+                        # the heads); the IndexError dropped the whole EFF entry, and with it the room's placed effects
+                        # (torch flames). Such pieces ride the part's first bone.
+                        STATS["bad_slot"] = STATS.get("bad_slot", 0) + 1
+                        ids = tuple(s if s < len(bones) else 0 for s in ids)
                     bid = [bones[s] for s in ids[:cnt]] + [0] * (3 - cnt)
                     pct = [int(round(w * 100)) for w in ws[:cnt]] + [0] * (4 - cnt)
                     key = (tuple(bid), cnt, tuple(pct))
@@ -200,7 +310,7 @@ def ps2_mesh(b, g):
                 pi = vtx.setdefault((v0[0], v0[1], v0[2], wi), len(vtx))
                 ni = nrm.setdefault(n8 + (wi,), len(nrm))
                 ti = tex.setdefault((v2[0], v2[1]), len(tex))
-                idx.append(((pi, ni, 0, ti), v0, v1[3]))
+                idx.append(((pi, ni, ci, ti), v0, v1[3]))
             for i in range(2, len(idx)):
                 if idx[i][2]:                                # ADC: strip restart, no triangle
                     continue
@@ -214,13 +324,14 @@ def ps2_mesh(b, g):
                 if fn[0] * vn[0] + fn[1] * vn[1] + fn[2] * vn[2] < 0:
                     a, bb = bb, a
                 tris.append((a[0], bb[0], c[0]))
-        prims = [meshbin.Prim(meshbin.OP_TRIANGLES, [v for t in tris[k:k + 21000] for v in t]) for k in range(0, len(tris), 21000)]
-        f = rec
-        part = meshbin.Part(f[0], f[1], f[2], f[3], f[4], (f[5], f[6], f[7]), f[8], f[9], f[10], 0, f[11], len(tris), 0, prims)
-        part.size = (part.stream_len() + 31) & ~31
-        m_parts.append(part)
+        for tris in (_cells(tris, vtx, shift) if baked and rigid else [tris]):
+            prims = [meshbin.Prim(meshbin.OP_TRIANGLES, [v for t in tris[k:k + 21000] for v in t]) for k in range(0, len(tris), 21000)]
+            f = rec
+            part = meshbin.Part(f[0], f[1], f[2], f[3], f[4], (f[5], f[6], f[7]), f[8], f[9], f[10], 0, f[11], len(tris), 0, prims)
+            part.size = (part.stream_len() + 31) & ~31
+            m_parts.append(part)
     if rigid:
-        weights = list(g.weights)
+        weights = list(g.weights) if g else [meshbin.Weight((i, 0, 0), 1, (100, 0, 0, 0)) for i in range(len(heads))]
     else:
         if len(wts) > 0xFF:
             raise ValueError("%d weight entries (> 255)" % len(wts))
@@ -230,9 +341,26 @@ def ps2_mesh(b, g):
     if len(vtx) > 0xFFFF or len(nrm) > 0xFFFF or len(tex) > 0xFFFF:
         raise ValueError("over 65535 vertices")
     inv = lambda dct: [k for k, _ in sorted(dct.items(), key=lambda kv: kv[1])]
-    m = meshbin.Mesh(version=g.version, flags=g.flags | meshbin.FLAG_NRM_S8 | meshbin.FLAG_TEX_S16_CLR, shift=shift,
+    # keep only entries a triangle uses (strip joins / ADC drop some): meshbin.parse sizes the arrays by the max index
+    used = [sorted({v[k] for p in m_parts for pr in p.prims for v in pr.verts}) for k in (0, 1, 3)]
+    clr_out = inv(clr) if baked else [0xFFFFFFFF]
+    if len(clr_out) > 0xFFFF:
+        raise ValueError("over 65535 colours")
+    remap = [{o: n for n, o in enumerate(u)} for u in used]
+    for p in m_parts:
+        for pr in p.prims:
+            pr.verts = [(remap[0][v[0]], remap[1][v[1]], v[2], remap[2][v[3]]) for v in pr.verts]
+    vtx, nrm, tex = ({k: remap[j][i] for k, i in dct.items() if i in remap[j]} for j, dct in enumerate((vtx, nrm, tex)))
+    if g is None:
+        m = meshbin.Mesh(version=version, flags=flags | meshbin.FLAG_NRM_S8 | (FLAG_PS2_BAKED if baked else 0) | meshbin.FLAG_TEX_S16_CLR, shift=shift,
+                         n_tex=struct.unpack_from("<H", b, 2)[0], weight_palette_num=len(weights), weight_ext_num=0,
+                         x8=0x50 if version == meshbin.VERSION_NEW else 0, heads=heads, vtx=inv(vtx), nrm=inv(nrm),
+                         clr=clr_out, tex=inv(tex), weights=weights, parts=m_parts, blend_table=blend, flip_table=None,
+                         shapes=None, fill=meshbin.FILL)
+        return m
+    m = meshbin.Mesh(version=g.version, flags=g.flags | meshbin.FLAG_NRM_S8 | (FLAG_PS2_BAKED if baked else 0) | meshbin.FLAG_TEX_S16_CLR, shift=shift,
                      n_tex=struct.unpack_from("<H", b, 2)[0], weight_palette_num=len(weights) if not rigid else g.weight_palette_num,
-                     weight_ext_num=0, x8=g.x8, heads=g.heads, vtx=inv(vtx), nrm=inv(nrm), clr=[0xFFFFFFFF],
+                     weight_ext_num=0, x8=g.x8, heads=g.heads, vtx=inv(vtx), nrm=inv(nrm), clr=clr_out,
                      tex=inv(tex), weights=weights, parts=m_parts, blend_table=g.blend_table, flip_table=g.flip_table,
                      shapes=None, fill=g.fill)
     return m
@@ -294,14 +422,19 @@ def gs_unswizzle(raw, w, h, psm, cw, tbw):
     return [mem[_t8(x, y, tbw)] for y in range(h) for x in range(w)]
 
 
-def ps2_textures(d):
-    """PS2 TPL -> [(w, h, [[r, g, b, a]] texels, palette or None, indices or None)]"""
+def ps2_textures(d, linear=False, transpose=True):
+    """PS2 TPL -> [(w, h, [[r, g, b, a]] texels, palette or None, indices or None)]; linear: the texels are stored
+    linear whatever their size (font sheets, 2026-12-17: their own upload path; unswizzled they came out scrambled)"""
     out = []
     for i in range(struct.unpack_from("<I", d, 4)[0]):
         o = 0x10 + 0x30 * i
         w, h = struct.unpack_from("<HH", d, o)
         po, co = struct.unpack_from("<II", d, o + 0x20)
-        psm = (struct.unpack_from("<Q", d, o + 0x28)[0] >> 20) & 0x3F
+        q, short = o + 0x28, False
+        if po == 0 and co == 0 and struct.unpack_from("<I", d, o + 0x10)[0]:   # moji8.tpl: pointers + TEX0 0x10 earlier (2026-12-17)
+            po, co = struct.unpack_from("<II", d, o + 0x10)
+            q, short = o + 0x18, True              # and the texels linear (one GS page exactly, 256x64 C4)
+        psm = (struct.unpack_from("<Q", d, q)[0] >> 20) & 0x3F
         if psm in (0x13, 0x14):
             n = 16 if psm == 0x14 else 256
             raw = [list(struct.unpack_from("<4B", d, co + 4 * k)) for k in range(max(n, 32))]
@@ -309,10 +442,13 @@ def ps2_textures(d):
             pal = [[r, g, b, min(255, a * 2)] for r, g, b, a in pal]
             qwc = struct.unpack_from("<I", d, o + 0xC)[0]
             raw = d[po:po + qwc * 16]
-            if qwc * 16 >= 8192:   # one GS page or more: uploaded as a PSMCT32 rect w / 2 wide (GS swizzled)
-                tbw = (struct.unpack_from("<Q", d, o + 0x28)[0] >> 14) & 0x3F
+            # record byte 6 bit 1 = stored GS-swizzled (uploaded as a PSMCT32 rect w / 2 wide); 2026-12-17: the old rule "one
+            # GS page or more" scrambled the bit-1-clear big textures (r100-r102 sample: 219 of 2121 room textures, the
+            # PS2 fonts, the codec faces, Hunnigan); linear decodes match the art for 0 / 1, swizzled for 2 / 3
+            if qwc * 16 >= 8192 and d[o + 6] & 2 and not short and not linear:
+                tbw = (struct.unpack_from("<Q", d, q)[0] >> 14) & 0x3F
                 idx = gs_unswizzle(raw, w, h, psm, w // 2, tbw)
-            elif psm == 0x14:      # under a page: stored linear (pl00 gloves, 2026-11-20)
+            elif psm == 0x14:      # linear (pl00 gloves, 2026-11-20)
                 idx = [(raw[i >> 1] >> 4) if i & 1 else raw[i >> 1] & 15 for i in range(w * h)]
             else:
                 idx = list(raw[:w * h])
@@ -322,21 +458,76 @@ def ps2_textures(d):
             out.append((w, h, img, None, None))
         else:
             raise ValueError("PS2 texture psm %#x" % psm)
+        if d[o + 6] & 1 and transpose:
+            # 2026-12-18: only for lit models (characters). Baked room models (SMD) sample the texture as stored: transposed
+            # back, r214's studded door drew as streaks and its ornate wall as another texture (ps2body.smd_be).
+            # 2026-12-05: record byte 6 bit 0 = stored transposed (the PS2 swaps the model's s / t); the decoded UVs are in
+            # GC order, so transpose back (392 of 392 vs the GC dims; Leon's hair drew as a lumpy dome; PCSX2 GS dump)
+            w, h, img, pal, idx = out[-1]
+            out[-1] = (h, w, [img[x * w + y] for y in range(w) for x in range(h)], pal,
+                       [idx[x * w + y] for y in range(w) for x in range(h)] if idx else idx)
+            STATS["transposed"] = STATS.get("transposed", 0) + 1
     return out
 
 
-def gc_tpl(d, gc=None, masks=frozenset()):
+def quantize_rgba(img, k=16):
+    """Median cut over R, G, B and A (quant.quantize keeps only alpha 0 / 255): 16 colours for a soft-alpha CLUT8 texture
+    that becomes T4 (2026-12-05: core.dat's 128x128 glow sprites drew as hard-edged discs around the torches)."""
+    cnt = {}
+    for q in img:
+        t = tuple(q)
+        cnt[t] = cnt.get(t, 0) + 1
+    clear = [c for c in cnt if c[3] == 0]                  # a box of its own: the background stays exactly 0
+    boxes = [b for b in (clear, [c for c in cnt if c[3]]) if b]
+    def score(b):
+        if b is clear:
+            return -1
+        r = max(max(c[ch] for c in b) - min(c[ch] for c in b) for ch in range(4))
+        return r * sum(cnt[c] for c in b) if len(b) > 1 else -1
+    while len(boxes) < k:
+        b = max(boxes, key=score)
+        if score(b) <= 0:
+            break
+        ch = max(range(4), key=lambda ch: max(c[ch] for c in b) - min(c[ch] for c in b))
+        b.sort(key=lambda c: c[ch])
+        half, acc, cut = sum(cnt[c] for c in b) / 2, 0, 1
+        for i, c in enumerate(b[:-1]):
+            acc += cnt[c]
+            if acc >= half:
+                cut = i + 1
+                break
+        boxes.remove(b)
+        boxes += [b[:cut], b[cut:]]
+    pal, where = [], {}
+    for j, b in enumerate(boxes):
+        n = sum(cnt[c] for c in b)
+        pal.append([(sum(c[ch] * cnt[c] for c in b) + n // 2) // n for ch in range(4)])
+        for c in b:
+            where[c] = j
+    pal += [[0, 0, 0, 0]] * (k - len(pal))
+    return pal, [where[tuple(q)] for q in img]
+
+
+DEFAULT_CAP = [int(os.environ.get("TEX_CAP", "128"))]      # 3D models; ps2body sets GE_MAX for the menu files (ss/)
+
+
+def gc_tpl(d, gc=None, masks=frozenset(), texs=None, soft_t4=False, cap=None, transpose=True):
     """PS2 TPL bytes -> GameCube TPL (big-endian, CMPR entries; T4 data + T4 registry where eligible).
-    gc: the GameCube TPL of the same slot (wrap modes by texture index)"""
+    gc: the GameCube TPL of the same slot (wrap modes by texture index); texs: already decoded textures (ps2room.py);
+    soft_t4: soft-alpha textures above SOFT_MAX go T4 with alpha (16 levels, 4 bpp) and T4 on any path (T4_FX: effect
+    packs). Small ones stay RGBA8: as T4 (core.dat 146 soft textures, -1.7 MB) r208's torch stands, flames and the aim
+    laser were not drawn (2026-12-05, cause not found)"""
     sys.path.insert(0, HERE)
     import texconv
     from quant import quantize
-    texs = ps2_textures(d)
+    texs = ps2_textures(d, transpose=transpose) if texs is None else texs
     n = len(texs)
     gcn = struct.unpack_from(">I", gc, 4)[0] if gc else 0
     def gcmask(k):
-        """Whether the GC slot is already an indexed intensity/alpha texture."""
-        if gc is None or k >= gcn:
+        """Whether the GC slot is already an indexed intensity/alpha texture (no GC TPL: ps2room.py, masks decide)."""
+        if gc is None:
+            return True
+        if k >= gcn:
             return False
         desc = struct.unpack_from(">I", gc, 8)[0]
         th = struct.unpack_from(">I", gc, desc + 8 * k)[0]
@@ -350,14 +541,20 @@ def gc_tpl(d, gc=None, masks=frozenset()):
         if i < gcn:
             th = struct.unpack_from(">I", gc, struct.unpack_from(">I", gc, 8)[0] + 8 * i)[0]
             ws, wt = struct.unpack_from(">II", gc, th + 0x10)
-        cap = int(os.environ.get("TEX_CAP", "128"))     # conv.TEX_CAP: conv.tpl would resample the slot as CMPR
+        if cap is None:                                 # menus / HUD pass texconv.GE_MAX (as conv.tpl keeps them at 512)
+            cap = DEFAULT_CAP[0]                        # conv.TEX_CAP: conv.tpl would resample the slot as CMPR
         if w > cap or h > cap:
             nw, nh = w, h
             while nw > cap or nh > cap:
                 nw, nh = max(1, nw // 2), max(1, nh // 2)
             img, w, h, pal, idx = texconv._resize_rgba(img, w, h, nw, nh), nw, nh, None, None
         fmt = 14
-        if i in masks and i > 0 and texs[i - 1][:2] == texs[i][:2] and w % 8 == 0 and h % 4 == 0 and gcmask(i):
+        soft = sum(1 for q in img if 16 < q[3] < 240) > SOFT_SHARE * w * h
+        t4shape = not (w & (w - 1) or h & (h - 1) or w < 32 or h < 8)
+        # 2026-12-06: masks are one set per file, so a colour texture at a mask's index in another TPL became I8 too (alpha
+        # = brightness): the village women drew see-through (em15 tpl 473 tex 1, chroma 7). PS2 masks are pure grey (chroma 0).
+        if i in masks and i > 0 and texs[i - 1][:2] == texs[i][:2] and w % 8 == 0 and h % 4 == 0 and gcmask(i) and \
+                sum(max(q[:3]) - min(q[:3]) for q in img) < 0.5 * len(img):
             # an alpha_tex mask: GX I8 after its colour, so conv.tpl pairs them into one DXT3 (Leon's hair cards, 2026-11-20)
             # the mask is its RGB: pl00 hair has the soft strand gradient in RGB, only a hard cut-out in alpha (2026-11-20)
             lum = [(q[0] * 77 + q[1] * 150 + q[2] * 29) >> 8 for q in img]
@@ -365,9 +562,17 @@ def gc_tpl(d, gc=None, masks=frozenset()):
             fmt = 1
         elif i + 1 in masks and i + 1 < n and texs[i + 1][:2] == texs[i][:2] and gcmask(i + 1):
             blob = texconv._cmpr_encode(img, w, h)   # a pair colour: real CMPR (conv.tpl reads it as the DXT3 source), no T4
-        elif not (w & (w - 1) or h & (h - 1) or w < 32 or h < 8):
+        elif soft and w * h <= SOFT_MAX and w % 4 == 0 and h % 4 == 0:
+            # 2026-12-05: soft alpha (light glows, torch flames, PS2 alpha in the colour texture): GX RGBA8 -> GE 8888.
+            # CMPR keeps 1 bit of alpha: effect flames and glows (core.dat EFF) drew jagged / hard-edged
+            fmt = 6
+            blob = bytes(c for ty in range(0, h, 4) for tx in range(0, w, 4)
+                         for half in ((3, 0), (1, 2)) for t in range(16)
+                         for c in (img[(ty + (t >> 2)) * w + tx + (t & 3)][half[0]], img[(ty + (t >> 2)) * w + tx + (t & 3)][half[1]]))
+            STATS["soft"] = STATS.get("soft", 0) + 1
+        elif t4shape:
             if pal is None:
-                pal, idx = quantize([list(p) for p in img], 16)
+                pal, idx = (quantize_rgba if soft else quantize)([list(p) for p in img], 16)
             lin = bytes(idx[k] | idx[k + 1] << 4 for k in range(0, w * h, 2))
             t4blob = bytes(texconv._swizzle(lin, w // 2, h))
             # Keep the container valid GX CMPR even if the optional T4 registry
@@ -383,6 +588,8 @@ def gc_tpl(d, gc=None, masks=frozenset()):
                 blob = texconv._cmpr_encode(img, w, h)
             else:
                 T4[blob] = entry
+                if soft_t4:
+                    T4_FX.add(blob)
             STATS["t4"] += 1
         else:
             blob = texconv._cmpr_encode(img, w, h)
@@ -521,7 +728,7 @@ def hakase(path, d):
     name; the other parts (sound nests) are copied. Returns d unchanged when there is no PS2 file or it does not fit."""
     # Payload mappings are only needed while conv.py converts this container's
     # TPLs. Clearing here bounds memory across full --ps2 disc runs.
-    T4.clear(); T4_BAD.clear()
+    T4.clear(); T4_BAD.clear(); T4_FX.clear()
     name = os.path.splitext(os.path.basename(path))[0] + ".dat"
     NAME[0] = name[:-4]
     ps2 = afs().get(name)

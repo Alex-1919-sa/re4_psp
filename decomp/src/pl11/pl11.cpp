@@ -1,4 +1,4 @@
-// pl11 module (pl11.rel = pl15.rel): Ashley in the knight armour. cSubAshley reuses the cSubChar
+// pl11 module: the partner Ashley (PS2 pl11.rel layout, see below). cSubAshley reuses the cSubChar
 // routines of game/pl_npc.cpp and only replaces modelSet / setFace / setHand.
 
 #include "atari.h"
@@ -18,48 +18,44 @@ static void Pl11Init(cEm* em)
     StaFlagOff(pG, STA_CRITICAL);
 }
 
+// 2026-12-05: cSubAshley follows the PS2 pl11.rel (SNR2), because the partner archive em/pl11.drs
+// now comes from the PS2 pl11.dat (125 slots: body 4/5, head 9/8, hands 12..16 with texture 17,
+// effects 20, face shapes 111/112). The GC module (knight armour layout, effects 0x11, texture 5)
+// read the wrong slots: EspDataLoad "Invalid" and a model.cpp HALT on the first spawn.
+
 // Constructor: hp from the saved ashley_life, the light area on, the players' foot shadow table,
-// the partner effects (archive 0x11 as group 4), and registers herself as pSUB.
+// the partner effects (archive 20 as group 4), and registers herself as pSUB.
 cSubAshley::cSubAshley()
 {
     hp = pG->ashley_life;
     State.SetLightIgnore();
     pFsdTbl = pl_fs_tbl;
-    EspDataLoad((u32) SUB_ARC(this, 0x11), EFF_PL01, 0);
+    EspDataLoad((u32) SUB_ARC(this, 20), EFF_PL01, 0);
     pSUB = this;
 }
 
-// Builds the armour model set from the partner archive: the body (4/5) as the base model, the
-// head with the face shapes (7/0xB, m_pFace), the hair (6/8) and two armour parts (9, 0xA with
-// texture 5), then the hands (setHand(0)).
+// PS2 modelSet: ot_type 7 (as cPlayer::init1), the body (4/5) as the base model, the head (9 with
+// texture 8; be_flag 0x40 except in r20a / r20b), then the hands (setHand(0)). The PS2 module
+// leaves m_pFace unset, so setFace stays a no-op as on the PS2.
 void cSubAshley::modelSet()
 {
     cModelInfo* info;
 
+    ot_type = 7;
     if (modelInit(SUB_ARC(this, 4), SUB_ARC(this, 5)) == 0) {
         pLog->err(0, 0, "cSubChar::modelSet() failed.");
     }
-    info = ModInfoMgr.create(SUB_ARC(this, 7), SUB_ARC(this, 0xB));
-    m_pFace = info;
+    info = ModInfoMgr.create(SUB_ARC(this, 9), SUB_ARC(this, 8));
     if (info) {
-        addModel(info);
-    }
-    info = ModInfoMgr.create(SUB_ARC(this, 6), SUB_ARC(this, 8));
-    if (info) {
-        addModel(info);
-    }
-    info = ModInfoMgr.create(SUB_ARC(this, 9), SUB_ARC(this, 5));
-    if (info) {
-        addModel(info);
-    }
-    info = ModInfoMgr.create(SUB_ARC(this, 0xA), SUB_ARC(this, 5));
-    if (info) {
+        if ((u16) (pG->room_id - 0x20A) >= 2) {
+            info->be_flag |= 0x40;
+        }
         addModel(info);
     }
     setHand(0);
 }
 
-// Face expression on the head shapes: 0 ends the blend (neutral), 1 / 2 the shapes 0x6C / 0x6D
+// Face expression on the head shapes: 0 ends the blend (neutral), 1 / 2 the shapes 111 / 112
 // with blend type 2, 3 / 4 the same shapes with type 6 (held).
 void cSubAshley::setFace(int no)
 {
@@ -73,19 +69,19 @@ void cSubAshley::setFace(int no)
     case 0:
         break;
     case 1:
-        data = SUB_ARC(this, 0x6C);
+        data = SUB_ARC(this, 111);
         type = 2;
         break;
     case 2:
-        data = SUB_ARC(this, 0x6D);
+        data = SUB_ARC(this, 112);
         type = 2;
         break;
     case 3:
-        data = SUB_ARC(this, 0x6C);
+        data = SUB_ARC(this, 111);
         type = 6;
         break;
     case 4:
-        data = SUB_ARC(this, 0x6D);
+        data = SUB_ARC(this, 112);
         type = 6;
         break;
     }
@@ -96,8 +92,8 @@ void cSubAshley::setFace(int no)
     }
 }
 
-// Hand models: m_pModRHand (right) 0xC / 0xD / 0xE and m_pModLHand (left) 0xF / 0x10 / 0xF for
-// hand set 0 (open) / 1 / 3, all with the body texture 5.
+// Hand models: m_pModRHand (right) 12 / 13 / 14 and m_pModLHand (left) 15 / 16 / 15 for hand
+// set 0 (open) / 1 / 3, all with the hand texture 17.
 void cSubAshley::setHand(int no)
 {
     cModelInfo* info;
@@ -107,19 +103,8 @@ void cSubAshley::setHand(int no)
         deleteModelInfo(m_pModRHand);
         m_pModRHand = 0;
     }
-    switch ((u32) no) {
-    case 0:
-    default:
-        data = SUB_ARC(this, 0xC);
-        break;
-    case 1:
-        data = SUB_ARC(this, 0xD);
-        break;
-    case 3:
-        data = SUB_ARC(this, 0xE);
-        break;
-    }
-    m_pModRHand = ModInfoMgr.create(data, SUB_ARC(this, 5));
+    data = SUB_ARC(this, no == 1 ? 13 : no == 3 ? 14 : 12);
+    m_pModRHand = ModInfoMgr.create(data, SUB_ARC(this, 17));
     if (m_pModRHand) {
         addModel(m_pModRHand);
     }
@@ -127,19 +112,8 @@ void cSubAshley::setHand(int no)
         deleteModelInfo(m_pModLHand);
         m_pModLHand = 0;
     }
-    switch ((u32) no) {
-    case 0:
-    default:
-        data = SUB_ARC(this, 0xF);
-        break;
-    case 1:
-        data = SUB_ARC(this, 0x10);
-        break;
-    case 3:
-        data = SUB_ARC(this, 0xF);
-        break;
-    }
-    info = ModInfoMgr.create(data, SUB_ARC(this, 5));
+    data = SUB_ARC(this, no == 1 ? 16 : 15);
+    info = ModInfoMgr.create(data, SUB_ARC(this, 17));
     m_pModLHand = info;
     if (info) {
         addModel(info);

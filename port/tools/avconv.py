@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline movie conversion for the PSP port (conv.py --av): Sofdec movie/*.sfd -> build/disc_snd/movie/.
+"""Offline movie conversion for the PSP port (conv.py --av): Sofdec movie/*.sfd -> build/disc_act/movie/.
 
 Each unique movie becomes three files (formats in build/run/audio_formats.md):
   NAME.h264  H.264 Annex B elementary stream, baseline, 480x272, 29.97 fps, access units split by AUD NALs
@@ -9,7 +9,7 @@ Each unique movie becomes three files (formats in build/run/audio_formats.md):
              u32 pts (90 kHz ticks, frame n = n * 3003), u32 flags (bit 0 = IDR).
 
 Source: the .sfd is MPEG-PS with mpeg1video 512x336 (SAR 200:219) and ADX audio 32 kHz stereo; ffmpeg demuxes
-it. Picture: the display aspect is kept (scale by SAR, then fit into 480x272 and pad with black bars).
+it. Picture: scaled to the full 480x272.
 
 Movies are identical across the two discs (same bytes); a name present on both discs is converted once, and a
 name with different bytes on the two discs is an error.
@@ -32,9 +32,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PTS_STEP = 3003                                   # 90 kHz ticks per frame at 30000/1001
 ATRACDENC = os.environ.get("ATRACDENC") or os.path.expanduser("~/tools/atracdenc/build/src/atracdenc")
-VIDEO_FILTER = ("setsar=200/219,scale=iw*sar:ih,"              # square pixels: 512x336 -> 467x336 (DAR kept)
-                "scale=480:272:force_original_aspect_ratio=decrease,"
-                "pad=512:272:(480-iw)/2:(oh-ih)/2:black,setsar=1")        # 512 wide (GE rows), picture in the left 480
+# Full screen: the 512x336 picture is the game's 16:9 view (the PS2 shows it letterboxed on a 4:3 screen, like the game itself);
+# the stream's pixel aspect (200:219) says otherwise and squashed people (2026-12-19).
+VIDEO_FILTER = "scale=480:272,pad=512:272:0:0:black,setsar=1"          # 512 wide (GE rows), picture in the left 480
 
 
 def _annexb_units(data):
@@ -114,7 +114,7 @@ def convert_one(name, sfd, out_dir, tmp):
     return r.stdout.decode().strip()
 
 
-def convert(discs, out_root=os.path.join(ROOT, "build", "disc_snd"), only=None):
+def convert(discs, out_root=os.path.join(ROOT, "build", "disc_act"), only=None):
     """discs: open conv.Disc objects (both discs). Writes out_root/movie/NAME.{mvd,vgs} for every movie/*.sfd."""
     if not shutil.which("ffmpeg"):
         raise SystemExit("avconv: needs ffmpeg on PATH")
@@ -148,7 +148,7 @@ def main():
     import conv
     ap = argparse.ArgumentParser()
     ap.add_argument("images", nargs="+", help="one or more disc images (the movies are merged)")
-    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_snd"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_act"))
     ap.add_argument("--only", nargs="*", help="movie names (default: all)")
     a = ap.parse_args()
     convert([conv.Disc(i) for i in a.images], a.out, a.only)

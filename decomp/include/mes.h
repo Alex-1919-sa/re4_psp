@@ -305,4 +305,11 @@ extern MessageControl cMes;
 extern MessageData MesData;
 extern u32 mes_col_tbl[10];
 
+// Shared messages (core file) past the action prompts: the PS2 file has 15 more prompts, so they sit 15 later.
+#if RE4_PSP
+#define MES_CORE(no) ((no) + 0xF)
+#else
+#define MES_CORE(no) (no)
+#endif
+
 #endif

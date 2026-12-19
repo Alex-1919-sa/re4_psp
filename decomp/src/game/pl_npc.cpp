@@ -42,8 +42,11 @@ void catchOn();
 int getFallPos(cSubChar* pl, Vec* pos, Vec* rot);
 void waterProc(cSubChar* pl);
 
-// Motion data `no` of the partner's motion archive.
-#define SUB_MOT(pl, no) PL_ARC_PTR((pl)->subArc, no)
+// Motion data `no` (GC numbering) of the partner's motion archive. 2026-12-05: the partner
+// archives come from the PS2 (plNN.dat), which has 3 more model slots before the motions; the PS2
+// cSubChar reads every GC slot + 3 (init: 21 / 113 for GC 0x12 / 0x6E).
+#define SUB_MOT_PS2 3
+#define SUB_MOT(pl, no) PL_ARC_PTR((pl)->subArc, (no) + SUB_MOT_PS2)
 #define SUB_MOTBASE(pl) (&(pl)->m_MotBase)
 // MotionSetCore with the sequence table as the 4th argument (declared int in motion.h).
 #define MOT_SET(m, w, data, seq, a, b, c) MotionSetCore(m, w, data, seq, a, b, c)
@@ -1100,7 +1103,7 @@ void pl_fall_ok(cPlayer* pl)
     pl->subArc = arc;
     switch (pl->r_no_1) {
     case 0:
-        MOT_SET(pl, &pl->Motion, PL_ARC_PTR(arc, 0x3E), PL_ARC_PTR(arc, 0x68), 0, 5, 0);
+        MOT_SET(pl, &pl->Motion, PL_ARC_PTR(arc, 0x3E + SUB_MOT_PS2), PL_ARC_PTR(arc, 0x68 + SUB_MOT_PS2), 0, 5, 0);
         pl->Wep->setTrans(0, 0);
         pl->r_no_1 = 1;
     case 1:

@@ -250,7 +250,7 @@ struct EspDeleteKey {
     void* c;
     cModel* pMod;
 };
-int EspLiveEach(int (*fn)(cEsp*, void*), void* arg);   // esp.cpp (PSP port): walk only the live slots
+int EspLiveEachOwner(const void* owner, int (*fn)(cEsp*, void*), void* arg);
 
 static int espDeleteOne(cEsp* esp, void* arg)
 {
@@ -286,7 +286,7 @@ void EspDelete(int a, int b, void* c, cModel* pMod)
     EspDeleteKey key = { a, b, c, pMod };
     u32 i;
 
-    if (EspLiveEach(espDeleteOne, &key)) {   // PSP port: same slots, same order, without touching dead ones
+    if (EspLiveEachOwner(c, espDeleteOne, &key)) {
         return;
     }
     for (i = 0; i < sys->nEsp; i++) {

@@ -16,6 +16,7 @@
 #include "path.h"
 #include "trans.h"
 #include "ge_imm.h"
+#include "sscrn.h"
 GXTexObj* IdGeTex(u8 id, u8 no);   // id_tex.cpp
 
 
@@ -850,6 +851,10 @@ void idSysMove02(ID_UNIT* u)
                 u->col[3] = 0.0f;
             }
         } else {
+#if RE4_PSP
+            // PSP port: PS2 curves fade in to 256; as a byte that is 0 (the inventory's footer text was invisible, 2026-12-19)
+            r = r > 255.0f ? 255.0f : r < 0.0f ? 0.0f : r;
+#endif
             u->col[3] = r;
             u->col[0] = (f32) u->col0[0];
             u->col[1] = (f32) u->col0[1];
@@ -1206,6 +1211,7 @@ static GXTexObj* IdGeMask(ID_UNIT* u, GXTexObj* obj)
         ge_imm_tlut(&tlut, 1);
     } else {
         GXInitTexObj(obj, th->data, th->width, th->height, th->format, 0, 0, 0);
+        GXInitTexObjLOD(obj, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
     return obj;
 }
@@ -1284,6 +1290,7 @@ void IdNegativeTrans(ID_UNIT* u, u32 pow)
 }
 
 
+extern "C" int glue_codec_copy;
 // Heat-shimmer quad: the screen copy is drawn through an indirect stage warped by the unit's
 // texture with strength alpha * (1 + sub/32) scaled by depth; type selects signed/replace warp.
 void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
@@ -1308,7 +1315,10 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
     buf = IdGetBufferAddr(2);
     GXSetTexCopySrc(0, 0, (u32) Screen.width, (u32) Screen.height);
     GXSetTexCopyDst((u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 1);
+    // PSP port: screen copies are off, except over the codec's portraits (gx.c copy_make)
+    glue_codec_copy = StaFlagChk(pG, STA_SUB_SCRN) && SubScreenWk.open_flag == SS_OPEN_TERM;
     GXCopyTex(buf, 0);
+    glue_codec_copy = 0;
     GXInitTexObj(&obj, buf, (u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 0, 0, 0);
     GXInitTexObjLOD(&obj, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
     g_Get_tex_obj = obj;

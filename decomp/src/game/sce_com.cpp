@@ -762,7 +762,7 @@ void SceChapterEnd()
     FadeKillAll();
     FadeSetW(0x80000000, 10, 0, 0);
     SceSleep(0xF);
-    SceMesSet(0x80, 1, 1, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1);
+    SceMesSet(MES_CORE(0x80), 1, 1, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1);
     Vec plPos;
     Vec plRot;
     // The two zeros are assigned after the FadeSetW so its `col.end = 0` keeps its own zero pseudo (the

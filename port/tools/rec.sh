@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 OUT=$1; SECS=${2:-75}
 G=~/.config/ppsspp/PSP/GAME/RE4PSP
 cp build/link/EBOOT.PBP $G/; cp port/tools/device/input_village.txt $G/input.txt
-sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini
+sed -i "" -e "s/^DumpFrames = True/DumpFrames = False/" -e "s/^DumpAudio = True/DumpAudio = False/" -e "s/^GameVolume = .*/GameVolume = 0/" ~/.config/ppsspp/PSP/SYSTEM/ppsspp.ini
 LOG=build/run/rec.log; rm -f $LOG
 (/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL --loglevel=4 --windowed --log=$LOG $G/EBOOT.PBP > /dev/null 2>&1 &)
 for i in $(seq 1 300); do

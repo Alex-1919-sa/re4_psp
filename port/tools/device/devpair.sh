@@ -15,7 +15,7 @@ trial=${2:?pass the candidate snapshot}
 for file in re4.prx re4stub.prx edram4.prx input.txt; do
     cmp "$control/$file" "$trial/$file"
 done
-for asset in disc re4.gcm re4_2.gcm; do
+for asset in disc; do
     [[ "$control/$asset" -ef "$trial/$asset" ]] || { echo "devpair: asset differs: $asset" >&2; exit 1; }
 done
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Occlusion bake (2026-11-20): per room, which floor columns can be seen from which camera cell -> disc/pvs/rNNN.pvs.
 
-usage: pvs.py ROOM [ROOM...] [--disc DIR]     e.g. pvs.py r101     (default disc: build/disc_snd)
+usage: pvs.py ROOM [ROOM...] [--disc DIR]     e.g. pvs.py r101     (default disc: build/disc_act)
 
-1. Occluders: the room's placed models (SMD works, viewpaths.load) with the LOD tool's mesh export (meshes/NAME.json),
+1. Occluders: the room's placed models (SMD works, viewpaths.load) with the mesh export of lod_export.py (meshes/NAME.json),
    placed by pos * Rz Ry Rx (low_RotMatrix) * scale. Parts whose texture has transparent texels (foliage, fences,
    cards) are left out; triangles under MIN_AREA too (both only make the bake see more: conservative).
 2. Targets: COL x COL floor columns (the scenario collision's walkable cells, viewpaths.floor_graph), from the lowest
@@ -32,8 +32,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 import viewpaths  # noqa: E402
 
-LOD = os.path.abspath(os.path.join(ROOT, "..", "LOD-tool"))
-MESH_ROOTS = (LOD, os.path.join(ROOT, "build", "lod_disc2"))
+MESH_ROOTS = (os.path.join(ROOT, "build", "lod_ps2"),)   # PS2 mesh export (lod_export.py ps2; 2026-12-17)
 COL = 4000.0            # mm: target column and camera cell size
 CAM_H = (700.0, 1700.0, 2700.0)   # mm above the floor: baked camera heights (runtime range: first - 200 .. last + 200)
 BAND = (-500.0, 2500.0)  # mm: target column height around its floors
@@ -60,9 +59,8 @@ def transparent(root, tex):
     if p not in _alpha:
         _alpha[p] = False
         if os.path.isfile(p):
-            sys.path.insert(0, os.path.join(LOD, "lod"))
-            import impostor
-            w, h, data = impostor._png_reader()(p)
+            import billboards
+            w, h, data = billboards.png_rgba(p)
             a = np.frombuffer(bytes(data), np.uint8).reshape(-1, 4)[:, 3]
             _alpha[p] = (a < 128).mean() > ALPHA_FRAC
     return _alpha[p]
@@ -220,7 +218,7 @@ def bake(room, disc):
 
 def main():
     args = sys.argv[1:]
-    disc = os.path.join(ROOT, "build", "disc_snd")
+    disc = os.path.join(ROOT, "build", "disc_act")
     if "--disc" in args:
         i = args.index("--disc")
         disc = args[i + 1]

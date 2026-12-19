@@ -66,9 +66,9 @@ void cEsp0b::move()
             CameraGetUpVec(cam, &up);
             PSVECCrossProduct(&look, &up, &side);
             PSVECScale(&look, &w->ofs, -w->BasePos.z);
-            PSVECScale(&side, &tmp, w->BasePos.x * fRand1_1());
+            PSVECScale(&side, &tmp, w->BasePos.x * EspRand1_1());
             PSVECAdd(&w->ofs, &tmp, &w->ofs);
-            PSVECScale(&up, &tmp, w->BasePos.y * fRand1_1());
+            PSVECScale(&up, &tmp, w->BasePos.y * EspRand1_1());
             PSVECAdd(&w->ofs, &tmp, &w->ofs);
             if (parent != pEffParentWorld) {
                 PSMTXInverse(parent->mat, inv);
@@ -81,7 +81,14 @@ void cEsp0b::move()
 
 // EspTransTbl[0x0B]: for Core_flg 0x8000 effects computes the jitter here, draws with the offset
 // applied and removes it again; otherwise a plain EspCommonTrans.
+void Esp0b_TransWith(cEsp0b* esp, void (*draw)(cEsp*));
 void Esp0b_Trans(cEsp0b* esp)
+{
+    Esp0b_TransWith(esp, EspCommonTrans);
+}
+// PSP port (fx2, 2026-12-15): Esp0b_Trans with the draw as a parameter, so ExecOt's sprite runs (esp_sub.cpp EspBatchAdd)
+// prepare jittered sprites with the jitter applied, like the per-sprite draw.
+void Esp0b_TransWith(cEsp0b* esp, void (*draw)(cEsp*))
 {
     Vec look;
     Vec up;
@@ -110,19 +117,19 @@ void Esp0b_Trans(cEsp0b* esp)
         CameraGetUpVec(cam, &up);
         PSVECCrossProduct(&look, &up, &side);
         PSVECScale(&look, &w->ofs, -w->BasePos.z);
-        PSVECScale(&side, &tmp, w->BasePos.x * fRand1_1());
+        PSVECScale(&side, &tmp, w->BasePos.x * EspRand1_1());
         PSVECAdd(&w->ofs, &tmp, &w->ofs);
-        PSVECScale(&up, &tmp, w->BasePos.y * fRand1_1());
+        PSVECScale(&up, &tmp, w->BasePos.y * EspRand1_1());
         PSVECAdd(&w->ofs, &tmp, &w->ofs);
         if (esp->parent != pEffParentWorld) {
             PSMTXInverse(esp->parent->mat, inv);
             PSMTXMultVecSR(inv, &w->ofs, &w->ofs);
         }
         PSVECAdd(&esp->m_Pos, &w->ofs, &esp->m_Pos);
-        EspCommonTrans(esp);
+        draw(esp);
         PSVECSubtract(&esp->m_Pos, &w->ofs, &esp->m_Pos);
     } else {
-        EspCommonTrans(esp);
+        draw(esp);
     }
 }
 

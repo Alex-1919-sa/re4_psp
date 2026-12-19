@@ -261,6 +261,30 @@ u32 MemCheckHeapEnd(int heap_no)
     return end;
 }
 
+// PSP port: MemCheckHeapEnd for the port's mem: report (glue gx.c): a load task can be allocating in this heap while
+// the report walks it (r207: a cell link of 0x7b030008, PPSSPP segfault / PSP bus error, 2026-12-17). Cells outside
+// [start, end) or a list over 20000 cells: 0 (the report shows the heap as suspended / skips it).
+extern "C" u32 re4_mem_heap_end_safe(int heap_no)
+{
+    int h = Heap[heap_no].handle;
+    u32 lo = (u32) Heap[heap_no].start, hi = (u32) Heap[heap_no].end;
+    if (!memCheckHeapActive(heap_no) || h < 0) {
+        return 0;
+    }
+    OSHeapDescriptor* d = HeapHead + h;
+    u32 end = d->allocated == NULL ? (u32) d->free : 0;
+    int n = 0;
+    for (OSHeapCell* cell = d->allocated; cell != NULL; cell = cell->next) {
+        if ((u32) cell < lo || (u32) cell >= hi || (u32) cell & 3 || ++n > 20000) {
+            return 0;
+        }
+        if (end < (u32) cell + cell->size) {
+            end = (u32) cell + cell->size;
+        }
+    }
+    return end;
+}
+
 // Creates (or recreates) heap no over [start, end).
 int MemCreateHeap(int no, void* start, void* end)
 {

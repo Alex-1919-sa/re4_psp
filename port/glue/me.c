@@ -21,10 +21,17 @@ int me_mode;
 int me_worker;                                  /* default (mist.txt = off): our own loop on the ME (me_worker.cpp), no firmware ME */
 int me_worker_boot(MeCtl *ctl);
 u32 me_st_tris, me_st_kept, me_st_new;
+/* meoff.txt (hex, round 2 2026-12-15, docs/devlog.md): set bit = old path / measurement mode.
+ * 0x1 mix only between job batches (old) | 0x4 clip inputs written back per submission (old) |
+ * 0x8 bone palettes written back one range each (old) | 0x100 knockout: no skin palette math |
+ * 0x200 measure: Hermite sampled twice | 0x400 measure: SAT line checks twice | 0x800 zero-load reference: no clip jobs */
+u32 re4_meoff;
+static u32 st_bone_all, st_bone_rng;
+static u32 st_mix_n, st_mix_us, st_mix_max, st_mix_2ms, st_idle0, st_idle_t0;
 
 static MeCtl ctl;
 static MeJob jobs[ME_RING];
-static u32 subs[2][ME_RING][ME_SUB_WORDS] __attribute__((aligned(64)));
+static u32 subs[2][ME_SUBS][ME_SUB_WORDS] __attribute__((aligned(64)));
 static u32 *fence[ME_RING];
 static u32 harv;                                /* jobs whose results were read */
 static int list_cur, frame_jobs, reset_pending;
@@ -92,6 +99,7 @@ static void me_dead(const char *why)
     }                                           /* me_worker stays 1: mus.c / snd.c must not fall back to the firmware ME (it is gone) */
     for (u32 s = CTL_U->rd; me_mode == 1 && s != ctl.wr; s++) {   /* mode 2 (inline): the CPU wrote every sublist already */
         MeJob *j = &jobs[s % ME_RING];
+        if (j->kind == ME_JOB_ROUTE || j->kind == ME_JOB_OT || j->kind == ME_JOB_SAT) continue;
         volatile u32 *w = (volatile u32 *)(0x40000000u | (u32)j->sub);
         int n = 0;
         if (j->kind == ME_JOB_CLIP) {
@@ -172,8 +180,16 @@ static void probe_blend_cpu(const f32 (*mat)[3][4], u32 (*out)[16], u32 count, f
 void me_init(void)
 {
     char p[160];
-    snprintf(p, sizeof p, "%snome.txt", glue_root);
+    snprintf(p, sizeof p, "%smeoff.txt", glue_root);
     SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) { char v[16] = {0}; sceIoRead(f, v, sizeof v - 1); sceIoClose(f); re4_meoff = (u32)strtoul(v, NULL, 16); }
+    glue_log("me: meoff %08x (round 2 ME switches: 1 mix batch, 4 clip input wb, 8 bone wb per range, 100 palette knockout, 200 Hermite x2, 400 SAT x2, 800 no clip jobs, 1000 no foot shadow, 2000 lights x2)\n", (unsigned)re4_meoff);
+    ctl.flags = re4_meoff & 1 ? ME_CTL_MIX_BATCH : 0;
+    /* round 2 (2026-12-15): the clip inputs' producers (sidecar load, prelight, nr_dyn) publish their writes already
+     * (docs/me.md meclipwb: device -0.15 ms render CPU); the per-submission writebacks are the old path (meoff 0x4) */
+    clip_inputs_published = !(re4_meoff & 4);
+    snprintf(p, sizeof p, "%snome.txt", glue_root);
+    f = sceIoOpen(p, PSP_O_RDONLY, 0);
     if (f >= 0) { sceIoClose(f); glue_log("me: nome.txt: ME jobs off\n"); return; }
     snprintf(p, sizeof p, "%smedead.txt", glue_root);   /* test (2026-11-28): me_dead at that frame (the CPU fallback path) */
     f = sceIoOpen(p, PSP_O_RDONLY, 0);
@@ -301,6 +317,7 @@ void me_mix(const MeMixJob *j)
         u32 r = mixc.req + 1;
         mixc.req = r;
         sceKernelDcacheWritebackRange(j->in, j->nv * sizeof *j->in);
+        if (j->nmus) sceKernelDcacheWritebackRange(j->mus_in, j->nmus * sizeof *j->mus_in);
         sceKernelDcacheWritebackInvalidateRange(j->out, j->n * 4);
         sceKernelDcacheWritebackRange(&mixc, 64);
         sync_mem();
@@ -310,6 +327,7 @@ void me_mix(const MeMixJob *j)
             while (MIX_U->done != r && (dt = sceKernelGetSystemTimeLow() - t0) < 100000) sceKernelDelayThread(100);
             dt = sceKernelGetSystemTimeLow() - t0;
             if (MIX_U->done == r) mix_est = dt * 3 / 4 < 5000 ? dt * 3 / 4 : 5000;
+            st_mix_n++; st_mix_us += dt; if (dt > st_mix_max) st_mix_max = dt; if (dt > 2000) st_mix_2ms++;   /* mix latency (request to done) */
         } else {
         sceKernelSignalSema(sema_kick, 1);
         SceUInt to = 100000;
@@ -335,9 +353,10 @@ void me_list_begin(int list)
 
 u32 *me_clip_submit(const MeClip *c, u32 vt, int *slot)
 {
-    if (!me_mode) return 0;
-    if (ctl.wr - harv >= ME_RING) harvest();
-    if (ctl.wr - harv >= ME_RING || frame_jobs >= ME_RING) { st_full++; return 0; }
+    if (!me_mode || (re4_meoff & 0x800)) return 0;   /* 0x800: the zero-load reference (clips on the CPU) */
+    u32 cap = re4_worldoff & 1 ? 32 : ME_RING, scap = re4_worldoff & 1 ? 32 : ME_SUBS;   /* W0 off: the old 32 / 32 */
+    if (ctl.wr - harv >= cap) harvest();
+    if (ctl.wr - harv >= cap || frame_jobs >= (int)scap) { st_full++; return 0; }
     MeJob *j = &jobs[ctl.wr % ME_RING];
     j->kind = ME_JOB_CLIP; j->seq = ctl.wr; j->list = list_cur; j->reset = reset_pending; j->vt = vt;
     j->sub = subs[list_cur][frame_jobs++];
@@ -410,6 +429,186 @@ int me_occl_submit(const MeOccl *o)
     return 1;
 }
 
+static MeRouteBatch route_batch;
+static u32 route_end;
+static int route_enabled = -1;
+
+MeRouteBatch *me_route_begin(void)
+{
+    if (!me_mode) return NULL;
+    if (route_enabled < 0) {
+        char path[256];
+        snprintf(path, sizeof path, "%smeroute.txt", glue_root);
+        SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+        route_enabled = fd >= 0;
+        if (fd >= 0) {
+            sceIoClose(fd);
+            glue_log("meroute: route shortlist jobs enabled (ME mode %d)\n", me_mode);
+        }
+    }
+    if (!route_enabled || (me_mode == 1 && (s32)(CTL_U->rd - route_end) < 0)) return NULL;
+    return &route_batch;
+}
+
+int me_route_submit(MeRouteBatch *batch)
+{
+    if (!me_mode || batch != &route_batch || !batch->pointCount || !batch->queryCount ||
+        batch->pointCount > ROUTE_BATCH_POINTS || batch->queryCount > ROUTE_BATCH_QUERIES) return 0;
+    if (me_mode == 1 && (s32)(CTL_U->rd - route_end) < 0) return 0;
+    if (ctl.wr - harv >= ME_RING) harvest();
+    if (ctl.wr - harv >= ME_RING) return 0;
+    if (!++batch->ticket) ++batch->ticket;
+    if (me_mode == 2) {
+        for (u32 i = 0; i < batch->queryCount; ++i)
+            me_route_rank(batch->points, batch->pointCount, &batch->queries[i], batch->result[i]);
+        batch->done = batch->ticket;
+        return 1;
+    }
+    sceKernelDcacheWritebackRange(batch, (u32)batch->result - (u32)batch);
+    int slot = (int)(ctl.wr % ME_RING);
+    MeJob *job = &jobs[slot];
+    job->kind = ME_JOB_ROUTE;
+    job->seq = ctl.wr;
+    job->route = batch;
+    job->sub = NULL;
+    fence[slot] = NULL;
+    route_end = ctl.wr + 1;
+    publish_job(job);
+    return 1;
+}
+
+int me_route_ready(const MeRouteBatch *batch)
+{
+    if (!me_mode) return 0;
+    if (me_mode == 2) return batch->done == batch->ticket;
+    const volatile u32 *done = (const volatile u32 *)((u32)&batch->done | 0x40000000u);
+    if (*done != batch->ticket) return 0;
+    sync_mem();
+    sceKernelDcacheInvalidateRange((void *)batch->result, (u32)&batch->done - (u32)batch->result);
+    return 1;
+}
+
+static MeOtBatch ot_batch;
+static u32 ot_end;
+static int ot_enabled = -1;
+
+MeOtBatch *me_ot_begin(void)
+{
+    if (!me_mode) return NULL;
+    if (ot_enabled < 0) {
+        char path[256];
+        snprintf(path, sizeof path, "%smeesp.txt", glue_root);
+        SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+        ot_enabled = fd >= 0;
+        if (fd >= 0) {
+            sceIoClose(fd);
+            glue_log("meesp: world sprite queue enabled (ME mode %d)\n", me_mode);
+        }
+    }
+    if (!ot_enabled || (me_mode == 1 && (s32)(CTL_U->rd - ot_end) < 0)) return NULL;
+    return &ot_batch;
+}
+
+int me_ot_submit(MeOtBatch *batch)
+{
+    if (!me_mode || batch != &ot_batch || !batch->count || batch->count > OT_BATCH_MAX ||
+        !batch->bucketCount || batch->bucketCount >= OT_BATCH_CULLED) return 0;
+    if (me_mode == 1 && (s32)(CTL_U->rd - ot_end) < 0) return 0;
+    if (ctl.wr - harv >= ME_RING) harvest();
+    if (ctl.wr - harv >= ME_RING) return 0;
+    if (!++batch->ticket) ++batch->ticket;
+    if (me_mode == 2) {
+        for (u32 i = 0; i < batch->count; ++i)
+            batch->bucket[i] = me_ot_bucket(batch, i);
+        batch->done = batch->ticket;
+        return 1;
+    }
+    sceKernelDcacheWritebackRange(batch, (u32)batch->bucket - (u32)batch);
+    int slot = (int)(ctl.wr % ME_RING);
+    MeJob *job = &jobs[slot];
+    job->kind = ME_JOB_OT;
+    job->seq = ctl.wr;
+    job->ot = batch;
+    job->sub = NULL;
+    fence[slot] = NULL;
+    ot_end = ctl.wr + 1;
+    publish_job(job);
+    return 1;
+}
+
+int me_ot_ready(const MeOtBatch *batch)
+{
+    if (!me_mode) return 0;
+    if (me_mode == 2) return batch->done == batch->ticket;
+    const volatile u32 *done = (const volatile u32 *)((u32)&batch->done | 0x40000000u);
+    if (*done != batch->ticket) return 0;
+    sync_mem();
+    sceKernelDcacheInvalidateRange((void *)batch->bucket, (u32)&batch->done - (u32)batch->bucket);
+    return 1;
+}
+
+static MeSatBatch sat_batch;
+static u32 sat_end;
+static int sat_enabled = -1;
+
+MeSatBatch *me_sat_begin(void)
+{
+    if (!me_mode) return NULL;
+    if (sat_enabled < 0) {
+        char path[256];
+        snprintf(path, sizeof path, "%smesat.txt", glue_root);
+        SceUID fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+        sat_enabled = fd >= 0;
+        if (fd >= 0) {
+            sceIoClose(fd);
+            glue_log("mesat: static SAT candidates enabled (ME mode %d)\n", me_mode);
+        }
+    }
+    if (!sat_enabled || (me_mode == 1 && (s32)(CTL_U->rd - sat_end) < 0)) return NULL;
+    return &sat_batch;
+}
+
+int me_sat_submit(MeSatBatch *batch, int geometryChanged)
+{
+    if (!me_mode || batch != &sat_batch || !batch->nodeCount || batch->nodeCount > SAT_BATCH_NODES ||
+        !batch->regionCount || batch->regionCount > SAT_BATCH_REGIONS) return 0;
+    if (me_mode == 1 && (s32)(CTL_U->rd - sat_end) < 0) return 0;
+    if (ctl.wr - harv >= ME_RING) harvest();
+    if (ctl.wr - harv >= ME_RING) return 0;
+    if (!++batch->ticket) ++batch->ticket;
+    if (me_mode == 2) {
+        for (u32 i = 0; i < batch->regionCount; ++i)
+            me_sat_candidates(batch, i);
+        batch->done = batch->ticket;
+        return 1;
+    }
+    u32 inputBytes = (u32)batch->node - (u32)batch;
+    if (geometryChanged) inputBytes += batch->nodeCount * sizeof *batch->node;
+    sceKernelDcacheWritebackRange(batch, inputBytes);
+    int slot = (int)(ctl.wr % ME_RING);
+    MeJob *job = &jobs[slot];
+    job->kind = ME_JOB_SAT;
+    job->seq = ctl.wr;
+    job->sat = batch;
+    job->sub = NULL;
+    fence[slot] = NULL;
+    sat_end = ctl.wr + 1;
+    publish_job(job);
+    return 1;
+}
+
+int me_sat_ready(const MeSatBatch *batch)
+{
+    if (!me_mode) return 0;
+    if (me_mode == 2) return batch->done == batch->ticket;
+    const volatile u32 *done = (const volatile u32 *)((u32)&batch->done | 0x40000000u);
+    if (*done != batch->ticket) return 0;
+    sync_mem();
+    const u32 resultBytes = batch->regionCount * sizeof *batch->next;
+    sceKernelDcacheInvalidateRange((void *)batch->next, (resultBytes + 63) & ~63u);
+    return 1;
+}
+
 u32 *me_stall_limit(u32 *cur)
 {
     if (me_mode != 1) return cur;
@@ -443,6 +642,17 @@ void me_drain(void)
             glue_log("me: mode %d | per frame: %u jobs, %u tasks, ME round trip %u us (task max %u) | drain wait %u us/f max %u | ring full %u arena full %u | ME jobs run %u | GE stall clamps %u | publish wakes %u skipped %u | ME bad jobs %u\n",
                      me_mode, st_jobs / 120, st_tasks / 120, st_busy / 120, st_busy_max, st_drain / 120, st_drain_max, st_full, st_ovf,
                      me_mode == 1 ? (unsigned)CTL_U->nkern : 0u, st_stall_clamps, st_publish_kicks, st_skipped_kicks, (unsigned)CTL_U->bad);
+        if (me_worker) {                        /* round 2: ME idle passes per second (load = 1 - rate / zero-load rate) and the mix latency */
+            u32 now = sceKernelGetSystemTimeLow(), idle = CTL_U->idle, us = now - st_idle_t0;
+            if (st_idle_t0 && us)
+                glue_log("me: idle %u passes/s | mix %u waits, mean %u us, max %u, over 2 ms %u | mixes %u, between jobs %u\n",
+                         (unsigned)((u64)(idle - st_idle0) * 1000000u / us), st_mix_n, st_mix_n ? st_mix_us / st_mix_n : 0u, st_mix_max,
+                         st_mix_2ms, (unsigned)CTL_U->mixes, (unsigned)CTL_U->mix_between);
+            st_idle0 = idle; st_idle_t0 = now;
+            st_mix_n = st_mix_us = st_mix_max = st_mix_2ms = 0;
+        }
+        glue_log("me: bone palette writeback per 120 drains: %u WritebackAll, %u ranges\n", st_bone_all, st_bone_rng);
+        st_bone_all = st_bone_rng = 0;
         st_stall_clamps = 0;
         st_publish_kicks = st_skipped_kicks = 0;
         st_frames = st_jobs = st_tasks = st_busy = st_busy_max = st_drain = st_drain_max = st_full = st_ovf = 0;
@@ -461,4 +671,24 @@ void me_exit(void)
     while (!CTL_U->quit_ack && sceKernelGetSystemTimeLow() - t0 < 50000) sceKernelDelayThread(100);
     glue_log("me: worker exit %s\n", CTL_U->quit_ack ? "acknowledged" : "timeout");
     me_worker = 0; me_mode = 0;
+}
+
+/* round 2 (2026-12-15): the GE-skinned models' palettes (prep.py trans.cpp commonScreenMatSub, ~34 a frame) are written
+ * back once at the end of objTrans / before Render instead of one range call each: WritebackAll (~9 us) when the total
+ * passes 8 KB (one range of 1 KB ~1.5 us). meoff 0x8 = the old per-palette range. */
+static struct { void *p; u32 n; } bone_wb_r[64];
+static u32 bone_wb_n, bone_wb_bytes;
+void re4_bone_wb(void *p, u32 n)
+{
+    if ((re4_meoff & 8) || bone_wb_n == 64) { glue_wb(p, n); return; }
+    bone_wb_r[bone_wb_n].p = p; bone_wb_r[bone_wb_n].n = n; bone_wb_n++; bone_wb_bytes += n;
+}
+int re4_bone_wb_flush(void)                     /* 1: the whole dcache was written back */
+{
+    if (!bone_wb_n) return 0;
+    int all = bone_wb_bytes > 8192;
+    if (all) { sceKernelDcacheWritebackAll(); st_bone_all++; }
+    else for (u32 i = 0; i < bone_wb_n; i++) { sceKernelDcacheWritebackRange(bone_wb_r[i].p, bone_wb_r[i].n); st_bone_rng++; }
+    bone_wb_n = bone_wb_bytes = 0;
+    return all;
 }

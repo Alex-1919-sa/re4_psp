@@ -3438,7 +3438,7 @@ void SubOpenDoorSet(cEmDoor* pDoor)
     SetSubDamage(pDoor, subDoorKick);
 }
 
-// Partner damage routine: kick motion (0x2B) with setShock, or the kick-open motion (0x2A) with
+// Partner damage routine (motion slots +3: PS2 partner archive, as SUB_MOT in pl_npc.cpp): kick motion (0x2B) with setShock, or the kick-open motion (0x2A) with
 // setOpen when the door can be kicked open; ends when the motion finishes.
 void subDoorKick()
 {
@@ -3452,7 +3452,7 @@ void subDoorKick()
     }
     switch (sub->r_no_2) {
     case 0:
-        MotionSetCore(sub, &sub->Motion, PL_ARC_PTR(sub->subArc, 0x2B), 0, 5, 1, 0);
+        MotionSetCore(sub, &sub->Motion, PL_ARC_PTR(sub->subArc, 0x2B + 3), 0, 5, 1, 0);
         sub->m_Work0 = 0xE;
         sub->r_no_2++;
     case 1:
@@ -3469,7 +3469,7 @@ void subDoorKick()
         }
         break;
     case 2:
-        MotionSetCore(sub, &sub->Motion, PL_ARC_PTR(sub->subArc, 0x2A), 0, 5, 1, 0);
+        MotionSetCore(sub, &sub->Motion, PL_ARC_PTR(sub->subArc, 0x2A + 3), 0, 5, 1, 0);
         sub->m_Work0 = 0xE;
         sub->r_no_2++;
     case 3:

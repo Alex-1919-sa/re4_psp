@@ -110,6 +110,7 @@ BOOL OSRestoreInterrupts(BOOL level) { if (level) glue_unlock(); return 0; }
 char glue_root[128] = "ms0:/PSP/GAME/RE4PSP/";
 static char logbuf[32768];
 static int logn, log_lost, log_started;
+int glue_log_sync = -1;
 static void log_add(const char *fmt, va_list ap)
 {
     char line[512];
@@ -125,7 +126,16 @@ static void log_add(const char *fmt, va_list ap)
     sceKernelCpuResumeIntr(st);
     static u32 last;                               /* also every 2 s while lines come (loads), so a freeze keeps them */
     u32 now = sceKernelGetSystemTimeLow();
-    if (full || now - last > 2000000u) { last = now; glue_log_flush(); }
+    int sync = glue_log_sync;                      /* logsync.txt: every line at once (a console freeze loses the rest) */
+    if (sync < 0) {
+        char p[160];
+        snprintf(p, sizeof p, "%slogsync.txt", glue_root);
+        SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
+        sync = f >= 0;
+        if (sync) sceIoClose(f);
+        glue_log_sync = sync;
+    }
+    if (full || sync || now - last > 2000000u) { last = now; glue_log_flush(); }
 }
 void glue_log_flush(void)
 {
@@ -186,7 +196,8 @@ OSErrorHandler OSSetErrorHandler(u16 error, OSErrorHandler h) { (void)error; (vo
 
 /* ------------------------------------------------------------------ arena (the game sets up its own heaps in re4_m_main) */
 unsigned char *re4_m_low, *re4_m_main;
-#define RE4_HEAP_EXTRA 0x200000u   /* = psp_prelude.h */
+#define RE4_HEAP_EXTRA 0x1A0000u   /* = psp_prelude.h */
+#define RE4_OPT_EXTRA 0x60000u     /* = psp_prelude.h */
 static void *arena_lo, *arena_hi;
 void *OSGetArenaLo(void) { if (!arena_lo) arena_lo = re4_m_main; return arena_lo; }
 void *OSGetArenaHi(void) { if (!arena_hi) arena_hi = re4_m_main + (0x817F4000u - 0x807AC000u) + RE4_HEAP_EXTRA; return arena_hi; }
@@ -301,9 +312,9 @@ void OSStopStopwatch(OSStopwatch *sw)
 void OSResetStopwatch(OSStopwatch *sw) { OSInitStopwatch(sw, sw->name); }
 
 /* ------------------------------------------------------------------ caches, CPU registers: nothing to do on the PSP CPU side */
-void DCFlushRange(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
-void DCStoreRange(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
-void DCStoreRangeNoSync(void *p, u32 n) { sceKernelDcacheWritebackRange(p, n); }
+void DCFlushRange(void *p, u32 n) { glue_wb(p, n); }
+void DCStoreRange(void *p, u32 n) { glue_wb(p, n); }
+void DCStoreRangeNoSync(void *p, u32 n) { glue_wb(p, n); }
 void DCInvalidateRange(void *p, u32 n) { sceKernelDcacheWritebackInvalidateRange(p, n); }
 void LCEnable(void) {}
 void PPCSync(void) {}
@@ -331,9 +342,10 @@ static unsigned char *late_alloc(const char *name, unsigned size)
 }
 int re4_bufs_init(void)
 {
-    re4_m_main = late_alloc("re4_main", 0x817F4000u - 0x807AC000u + RE4_HEAP_EXTRA + 0xC000);   /* biggest first; +0xC000: the font address past the heap end */
+    re4_m_main = late_alloc("re4_main", RE4_OPT_EXTRA + 0x817F4000u - 0x807AC000u + RE4_HEAP_EXTRA + 0xC000);   /* biggest first; +0xC000: the font address past the heap end */
     re4_m_low = late_alloc("re4_low", 0xA0000);
     if (!re4_m_main || !re4_m_low) return 0;
+    re4_m_main += RE4_OPT_EXTRA;
     re4_core_buf = late_alloc("re4_core", 0x280000);
     re4_snd_sub_buf = late_alloc("re4_snd", 0x100000);
     re4_room_buf = late_alloc("re4_room", 0x5E0000);

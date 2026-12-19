@@ -65,3 +65,20 @@ extern "C" int me_worker_boot(MeCtl *ctl)
     sceKernelDcacheWritebackRange((void *)&worker_ctl, 4);
     return meLibDefaultInit();
 }
+
+/* GE position for gx.c's hang dump (kernel registers: list address, stall address, the two return addresses, status).
+ * kcall: me-core-mapper, by mcidclan (MIT) */
+static volatile u32 ge_hw[5];
+extern "C" int me_worker;
+static int ge_hw_read(void)
+{
+    static const u32 reg[5] = {0xBD400108u, 0xBD40010Cu, 0xBD400110u, 0xBD400114u, 0xBD400100u};
+    for (int i = 0; i < 5; i++) ge_hw[i] = *(volatile u32 *)reg[i];
+    return 0;
+}
+extern "C" const volatile u32 *glue_ge_hw(void)
+{
+    if (me_mode != 1 || !me_worker) return 0;      /* kcall.prx is loaded by the worker boot only */
+    kcall(ge_hw_read, 0x80000000u);
+    return ge_hw;
+}

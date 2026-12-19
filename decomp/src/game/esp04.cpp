@@ -117,7 +117,7 @@ void move10(cEsp04* esp)
     y = esp->m_Pos.y;
 
     if (w->rand_x != 0) {
-        esp->m_Pos.x = w->base_pos.x + (Rnd() % (w->rand_x * 2)) - (f32)w->rand_x;
+        esp->m_Pos.x = w->base_pos.x + (EspRnd() % (w->rand_x * 2)) - (f32)w->rand_x;
         if (esp->m_Pos.x < -esp->m_Size_base_x) {
             esp->m_Pos.x += esp->m_Size_base_x + 512.0f;
         }
@@ -126,7 +126,7 @@ void move10(cEsp04* esp)
         }
     }
     if (w->rand_y != 0) {
-        esp->m_Pos.y = w->base_pos.y + (Rnd() % (w->rand_y * 2)) - (f32)w->rand_y;
+        esp->m_Pos.y = w->base_pos.y + (EspRnd() % (w->rand_y * 2)) - (f32)w->rand_y;
         if (esp->m_Pos.y < -esp->m_Size_base_y) {
             esp->m_Pos.y += esp->m_Size_base_y + 448.0f;
         }

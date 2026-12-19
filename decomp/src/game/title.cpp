@@ -720,7 +720,7 @@ void titleMain(TITLE_WORK* w)
             FadeKill(0);
             ScreenReSize(512, 448);
             if (w->demo_no) {
-                Sofdec.Initialize("movie/demo0.sfd", 0);
+                Sofdec.Initialize("movie/demo1.sfd", 0);   // PSP port: the PS2 disc has demo1 only
             } else {
                 Sofdec.Initialize("movie/demo1.sfd", 0);
             }

@@ -1,6 +1,6 @@
 # 30 fps steps (reviewed 2026-11-26)
 
-> Historical (2026-11-26). Current numbers and plan: [STATE.md](../STATE.md) section 0.
+> Historical (2026-11-26). Current numbers and plan: [bugs.md](bugs.md).
 
 Current target: 30.0 ms per presented frame on the physical PSP. Measure swap intervals with audio enabled, and log CPU and GE wait separately for attribution. Earlier 33.3 ms results below are historical.
 Today: game thread ~65 ms on heavy village frames, GE wait ~5-9 ms. The frame is **CPU-bound** (STATE.md, docs/profile.md).

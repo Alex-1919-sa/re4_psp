@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 PPSSPP = "/Applications/PPSSPPSDL.app/Contents/MacOS/PPSSPPSDL"
 MS = os.path.expanduser("~/.config/ppsspp/PSP")
 INI = os.path.join(MS, "SYSTEM", "ppsspp.ini")
-EBOOT = os.path.join(MS, "GAME", "RE4PSP", "EBOOT.PBP")
+EBOOT = os.environ.get("PPDBG_EBOOT") or os.path.join(MS, "GAME", "RE4PSP", "EBOOT.PBP")   # PPDBG_EBOOT: a temp game folder (discab-style)
 PORT = 45679
 ELF = os.path.join(ROOT, "build", "link", "re4.elf")
 ADDR2LINE = os.path.expanduser("~/pspdev/bin/psp-addr2line")
@@ -271,7 +271,7 @@ def main():
                 names = sym([f.get("pc", 0) for f in frames]) if frames else []
                 for f, n in zip(frames[:12], names):
                     print("      %08x %s" % (f.get("pc", 0), n))
-                if a.regs and t.get("status") in (1, 2):         # running / ready: the registers too
+                if a.regs and (t.get("status") in (1, 2) or os.environ.get("PPDBG_ALLREGS")):   # running / ready (PPDBG_ALLREGS: all threads)
                     r = ws.request("cpu.getAllRegs", thread=t.get("id")) or {}
                     gpr = (r.get("categories") or [{}])[0]
                     print("      regs:", " ".join("%s=%08x" % (n, v) for n, v in zip(gpr.get("registerNames", []), gpr.get("uintValues", []))))

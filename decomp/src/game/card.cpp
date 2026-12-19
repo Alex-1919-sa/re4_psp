@@ -748,6 +748,7 @@ void cCard::makeSaveData()
     OSCalendarTime cal;
 
     OSTicksToCalendarTime(OSGetTime(), &cal);
+#if !RE4_PSP  // GameCube memory card icons: not on the PS2 disc, not shown by the PSP
     for (i = 0; i < ICON_NUM; i++) {
         d = TEXGet(tpl, i + 2);
         src = (u8*) d->textureHeader->data;
@@ -755,6 +756,7 @@ void cCard::makeSaveData()
     }
     src = (u8*) d->CLUTHeader->data;
     memcpy(buf + SAVE_CLUT, src, 0x200);
+#endif
     if (pSys->eff_country == 0) {
         sprintf((char*) buf, "biohazard4 FILE%02d", m_SaveNo + 1);
         sprintf((char*) buf + SAVE_COMMENT2, "%04d/%02d/%02d %02d:%02d:%02d \x8dX\x90V", cal.year, cal.mon + 1, cal.mday,
@@ -765,9 +767,11 @@ void cCard::makeSaveData()
         sprintf((char*) buf + SAVE_COMMENT2, "FILE %02d", m_SaveNo + 1);
         i = 1;
     }
+#if !RE4_PSP
     d = TEXGet(tpl, i);
     src = (u8*) d->textureHeader->data;
     memcpy(buf + SAVE_BANNER, src, 0x1800);
+#endif
     pG->save_cnt++;
     if (!(pG->CardStatus & 0x60)) {
         SetGameTime();
@@ -804,6 +808,7 @@ void cCard::makeSystemSaveData()
     OSCalendarTime cal;
 
     OSTicksToCalendarTime(OSGetTime(), &cal);
+#if !RE4_PSP  // GameCube memory card icons: not on the PS2 disc, not shown by the PSP
     for (i = 0; i < ICON_NUM; i++) {
         d = TEXGet(tpl, i + 3);
         src = (u8*) d->textureHeader->data;
@@ -811,6 +816,7 @@ void cCard::makeSystemSaveData()
     }
     src = (u8*) d->CLUTHeader->data;
     memcpy(buf + SAVE_CLUT, src, 0x200);
+#endif
     if (pSys->eff_country == 0) {
         sprintf((char*) buf, "biohazard4 \x83V\x83X\x83" "e\x83\x80\x83t\x83@\x83" "C\x83\x8b");
         sprintf((char*) buf + SAVE_COMMENT2, "%04d/%02d/%02d %02d:%02d:%02d \x8dX\x90V", cal.year, cal.mon + 1, cal.mday,
@@ -821,9 +827,11 @@ void cCard::makeSystemSaveData()
         sprintf((char*) buf + SAVE_COMMENT2, "Systemfile");
         i = 1;
     }
+#if !RE4_PSP
     d = TEXGet(tpl, i);
     src = (u8*) d->textureHeader->data;
     memcpy(buf + SAVE_BANNER, src, 0x1800);
+#endif
     *(SYSTEM_SAVE_WORK*) (buf + SYS_WORK) = *pSys;
     *(u32*) (buf + SYS_WORK + 4) |= sysFlags;
     *(u32*) (buf + SYS_CRC) = CRCCalc(buf, SYS_CRC);
@@ -1795,7 +1803,9 @@ int cCard::initSub()
         return 0;
     }
     pSubData = (CardArc*) SndMem.sub_adr;
+#if !RE4_PSP  // the PS2 memcard.dat holds only the message table, as ofs[0] (2026-12-19: every save / load screen hung)
     calcTplAddr((TEXPalette*) (pSubData->ofs[0] + (u32) pSubData));
+#endif
     if (!(pG->CardStatus & 0x80)) {
         void* addr;
         int req;
@@ -1806,7 +1816,11 @@ int cCard::initSub()
         }
         m_IdDataAddr = addr;
     }
+#if RE4_PSP
+    MesData.registData(0, (u8*) (pSubData->ofs[0] + (u32) pSubData));
+#else
     MesData.registData(0, (u8*) (pSubData->ofs[1] + (u32) pSubData));
+#endif
     return 1;
 }
 

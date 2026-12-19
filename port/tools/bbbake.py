@@ -4,7 +4,7 @@
 usage: bbbake.py [ROOM...]        (default: every build/viewpaths/rNNN.json)  ->  build/billboards/K2.bin
                                   (+ crown_K2.bin for twiggy models, hybrid.py: the far mesh's thin triangles, same blob layout)
 
-The LOD tool (../LOD-tool, lod/billboards.py) bakes one quad + one atlas cell per view direction from its mesh
+billboards.py bakes one quad + one atlas cell per view direction from its mesh
 export (meshes/NAME.json, tex/). Here: the atlas quantised to 16 colours (T4 + 8888 CLUT, colour 0 transparent) and
 packed for nr.h (nr_bb_*); gemodel.py puts each blob into the sidecar under (BB_K1, k2 of the model).
 
@@ -25,22 +25,34 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-LOD = os.path.abspath(os.path.join(ROOT, "..", "LOD-tool"))
-OUT = os.path.join(ROOT, "build", "billboards")
-os.environ.setdefault("LOD_LIB", os.path.join(ROOT, "build", "bin", "liblod.dylib"))   # own build: the checked-in one is refused by the code-signing policy
-DISC2_MESHES = os.path.join(ROOT, "build", "lod_disc2")   # lod_export.py of the disc 2 rooms (the LOD tool's export is disc 1)
+OUT = os.environ.get("BB_OUT", os.path.join(ROOT, "build", "billboards"))
+# Meshes: lod_export.py of the PS2 rooms (`lod_export.py ps2 build/lod_ps2 "st*/r*.das"`); BB_MESHES=DIR overrides
+MESHES = os.environ.get("BB_MESHES", os.path.join(ROOT, "build", "lod_ps2"))
 CELL = 64               # texels per billboard side (T4: 2 KB; user 2026-11-21: 32 was too low)
 MAGIC = 0x31444242
 
 
+ALPHA_MIN = 24          # covered texels (of 255); nr_bb_draw2's alpha test is just below
+
+
+def soft_alpha(bleed):
+    """billboards.bleed (colour spread into the empty texels) with the coverage kept as alpha instead of its on / off cut"""
+    def f(cell):
+        out = bleed(cell)
+        out[..., 3] = np.clip(cell[..., 3] * 255.0, 0, 255)
+        return out
+    return f
+
+
 def quant16(rgba):
-    """(h, w, 4) uint8 -> (palette [16][4], indices (h, w)); index 0 transparent, k-means on the opaque texels"""
+    """(h, w, 4) uint8 -> (palette [16][4], indices (h, w)); index 0 transparent, k-means on the covered texels.
+    2026-12-19: alpha is clustered with the colour (it was on / off: cables as broken 1-texel lines, jagged leaves)"""
     px = rgba.reshape(-1, 4).astype(float)
-    on = px[:, 3] >= 128
+    on = px[:, 3] >= ALPHA_MIN
     idx = np.zeros(len(px), int)
     pal = np.zeros((16, 4))
     if on.any():
-        c = px[on, :3]
+        c = px[on]
         k = min(15, len(np.unique(c, axis=0)))
         cent =c[np.argsort(c.sum(1))[np.linspace(0, len(c) - 1, k).astype(int)]]   # spread along brightness
         for _ in range(8):
@@ -50,9 +62,8 @@ def quant16(rgba):
                     cent[j] = c[a == j].mean(0)
         a = ((c[:, None, :] - cent[None]) ** 2).sum(2).argmin(1)
         idx[on] = a + 1
-        pal[1:k + 1, :3] = cent
-        pal[1:k + 1, 3] = 255
-        pal[0, :3] = c.mean(0)                   # transparent texel: the mean colour (filtered edges stay in tone)
+        pal[1:k + 1] = cent
+        pal[0, :3] = c[:, :3].mean(0)                   # transparent texel: the mean colour (filtered edges stay in tone)
     return np.clip(np.round(pal), 0, 255).astype(int), idx.reshape(rgba.shape[:2])
 
 
@@ -76,9 +87,10 @@ def pack(res, atlas, size_mm, centre):
 
 def bake(job):
     name, g = job
-    sys.path.insert(0, os.path.join(LOD, "lod"))
     import billboards
-    root = next((r for r in (LOD, DISC2_MESHES) if os.path.isfile(os.path.join(r, "meshes", name + ".json"))), None)
+    if not getattr(billboards, "re4_soft", 0):
+        billboards.bleed, billboards.re4_soft = soft_alpha(billboards.bleed), 1
+    root = MESHES if os.path.isfile(os.path.join(MESHES, "meshes", name + ".json")) else None
     if not root:
         return name, None, "no mesh"
     path = os.path.join(root, "meshes", name + ".json")
@@ -106,7 +118,8 @@ def bake(job):
 
 def main():
     rooms = sys.argv[1:]
-    files = [os.path.join(ROOT, "build", "viewpaths", r + ".json") for r in rooms] if rooms else sorted(glob.glob(os.path.join(ROOT, "build", "viewpaths", "r*.json")))
+    vp = "viewpaths"                     # viewpaths.py output (PS2 rooms)
+    files = [os.path.join(ROOT, "build", vp, r + ".json") for r in rooms] if rooms else sorted(glob.glob(os.path.join(ROOT, "build", vp, "r*.json")))
     jobs = {}                                    # per model content (k2): one bake, the views of every room it stands in
     for f in files:
         for name, g in json.load(open(f)).get("models", {}).items():

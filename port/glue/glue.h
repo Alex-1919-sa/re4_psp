@@ -23,11 +23,30 @@ void glue_fatal(const char *fmt, ...);
 void glue_memmap(const char *why);              /* memmap.c: user partition map in the log */
 void glue_mm_note(const char *name, void *p, u32 n);   /* a partition block for the map */
 void glue_log_flush(void);
+extern int glue_log_sync;                 /* 1 = logsync.txt is there: lines written at once, frame marks from pad read 1690 */
 void glue_fnprof_init(void);              /* fnprof.c: per-function profiler (RE4_FNPROF builds) */
 void glue_fnprof_frame(u32 frame);
 int glue_mtx_concat_scratch(void);
 int glue_dbg_flags(void);   /* gxdbg.txt (gx.c), read on first use */
 extern char glue_root[128];   /* the EBOOT's folder with a trailing '/', e.g. ms0:/PSP/GAME/RE4PSP/ */
+
+/* 2026-12-11 (frame plan N2): D-cache writeback. Past 16 KB the whole cache (16 KB, ~15 us on the PSP) is cheaper than
+ * a ranged walk (~0.9 us per KB: the kernel touches every 64-byte line of the range). Writeback only, never for an
+ * invalidate. r2off 0x1000: always ranged (old). */
+extern u32 re4_r2off;
+extern u32 re4_enemyoff;
+extern u32 re4_worldoff;                         /* worldoff.txt: world-render items off (bit per item W0..W3) */
+extern u32 re4_kernoff;    /* kernoff.txt: kernel-time cuts off, bit per item (gx.c, docs/devlog.md) */
+extern u32 re4_smalloff;   /* smalloff.txt: small-item speedups off, bit per item (gx.c) */
+extern u32 re4_staticoff;  /* staticoff.txt: 2026-12-16 code-read items off, bit per item (gx.c) */
+void glue_tex_range_written(const void *p, u32 len);   /* gx_tex.h: memory rewritten by a load, VRAM texture copies of it are stale */
+void sceKernelDcacheWritebackAll(void);
+void sceKernelDcacheWritebackRange(const void *p, unsigned int n);
+static inline void glue_wb(const void *p, u32 n)
+{
+    if (n > 16384 && !(re4_r2off & 0x1000)) sceKernelDcacheWritebackAll();
+    else sceKernelDcacheWritebackRange(p, n);
+}
 
 /* include/dolphin/dvd.h */
 typedef struct DVDDiskID { char gameName[4]; char company[2]; u8 diskNumber, gameVersion, streaming, streamingBufSize; u8 padding[22]; } DVDDiskID;

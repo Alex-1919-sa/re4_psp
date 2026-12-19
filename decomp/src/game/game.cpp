@@ -445,7 +445,11 @@ void gameRoomInit()
         rot.z = 0.0f;
         SatMgr.roomInit();
         SatMgr.arrayAlloc(ConsGetRoomValue(CONS_R_NSAT));
+#ifdef RE4_PSP
+        SatSetStaticRoom(SatMgr.create(p, 0, &pos, &rot, 0));
+#else
         SatMgr.create(p, 0, &pos, &rot, 0);
+#endif
         p = GetDataExt(pG->pRoom, "EAT", 0);
         EatMgr.roomInit();
         EatMgr.arrayAlloc(ConsGetRoomValue(CONS_R_NEAT));
@@ -580,6 +584,9 @@ void gameMainLoop()
     pG->quake_ofs.z = 0.0f;
     gameDiedemoCheck();
     ProcessTickGet(5, "CamCtrl.Check()");
+#ifdef RE4_PSP
+    SatPrepareCandidates();
+#endif
     SceAtCheck();
     ActBtn.move();
     if (!SpfFlagChk(pG, SPF_SCE)) {

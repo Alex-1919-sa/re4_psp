@@ -270,6 +270,10 @@ void SsItemMain::init(SUB_SCREEN* wk)
     }
     IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 0x10), 0xFF, IDC_SSCRN_CKPT_2, 0x13, 1, 0);
     IdSub.unitPtr(0, IDC_SSCRN_CKPT_2)->be_flag &= ~8;
+#if RE4_PSP
+    // PSP port: the PS2 table has the button icon as a unit of its own (2); without its text it stays hidden too
+    IdSub.unitPtr(2, IDC_SSCRN_CKPT_2)->be_flag &= ~8;
+#endif
     IdSub.unitPtr(0x60, IDC_SSCRN_2)->rev_flag |= 0xF;
     IdSub.unitPtr(0x61, IDC_SSCRN_2)->be_flag &= ~8;
     IdSub.unitPtr(0x62, IDC_SSCRN_2)->be_flag &= ~8;

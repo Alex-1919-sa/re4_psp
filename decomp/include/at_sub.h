@@ -141,6 +141,7 @@ u32 At_poly_line_ck_dir(cSat* atp, Vec* cross, SAT_POLY* polygon, Vec* vert0, Ve
 // Sphere moving from `oldPos` to `pos` against one polygon; `pos` is pushed out. Returns the hit
 // kind (1 crossed the plane, 2 touching) or 0.
 u32 At_poly_sphere_ck(cSat* atp, SAT_POLY* polygon, Vec* pos0, Vec* pos1, f32 r, u32 flag, u32 mask);
+u32 At_poly_sphere_ck_masked(cSat* atp, SAT_POLY* polygon, Vec* pos0, Vec* pos1, f32 r, u32 flag, u32 reject, bool* edgeCandidate);
 u32 At_poly_sphere_ck2(Vec* tri, Vec* n, u32 attr, Vec* oldPos, Vec* pos, f32 r, u32 flag, u32 mask);
 u32 Get_poly_attr(SAT_POLY* poly);
 // XZ rectangles of 4 corners.

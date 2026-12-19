@@ -868,7 +868,9 @@ void r20d_initRoundSwitch()
     r20d_work->rsFlip = 0;
     r20d_work->x8C = 0;
     r20d_work->x90 = 0;
-    r20d_work->wallY = SmdGetObjPtr(0x19)->pos.y;
+    if (SmdGetObjPtr(0x19)) {   // PSP port: not in the PS2 room file (wallY is not read)
+        r20d_work->wallY = SmdGetObjPtr(0x19)->pos.y;
+    }
     SceAtSetEnable(0x12, 0);
     SceAtSetEnable(0x85, 1);
     m = SceAtItemModelPtr(0x85);

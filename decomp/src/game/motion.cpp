@@ -10,6 +10,7 @@
 #include "camera.h"
 #include "geometry.h"
 #include <string.h>
+extern "C" u32 re4_r2off;
 
 
 // Matrix copy written out as loops, a variant of MTX_COPY (vec.h), because the original never calls
@@ -413,6 +414,8 @@ void MotionSetCore(cModel* m, void* w_, void* data_, void* seq_, int hokan, int 
 
 // MotionHokan needs the accumulated pre-blend scales, not the world matrices.
 extern "C" int glue_hokan_scale_only;
+extern "C" u32 re4_staticoff;   // gx.c staticoff.txt (2026-12-16 code-read items, bit set = old path)
+int re4PartsWorldCalcIK(cModel* model);   // model.cpp
 extern "C" u32 glue_hokan_skipped;
 extern "C" int glue_hokan_verify;
 extern "C" u32 glue_hokan_hash, glue_hokan_poses;
@@ -563,7 +566,11 @@ static void motionPose(cModel* pEm, int advB)
             }
             PSMTXConcat(pEm->mat, tmp, tmp);
             MTX_COPY_DOWN(tmp, pEm->mat);
-            pEm->partsWorldCalc();
+            // PSP port 2026-12-16 (P1): only the IK chains and their ancestors; the pass after the IK is full.
+            // staticoff 4: every part (old).
+            if ((re4_staticoff & 4) || (glue_hokan_scale_only && pEm->Motion.Hokan_cnt) || !re4PartsWorldCalcIK(pEm)) {
+                pEm->partsWorldCalc();
+            }
             InverseKinematics(pEm, 1);
             MTX_COPY_DOWN(save, pEm->mat);
         } else if (VALID_PTR(pEm->pList) && VALID_PTR(pEm->pList->pParent)) {
@@ -674,6 +681,46 @@ int MotionOffScreen(cModel* pEm)
 
 // One frame of the model's motion: root movement, the main motion, the blend motion, leg IK, the
 // hokan interpolation and the quaternion blend table. Returns Mot_state (1/2 looped, 4/8 ended).
+#define MOTION_DEFER_MAX 64
+static cModel* motion_defer[MOTION_DEFER_MAX];
+static int motion_defer_n;
+int motion_defer_open;   // set by EmMgr.move around its enemy loop: only those models defer
+
+// PSP port 2026-12-07: the deferred enemy poses (MotionMove, r2off 0x10000000), one batch after EmMgr.move. A model
+// posed late in between (MotionPoseNow: shadow, came on screen) has the skip flag cleared and is not posed twice.
+void MotionPoseFlush()
+{
+    for (int i = 0; i < motion_defer_n; i++) {
+        cModel* m = motion_defer[i];
+        if (m->Motion.Mot_flag & 0x00100000) {
+            m->Motion.Mot_flag = (m->Motion.Mot_flag & ~0x00100000) | 0x00800000;
+            ++glue_pose_full;
+            motionPose(m, 0);
+        }
+    }
+    motion_defer_n = 0;
+    motion_defer_open = 0;
+}
+
+// PSP port 2026-12-07 (frame plan A4, enemy bone LOD): a village Ganado (em15) more than 8 m from the camera skips the
+// key decode of its 10 face / spur bones (head children 27-33, 6, 12, 26). They keep their last local pose; their world
+// matrices still follow the parent, so the skin stays whole. Hands, feet and the spine stay animated (weapons, IK, hits).
+// The set follows the parts tree (subtrees of at most 2 parts under a branching parent); a mask, not motParts.flags bit 29,
+// because enemy code assigns the parts flags.
+// r2off 0x04000000: off (A/B).
+static u64 motion_skip_mask;
+static u64 motionMinorMask(cModel* pEm)
+{
+    static const u64 em15 = (1ull << 6) | (1ull << 12) | (1ull << 26) | (1ull << 27) | (1ull << 28) | (1ull << 29) | (1ull << 30) |
+                            (1ull << 31) | (1ull << 32) | (1ull << 33);
+    if (pEm->id != 0x15 || pEm->kindid != 0 || pEm->nParts != 34 || (re4_r2off & 0x04000000)) {
+        return 0;
+    }
+    Vec d;
+    PSVECSubtract(&pEm->pos, &pG->Camera.param.Campos, &d);
+    return PSVECSquareMag(&d) > 8000.0f * 8000.0f ? em15 : 0;
+}
+
 u32 MotionMove(cModel* pEm, CAMERA* pCamera)
 {
     Vec spd;
@@ -710,6 +757,7 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
         }
         MotionAddSpeed(pEm, &pEm->Motion, &spd, &rot);
     }
+    motion_skip_mask = motionMinorMask(pEm);
     MotionMoveCore(pEm, &pEm->Motion, 0);
     MotionSequenceCtrl(&pEm->Motion);
     if ((pEm->Motion.Mot_flag & 0x02800000) == 0x02800000 && glue_pose_skip && motionOffScreen(pEm)) {
@@ -720,12 +768,30 @@ u32 MotionMove(cModel* pEm, CAMERA* pCamera)
             MotionSequenceCtrl(pEm->pMotionB);
         }
         ++glue_pose_skipped;
+        motion_skip_mask = 0;
+        pEm->ang.y = LIMIT_ANGLE(pEm->ang.y);
+        return pEm->Motion.Mot_state;
+    }
+    // PSP port 2026-12-07 (STATE.md logic / pose / render split, step 2): enemies already posed once leave the pose to
+    // MotionPoseFlush after EmMgr.move (the off-screen skip path above; logic this frame reads last frame's pose).
+    // r2off 0x10000000: on (A/B prototype). Leon and the partner stay synchronous (aim, grabs).
+    if (motion_defer_open && (re4_r2off & 0x10000000) && (pEm->Motion.Mot_flag & 0x00800000) && pEm != (cModel*) pPL && pEm != (cModel*) pSUB &&
+        motion_defer_n < MOTION_DEFER_MAX) {
+        pEm->Motion.Mot_flag |= 0x00100000;
+        pEm->Motion.Mot_attr &= ~0x2000;
+        if (pEm->pMotionB != 0) {
+            pEm->pMotionB->Mot_flag |= 0x08000000;
+            MotionSequenceCtrl(pEm->pMotionB);
+        }
+        motion_defer[motion_defer_n++] = pEm;
+        motion_skip_mask = 0;
         pEm->ang.y = LIMIT_ANGLE(pEm->ang.y);
         return pEm->Motion.Mot_state;
     }
     pEm->Motion.Mot_flag = (pEm->Motion.Mot_flag & ~0x00100000) | 0x00800000;
     ++glue_pose_full;
     motionPose(pEm, 1);
+    motion_skip_mask = 0;
     pEm->ang.y = LIMIT_ANGLE(pEm->ang.y);
     return pEm->Motion.Mot_state;
 }
@@ -865,6 +931,9 @@ static void MotionMoveCore_t(cModel* pEm, MOTION_INFO* w, CAMERA* pCamera)
             } else {
                 pLog->err(0, 0, "MotionMoveCore(): %s[%0xh], Invalid parts %d. [0x%x]", kind_str[pEm->kindid], pEm->id, pno, pEm);
             }
+        }
+        if (motion_skip_mask && pno < 64 && ((motion_skip_mask >> pno) & 1)) {
+            continue;
         }
         p = pEm->getPartsPtr(pno);
         if (p == 0) {
@@ -1395,8 +1464,109 @@ static inline f32 hermiteMotionFast(const f32* x, const f32* v, f32 t);
 // Runtime A/B for the hot compact-key format (571 decoder calls/frame in the village profile).
 extern "C" int glue_motion_hermite;
 
+// PSP port (2026-12-06): key layout 7 = layout 5 (s16 value, in-, out-tangent) repacked offline (conv.py motion) into
+// one 8-byte record per key {u16 frame, s16 value, s16 in, s16 out} per axis, after the u16 key count: the same axis size
+// (2 + 8n), so offsets stay. The frame search and the key read touch one cache line instead of two (device cpusamp: the
+// hot instructions of HermiteInterpolation / Fcc_get_data_011 were the first byte loads of each axis stream).
+// Same search, history and arithmetic as the layout-5 path below, value for value.
+static inline u16 rd_u16(const u8* q) { return (u16) (q[0] | q[1] << 8); }
+static inline f32 rd_k(const u8* q) { return (f32) (s16) (q[0] | q[1] << 8) * 0.0001f; }
+static int HermiteInterpolation7(HERMITE_SET* prm, Vec* out, u16* hist)
+{
+    f32 frame = prm->Frame;
+    const u8* p = prm->pData;
+    f32* o = (f32*) out;
+    u16* hp = hist - 1;
+    f32 f0 = 0.0f, f1 = 0.0f, r = 0.0f;
+    f32 val[2], tan[2];                         // like the layout-5 path: kept across axes (a search that runs out uses the last keys)
+    int ret = 0;
+    for (int axis = 0; axis <= 2; axis++) {
+        int n = rd_u16(p);
+        const u8* rec = p + 2;                  // record i at rec + 8 i: frame, value, in, out
+        p = rec + 8 * n;
+        hp++;
+        int cnt = n, found = 0, idx, last = n - 1;
+        if (prm->Frame_max <= frame) {
+            if ((prm->Attr & 6) == 4) {
+                frame -= prm->Frame_max;
+                if (!(prm->Attr & 8)) {
+                    *hp = 0;
+                }
+            } else {
+                r = rd_k(rec + 8 * (n - 1) + 2);
+                cnt = 0;
+                found = 1;
+            }
+        }
+        idx = !(prm->Attr & 8) ? *hp : 0;
+        if (idx > last) {
+            pLog->err(0, 0, "H.I.(): axis=%d, hist=%d nFrm=%d, Invalid key history.", axis, idx, n);
+            idx = 0;
+            ret = 1;
+        }
+        while (cnt != 0) {
+            f0 = (f32) rd_u16(rec + 8 * idx);
+            if (f0 == frame) {
+                r = rd_k(rec + 8 * idx + 2);
+                if (!(prm->Attr & 8)) {
+                    *hp = idx;
+                }
+                found = 1;
+                break;
+            }
+            if (f0 < frame) {
+                int nx = idx + 1;
+                if (nx > last) {
+                    nx = 0;
+                }
+                f1 = (f32) rd_u16(rec + 8 * nx);
+                if (frame < f1) {
+                    val[0] = rd_k(rec + 8 * idx + 2);
+                    val[1] = rd_k(rec + 8 * nx + 2);
+                    tan[0] = rd_k(rec + 8 * idx + 6);
+                    tan[1] = rd_k(rec + 8 * nx + 4);
+                    if (!(prm->Attr & 8)) {
+                        *hp = idx;
+                    }
+                    break;
+                }
+            }
+            if ((prm->Attr & 1) || f0 > frame) {
+                if (--idx < 0) {
+                    idx = last;
+                }
+            } else {
+                if (++idx > last) {
+                    idx = 0;
+                }
+            }
+            --cnt;
+        }
+        if (!found) {
+            r = glue_motion_hermite ? hermiteMotionFast(val, tan, (frame - f0) / (f1 - f0)) : hermite(val, tan, (frame - f0) / (f1 - f0));
+        }
+        o[axis] = r;
+    }
+    return ret;
+}
+
+extern "C" u32 re4_meoff;   // me.c: round 2 switches (docs/agent_meoff.md)
 int HermiteInterpolation(HERMITE_SET* prm, Vec* out, u16* hist)
 {
+    if (__builtin_expect(re4_meoff & 0x200, 0)) {   // measurement only (meoff 0x200): sampled twice, same result: the cost of the sampling
+        static int again;
+        if (!again) {
+            Vec t;
+            u16 h0 = hist[0], h1 = hist[1], h2 = hist[2];   // the real call below starts from the same key history
+            again = 1;
+            HermiteInterpolation(prm, &t, hist);
+            again = 0;
+            hist[0] = h0; hist[1] = h1; hist[2] = h2;
+        }
+    }
+    if (prm->Data_fmt == 7) {
+        return HermiteInterpolation7(prm, out, hist);
+    }
     static FccGetData Fcc_get_data_tbl[16] = {
         Fcc_get_data_000, Fcc_get_data_001, Fcc_get_data_002, dummy,
         Fcc_get_data_010, Fcc_get_data_011, Fcc_get_data_012, dummy,

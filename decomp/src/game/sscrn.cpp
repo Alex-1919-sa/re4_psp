@@ -45,6 +45,15 @@
 
 #define SS_ARAM 0xD00000
 #define SS_ARAM_SIZE 0x300000
+#if RE4_PSP
+// PSP port: the converted archives are larger than the GameCube's (the linked-in REL leaves the space); checked by
+// port/tools/checks/menu_fit.py. Switch area: the largest of ss_pzzl and ss_map + map_obj*. Shop area: ss_shop.
+#define SS_SWITCH_SIZE 0x100000
+#define SS_SHOP_SIZE 0xB0000
+#else
+#define SS_SWITCH_SIZE 0xE4000
+#define SS_SHOP_SIZE 0x50000
+#endif
 
 SubScreenWork SubScreenWk;
 IDSystem IdSub;
@@ -434,11 +443,11 @@ void SubScreenExec()
             MemorySwap(wk->pBuf, (void*) SS_ARAM, SS_ARAM_SIZE);
             MemSuspendHeap(4);
             if (wk->open_flag & 0x10) {
-                wk->pHeapOffs = wk->pFreeOffs + 0x50000;
+                wk->pHeapOffs = wk->pFreeOffs + SS_SHOP_SIZE;
             } else if (wk->open_flag & 0x20) {
                 wk->pHeapOffs = wk->pSwitchOffs;
             } else {
-                wk->pHeapOffs = wk->pSwitchOffs + 0xE4000;
+                wk->pHeapOffs = wk->pSwitchOffs + SS_SWITCH_SIZE;
             }
             if (wk->open_flag & 0x30) {
                 MemCreateHeap(12, (void*) ((u32) wk->pBuf + wk->pHeapOffs), (void*) ((u32) wk->pBuf + SS_ARAM_SIZE));
@@ -471,12 +480,20 @@ void SubScreenExec()
             } else {
                 IdNum.gameInit(0x1B2);
             }
+#if RE4_PSP
+            // PSP port: the PS2 order (SLUS_211.34 0x751d8): the codec (open_flag 0x20) sets none of these four. GC sets
+            // and hides them; with the PS2 menu data (ss_term UWF 78 units, GC 46) that overflows the codec's 0x80-unit
+            // pool ("IDSystem::set() work full") and the codec crashed (2026-12-17).
+            if (wk->open_flag != 0x20)
+#endif
+            {
             IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 7), 0xFF, IDC_SSCRN_PESETA, 0x13, 7, 0);
             if (!(wk->open_flag & 0x10)) {
                 IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 0xB), 0xFF, IDC_SSCRN_MAIN_MENU, 0xF, 0, 0);
             }
             IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 0x11), 0xFF, IDC_SSCRN_ETC, 0x13, 9, 0);
             IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pCmmn, 9), 0xFF, IDC_SSCRN_BACK_GROUND, 9, 3, 0);
+            }
             switch (wk->open_flag) {
             case 2:
                 IdSys.dispSw(IDC_LIFE_METER, 0);

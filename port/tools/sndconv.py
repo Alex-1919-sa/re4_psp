@@ -6,12 +6,12 @@ Input: the nested sound banks (TRANS_NEST type 4 parts of .das / .drs). A nest h
 block: ISS header, WTFILEHEADER, SIT, WT tables, big-endian) and type 2 (the sample PCM, raw DSP-ADPCM frames). A nest
 can hold several pairs (room nests: sndType 6 = ROOM, then sndType 5 = FOOT). Pair j of the nest at header slot n of
 PATH.das (n = record index in the file's 1 KB header; j = pair index in the nest) gives:
-  build/disc_snd/snd/PATH.nN.pJ.vag  VAG frames of all samples of the pair, back to back (16 bytes per 28 samples)
-  build/disc_snd/snd/PATH.nN.pJ.idx  one 32-byte little-endian record per WTSAMPLE, in table order:
+  build/disc_act/snd/PATH.nN.pJ.vag  VAG frames of all samples of the pair, back to back (16 bytes per 28 samples)
+  build/disc_act/snd/PATH.nN.pJ.idx  one 32-byte little-endian record per WTSAMPLE, in table order:
                                  u32 sample_index, u32 vag_offset, u32 vag_bytes (0 = not converted),
                                  u32 rate_hz, u32 length_samples, u32 loop_start_frame, u32 loop_end_frame
                                  (0xFFFFFFFF = no loop), u32 gain
-  build/disc_snd/snd/alias.tsv       every converted pair -> its file (identical pairs are converted once)
+  build/disc_act/snd/alias.tsv       every converted pair -> its file (identical pairs are converted once)
 The converted .das / .drs (--snd only) keep the kept nests: type 1 blocks little-endian, each WTSAMPLE offset =
 VAG byte offset * 2 (nibbles, so the game's pcm_adrs * 2 + offset still gives the VAG byte address), length = samples
 or 0 when not converted. Pairs that cannot be converted are cut (TRANS_NONE), as in the default output.
@@ -615,7 +615,7 @@ def bgm_pack(disc, st):
     return pack, raw
 
 
-def convert_bgm(discs, out_root=os.path.join(ROOT, "build", "disc_snd")):
+def convert_bgm(discs, out_root=os.path.join(ROOT, "build", "disc_act")):
     """Every music stream -> bgm/NAME_sNNN.at3 (ATRAC3 LP2 132 kbps, 44.1 kHz, RIFF) plus bgm/index.tsv.
     Per stream: DSP -> PCM (sndconv --stream), ffmpeg resample to 44.1 kHz, atracdenc; the PCM is deleted at once."""
     out_dir = os.path.join(out_root, "bgm")
@@ -668,7 +668,7 @@ def convert_bgm(discs, out_root=os.path.join(ROOT, "build", "disc_snd")):
     return rows
 
 
-def convert_bgm_vgs(discs, out_root=os.path.join(ROOT, "build", "disc_snd"), jobs=8):
+def convert_bgm_vgs(discs, out_root=os.path.join(ROOT, "build", "disc_act"), jobs=8):
     """Every music stream -> bgm/NAME_sNNN.vgs (VAG at 44.1 kHz, resampled here by ffmpeg as for ATRAC; sndconv.c vgs_main) for mus.c's ATRAC-free
     path (the ME worker leaves no firmware ME program, so sceAtrac cannot run; 2026-11-27). Encodes in parallel."""
     from concurrent.futures import ThreadPoolExecutor
@@ -710,7 +710,7 @@ def main():
     import conv
     ap = argparse.ArgumentParser()
     ap.add_argument("images", nargs="+")
-    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_snd"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_act"))
     ap.add_argument("--fixfact", action="store_true", help="patch the fact chunk of every bgm/*.at3 in --out (see fix_at3_fact)")
     ap.add_argument("--vgs", action="store_true", help="only the music as VAG (bgm/*.vgs, see convert_bgm_vgs)")
     ap.add_argument("--tables", action="store_true", help="only bgm/bio4str.hed and bgm/bgmtbl.dat (little-endian)")

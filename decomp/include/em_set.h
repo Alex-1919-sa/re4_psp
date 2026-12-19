@@ -15,6 +15,9 @@ cEm* GetEmPtrFromList(int no);              // alive enemy created from list ent
 EM_LIST* GetListPtrFromEm(cEm* em);
 u32 GetEmIdFromList(u32 no);
 void EmListSetAlive(int no, int on_off);
+void EmCapMove();                           // PSP port E1: Ganado cap (em_set.cpp)
+int EmCapParked(cEm* em);
+void EmCapCount(cEm* em, u8 r0, u8 r1);
 void EmSetDie(cEm* em);                     // remember the death of `em` in pG->Em_flg
 void EmSetDieCnt(cEm* pEm);
 void EmSetRoomInit();                       // clear the "set" bit of every entry

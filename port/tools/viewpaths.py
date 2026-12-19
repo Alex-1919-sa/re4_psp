@@ -33,9 +33,11 @@ import doors    # noqa: E402
 import gemodel  # noqa: E402
 import meshview  # noqa: E402  (its model numbering = the LOD tool's mesh names)
 
-OUT = os.path.join(ROOT, "build", "viewpaths")
-DISC = os.path.expanduser("~/Downloads/re4_g4be08/disc1.gcm")
-DISC2 = os.path.expanduser("~/Downloads/re4_g4be08/disc2.gcm")
+PS2 = True                            # rooms from the PS2 disc (conv.py image "ps2"); GameCube build removed 2026-12-11
+VP_DIR = "viewpaths"
+OUT = os.path.join(ROOT, "build", VP_DIR)
+DISC = DISC2 = "ps2"
+doors.ST1 = os.path.join(OUT, "conv_doors", "st1")   # the stage 1 rooms converted by main() first: their doors (no converted disc needed)
 FLOOR_NY = 0.6          # walkable: collision normal y above this
 STEP = 450.0            # mm: largest height step between neighbouring floor triangles
 SAMPLE = 250.0          # mm between path samples
@@ -107,7 +109,7 @@ def cut_fractions():
         CUTOUT[name] = out
 
 
-def model_hook(orig):
+def model_hook():
     def f(d, base, size):
         try:
             n0, h0 = len(meshview.models), len(meshview.HDR)
@@ -135,8 +137,7 @@ def model_hook(orig):
                 cur()["bins"][(id(d), base)] = (lo, hi)
         except Exception as ex:
             print("viewpaths: model %s: %s" % (conv.CUR_PATH, ex))
-        return orig(d, base, size)
-    return f
+    return f                                     # the conversion itself is skipped (as lod_export.py): only the study's input is needed here
 
 
 def sat_file(d, o):
@@ -189,21 +190,23 @@ def sat_hook(orig):
 HOOKED = []
 
 
-def load(rooms):
+def load(rooms, keep=None):
+    """convert the rooms with the hooks on; keep: folder to leave the files in"""
     if not HOOKED:                               # once per process (a pool worker loads several rooms)
         HOOKED.append(1)
         conv.ENTRY["SMD"] = meshview.smd_hook(smd_hook(conv.ENTRY["SMD"]))   # meshview's: the TPLs, for cut_fractions
         conv.ENTRY["TPL"] = meshview.tpl_hook(conv.ENTRY["TPL"])
         conv.ENTRY["SAT"] = sat_hook(conv.ENTRY["SAT"])
-        gemodel.model = model_hook(gemodel.model)
-    tmp = os.path.join(OUT, "conv_tmp_%d" % os.getpid())
+        gemodel.model = model_hook()
+    tmp = keep or os.path.join(OUT, "conv_tmp_%d" % os.getpid())
     for r in rooms:
         sys.argv = ["conv.py", DISC2 if r.startswith("r3") else DISC, "--out", tmp, "--only", "*%s.das" % r]   # stage 3 is on disc 2
         try:
             conv.main()
         except SystemExit:
             pass
-    shutil.rmtree(tmp, ignore_errors=True)
+    if not keep:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 MAX_TRI = 300000.0      # mm: longer floor triangles are catch planes (r333), not walked on
@@ -511,8 +514,19 @@ def svg(res, tris, path):
 
 
 def all_rooms():
-    """every room file on the disc (rNNN.das)"""
-    return sorted({os.path.basename(p)[:-4] for p in glob.glob(os.path.join(ROOT, "build", "disc_snd", "st*", "r*.das"))})
+    """every room file on the PS2 disc (rNNN)"""
+    import ps2body
+    return sorted(os.path.basename(p)[:-4] for p in ps2body.Ps2Disc().files if p.startswith("st"))
+
+
+def door_room(r):
+    """convert one room into conv_doors/ (its doors, for doors.py)"""
+    out, sys.stdout = sys.stdout, open(os.devnull, "w")
+    try:
+        load([r], os.path.dirname(doors.ST1))
+    finally:
+        sys.stdout.close()
+        sys.stdout = out
 
 
 def main():
@@ -524,6 +538,8 @@ def main():
         return 1
     os.makedirs(OUT, exist_ok=True)
     from multiprocessing import Pool
+    with Pool() as p:
+        p.map(door_room, [r for r in all_rooms() if r[1] == "1"], chunksize=1)
     with Pool(min(len(rooms), os.cpu_count() or 1)) as p:       # one room per process (conv and the study are pure Python)
         for line in p.imap_unordered(one, rooms):
             print(line, flush=True)

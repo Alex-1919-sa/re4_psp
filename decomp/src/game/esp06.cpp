@@ -128,7 +128,7 @@ void esp06_CommonMove(cEsp06* pEsp)
                     Esp06GetPathPos(pEsp);
                     w->wait = w->StopFrame;
                     if (w->StopFrameRnd != 0) {
-                        w->StopFrame += (u32)Rnd() % w->StopFrameRnd;
+                        w->StopFrame += (u32)EspRnd() % w->StopFrameRnd;
                     }
                 } else if (w->Flg & 2) {
                     if (w->PathSpeed > 0.0f) {

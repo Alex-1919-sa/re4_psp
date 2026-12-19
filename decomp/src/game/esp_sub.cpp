@@ -139,11 +139,14 @@ u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m)
         r *= 2.0f;
         g *= 2.0f;
         b *= 2.0f;
-        m->tfx |= GE_DBL;
     }
+    // PSP, 2026-12-05: the effect data is the PS2's (BIO4DAT EFF), its colours GS values (128 = 1.0, GS MODULATE):
+    // x 2 by the GE's colour doubling. Without it r208's torch flames (record colour c8c3ff) drew pink and dim
+    m->tfx |= GE_DBL;
     if (esp->m_Tool_flg & 0x20000) {
         a *= 4.0f;
     }
+    a *= 2.0f;   // the alpha too (GS 0x80 = 1.0): r208 torch flames drew thin with dark gaps without it
     return ge_rgba(r > 255.0f ? 255 : (u32) r, g > 255.0f ? 255 : (u32) g, b > 255.0f ? 255 : (u32) b, a > 255.0f ? 255 : (u32) a);
 }
 
@@ -196,6 +199,7 @@ GXTexObj* EspGeMask(cEsp* esp, GXTexObj* tex)
         ge_imm_tlut(&tlut, 1);
     } else {
         GXInitTexObj(tex, th->data, th->width, th->height, th->format, 0, 0, 0);
+        GXInitTexObjLOD(tex, (GXTexFilter) th->minFilter, (GXTexFilter) th->magFilter, 0.0f, 0.0f, th->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
     return tex;
 }
@@ -245,6 +249,11 @@ static int espAnm(int id, cAnm** pp)   // espPrep's texture animation: the looku
     *pp = s_p;
     return 1;
 }
+extern u32 esp_fx_drawn;
+extern "C" u32 re4_fxoff;
+extern u8 esp_fx_snap;
+void fxHist(u32 key, int skip);
+int EspFxAllow(const cEsp* esp);
 static void espPrep(cEsp* esp, EspRec* r)
 {
     f32 sx;
@@ -256,6 +265,9 @@ static void espPrep(cEsp* esp, EspRec* r)
     r->esp = esp;
     r->ok = 0;
     if (esp->m_Shimmer_type != 0 || (esp->m_Tool_flg & 0x2000)) {
+        if (!EspFxAllow(esp)) {   // F1 per-frame sprite cap (esp.cpp)
+            return;
+        }
         r->ok = 2;
         return;
     }
@@ -264,6 +276,9 @@ static void espPrep(cEsp* esp, EspRec* r)
     }
     GXColor col;
     if (!esp->ChannelCol(&col)) {
+        return;
+    }
+    if (!EspFxAllow(esp)) {   // F1 per-frame sprite cap (esp.cpp): counted after the invisible ones are out
         return;
     }
     sx = esp->m_Size_base_x * esp->m_Size_mul;
@@ -464,6 +479,48 @@ static int espProlog(cEsp* esp)   // the projection and the texture animation sl
     }
     return 1;
 }
+// fx2 statistics (2026-12-15): per sprite run, how many GE state changes the sprites cause now (key = mode, texture,
+// mask, TLUT differs from the last sprite) and how many they would cause if each maximal stretch of additive sprites
+// (order-independent: dst factor ONE, no depth write) were grouped by key. spr_st: sprites, changes now, changes grouped,
+// additive sprites (esp.cpp fxLog prints them).
+u32 spr_st[4];
+static u32 sst_prev, sst_seg[32];
+static int sst_nseg, sst_inseg;
+static void sprStatReset()
+{
+    sst_prev = 0;
+    sst_nseg = sst_inseg = 0;
+}
+static void sprStat(const GeMode& m, const void* tex, int maskid, const void* tlut)
+{
+    const u32* mw = (const u32*) &m;
+    u32 key = (mw[0] * 31 + mw[1]) * 2654435761u ^ (u32) tex * 40503u ^ (u32) maskid << 7 ^ (u32) tlut * 2246822519u;
+    key |= 1;
+    int add = m.op == 1 && m.dst == GE_ONE && !(m.fl & GE_ZW);
+    spr_st[0]++;
+    spr_st[3] += add;
+    int chg = key != sst_prev;
+    spr_st[1] += chg;
+    sst_prev = key;
+    if (!add) {
+        sst_inseg = 0;
+        spr_st[2] += chg;   // an order-bound sprite: as now
+        return;
+    }
+    if (!sst_inseg) {
+        sst_inseg = 1;
+        sst_nseg = 0;
+    }
+    for (int i = 0; i < sst_nseg; i++) {
+        if (sst_seg[i] == key) {
+            return;
+        }
+    }
+    if (sst_nseg < 32) {
+        sst_seg[sst_nseg++] = key;
+    }
+    spr_st[2]++;
+}
 static void espEmit(EspRec* r)
 {
     cEsp* esp = r->esp;
@@ -504,6 +561,11 @@ static void espEmit(EspRec* r)
     (void) q;
     if (v) {
         ge_unit_quad(v, esp->m_Mat, tw->_Mtx, c);
+        esp_fx_drawn++;
+        sprStat(m, tex, mask ? esp->m_MaskTex_id + 1 : 0, tw->texHdr->format - 8 <= 1 ? (const void*) &tw->tlut : 0);
+        if (esp_fx_snap) {
+            fxHist((esp->info.owner << 24) | (esp->info.Core_kind << 16) | (esp->m_Id << 8) | esp->m_Tex_id, 3);
+        }
     }
 #endif
 }
@@ -523,21 +585,165 @@ static int esp_bn, esp_bcur;
 void EspBatchReset()
 {
     esp_bn = esp_bcur = 0;
+    sprStatReset();
     espAnm_id = -1;
     espLit_ok = 0;
+}
+class cEsp0b;
+void Esp0b_Trans(cEsp0b* esp);
+void Esp0b_TransWith(cEsp0b* esp, void (*draw)(cEsp*));
+static void espBatchPrep(cEsp* esp);
+int EspBatchAdd(void* p);
+int EspBatchAdd(void* p, void (*func)(void*))   // 0: the run is full
+{
+    if (func == (void (*)(void*)) Esp0b_Trans && !(re4_fxoff & 0x10)) {   // fx2: the jitter sprite (its own trans) in the run
+        if (esp_bn >= ESP_BATCH) {
+            return 0;
+        }
+        if (re4_fxoff & 0x20) {
+            esp_bn++;
+            return 1;
+        }
+        Esp0b_TransWith((cEsp0b*) p, espBatchPrep);
+        return 1;
+    }
+    return EspBatchAdd(p);
+}
+static void espBatchPrep(cEsp* esp)
+{
+    esp_inb = 1;
+    espPrep(esp, &esp_b[esp_bn++]);
+    esp_inb = 0;
 }
 int EspBatchAdd(void* p)   // 0: the run is full
 {
     if (esp_bn >= ESP_BATCH) {
         return 0;
     }
+    if (re4_fxoff & 0x20) {   // knockout (measurement): the sprite runs neither prepared nor drawn
+        esp_bn++;
+        return 1;
+    }
     esp_inb = 1;
     espPrep((cEsp*) p, &esp_b[esp_bn++]);
     esp_inb = 0;
     return 1;
 }
+// fx2 (2026-12-15): the whole run is drawn at its first EspBatchDraw (ExecOt draws nothing else between the entries of a
+// run), grouped by GE state: one ge_imm (one state / texture bind, one GE draw) per group instead of one per sprite.
+// Exact: a sprite only moves past others when all of them are additive (blend dst ONE, no depth write: the sum does not
+// depend on the order); every other sprite keeps its place, and consecutive equal states merge as before. Shimmer /
+// negative / spline sprites (espEmit's other paths) draw in place. fxoff 0x10: per sprite (old).
+static int sprPlain(const EspRec* r)
+{
+    return r->ok == 1 && !(r->esp->m_Tool_flg & 0x100000);
+}
+static int sprAdd(const EspRec* r)
+{
+    return r->m.op == 1 && r->m.dst == GE_ONE && !(r->m.fl & GE_ZW);
+}
+static int sprSame(const EspRec* a, const EspRec* b)   // the same GE state: projection, mode, texture, mask, TLUT
+{
+    const u32* ma = (const u32*) &a->m;
+    const u32* mb = (const u32*) &b->m;
+    if (ma[0] != mb[0] || ma[1] != mb[1] || a->tex != b->tex || !a->mask != !b->mask ||
+        ESP_PARTS_SCREEN(a->esp) != ESP_PARTS_SCREEN(b->esp)) {
+        return 0;
+    }
+    if (a->tw->texHdr->format - 8 <= 1 && a->tw != b->tw) {   // CI: its TLUT
+        return 0;
+    }
+    return !a->mask || memcmp(&a->mtex, &b->mtex, sizeof(GXTexObj)) == 0;
+}
+// The group members are marked in esp_b itself (ok 3: in the current group, 0: drawn), no extra memory.
+static void sprGroup(int i0, int n, int ng, int* proj)
+{
+    EspRec* r = &esp_b[i0];
+    int pt = ESP_PARTS_SCREEN(r->esp) ? 0 : 1;
+    if (pt != *proj) {   // the projection (espProlog: also the texture animation check espPrep made already)
+        if (!espProlog(r->esp)) {
+            for (int j = i0; j < n; j++) {
+                if (esp_b[j].ok == 3) {
+                    esp_b[j].ok = 0;
+                }
+            }
+            return;
+        }
+        *proj = pt;
+    }
+    if (r->tw->texHdr->format - 8 <= 1) {
+        ge_imm_tlut(&r->tw->tlut, 0);
+    }
+    GeVtx* v = ge_imm(&r->m, GE_QUADS, 4 * ng, r->tex, r->mask);
+    int k = 0;
+    for (int j = i0; k < ng; j++) {
+        EspRec* e = &esp_b[j];
+        if (e->ok != 3) {
+            continue;
+        }
+        e->ok = 0;
+        ge_unit_quad(v + 4 * k++, e->esp->m_Mat, e->tw->_Mtx, e->c);
+        esp_fx_drawn++;
+        if (esp_fx_snap) {
+            cEsp* esp = e->esp;
+            fxHist((esp->info.owner << 24) | (esp->info.Core_kind << 16) | (esp->m_Id << 8) | esp->m_Tex_id, 3);
+        }
+    }
+    spr_st[0] += ng;
+    spr_st[1]++;
+}
+static void sprRun()
+{
+    int n = esp_bn;
+    int proj = -1;   // unknown: the first group sets it through espProlog (prev kind != 8 resets it)
+    for (int i = 0; i < n; i++) {
+        EspRec* r = &esp_b[i];
+        if (!r->ok) {
+            continue;   // nothing to draw, or drawn with an earlier group
+        }
+        if (!sprPlain(r)) {
+            espEmit(r);   // shimmer / negative / spline: in place, its own state
+            r->ok = 0;
+            proj = -1;
+            continue;
+        }
+        int ng = 1;
+        r->ok = 3;
+        if (sprAdd(r)) {   // all equal sprites of this additive stretch
+            for (int j = i + 1; j < n; j++) {
+                EspRec* q = &esp_b[j];
+                if (!q->ok) {
+                    continue;   // draws nothing, or drawn already (only additive ones are, inside this stretch)
+                }
+                if (!sprPlain(q) || !sprAdd(q)) {
+                    break;
+                }
+                if (sprSame(r, q)) {
+                    q->ok = 3;
+                    ng++;
+                }
+            }
+        } else {   // the following equal sprites (as the per-sprite path merged them)
+            for (int j = i + 1; j < n && esp_b[j].ok == 1 && sprPlain(&esp_b[j]) && sprSame(r, &esp_b[j]); j++) {
+                esp_b[j].ok = 3;
+                ng++;
+            }
+        }
+        sprGroup(i, n, ng, &proj);
+    }
+}
 void EspBatchDraw()
 {
+    if (re4_fxoff & 0x60) {   // knockout (measurement): 0x20 nothing, 0x40 prepared but not drawn
+        esp_bcur++;
+        return;
+    }
+    if (!(re4_fxoff & 0x10)) {
+        if (esp_bcur++ == 0) {
+            sprRun();
+        }
+        return;
+    }
     espEmit(&esp_b[esp_bcur++]);
 }
 
@@ -1168,8 +1374,14 @@ int EspSeqSet(cEspSeqTbl* pSeq, cEffectCore* pCore, u32* pRand_seed, cModel* pMo
         *ppEsp = EspGetDmyPtr();
         return 0;
     }
+#ifdef RE4_PSP
+    if (!EspFxGate(pSeq, pCore, pRand_seed)) {   // F1 effects budget (esp.cpp): not created, as when the pool is full
+        *ppEsp = EspGetDmyPtr();
+        return 1;
+    }
+#endif
     if (PullEsp(&e, pSeq->Id) != 0) {
-        e->info = *pCore;
+        EspSetCoreInfo(e, *pCore);
         e->m_Id = pSeq->Id;
         e->m_Tex_id = pSeq->Tex_id;
         e->m_Type = pSeq->Type;

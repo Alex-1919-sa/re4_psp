@@ -2126,7 +2126,7 @@ void em10BloodSet(cEm10* em, int near)
                             esp->parent = em->getPartsPtr(part->parts_no - 1);
                             PSMTXInverse(((cModel*) esp->parent)->mat, m);
                             PSMTXMultVec(m, &esp->m_Pos, &esp->m_Pos);
-                            esp->m_Parts_no = ((u8*) &part->parts_no)[1] - 1;
+                            esp->m_Parts_no = (u8) part->parts_no - 1;
                         }
                     }
                 }
@@ -2426,6 +2426,10 @@ void em10KickHitMark(cEm10* em)
 
 // Per-frame Ganado update: the damage and route checks, the work timers and the R0 routine table,
 // then the model post processing, collision, SEs, the lit dynamite countdown and the hit boxes.
+extern "C" u32 re4_r2off;
+extern u32 em_far_phase;   // em.cpp cEmMgr::move (PSP port, frame plan A2)
+extern u32 em_far_half, em_far_all;
+
 void cEm10::move()
 {
     FREE_EM10* w = EM10_WK(this);
@@ -2569,11 +2573,20 @@ void cEm10::move()
             if ((Motion.Seq_old.Free & 0x40) || (w->Be_flg & 0x11000)) {
                 atari.m_flag &= ~0x100;
             }
-            EmAtCheck(this);
+            // PSP port 2026-12-14 (frame plan A2): a Ganado beyond 12 m that is not attacking, on the ground and
+            // in no special move runs its body push (EmAtCheck) and the SAT wall / floor check every other frame, staggered
+            // by id (both ~30 % of EmMgr.move on the device). r2off 0x1000000: every frame (old).
+            int half = !(re4_r2off & 0x1000000) && l_pl > 12000.0f * 12000.0f && !checkStatus(EM_STATUS_ATTACKING) &&
+                       !(atFlags & 0x10) && !(w->Be_flg & 0x80000) && ((em_far_phase + id) & 1);
+            em_far_all++;
+            em_far_half += half;
+            if (!half) {
+                EmAtCheck(this);
+            }
             atari.move();
             if (w->Be_flg & 0x80000) {
                 SatMgr.checkAir(this, 0x1C2810);
-            } else {
+            } else if (!half) {
                 SatMgr.check(this, 0);
             }
             atari.m_flag = atFlags;
@@ -9718,7 +9731,7 @@ static void em10_R1_ThrowAxe(cEm10* em)
                 }
                 PSVECSubtract(&pPL->pos, &em->pos, &d);
                 len = SQRTF(d.x * d.x + d.z * d.z);
-                t = -atan2(d.y, len);
+                t = -atan2f(d.y, len);
                 if (len < 3000.0f) {
                     if (len < 1500.0f) {
                         v = sinf(t) * -700.0f;
@@ -17097,8 +17110,10 @@ int em10AtkRtnCk(cEm10* em, int a)
 // Decides the grab on the player: needs Atk_wait 0, no shield, the player alive and not held, the
 // Ganado bare-handed (or with the dynamite) and in front within range; picks DashCatch (0x39) or the
 // standing Catch (0x33), and at low rank may just Stay instead; also gated by the ctrl12 EM10_ATK lock.
+extern "C" u32 re4_enemyoff;
 int em10CatchPLRtnCk(cEm10* em)
 {
+    if (re4_enemyoff & 4) return 0;   /* enemyoff.txt bit2 (measurement only, 2026-12-15): no grab, so device A/B windows stay grab-free */
     FREE_EM10* w = EM10_WK(em);
     Vec a;
     Vec b;

@@ -51,8 +51,10 @@ def newer(out, deps):
 
 
 def mod_opt(mod):
-    """REL modules: -Os unless named in RE4_MOD_O2 (comma list of prefixes); env RE4_MOD_OPT overrides the default."""
-    hot = [p for p in os.environ.get("RE4_MOD_O2", "").split(",") if p]
+    """REL modules: -Os unless named in RE4_MOD_O2 (comma list of prefixes; default the Ganado modules em10-em20 and the
+    stage modules: -0.23 ms on the device, docs/devlog.md P3; RE4_MOD_O2=none for all -Os); env RE4_MOD_OPT
+    overrides the default."""
+    hot = [p for p in os.environ.get("RE4_MOD_O2", "em1,em20,st").split(",") if p and p != "none"]
     return [] if any(mod.startswith(p) for p in hot) else [os.environ.get("RE4_MOD_OPT", "-Os")]
 
 

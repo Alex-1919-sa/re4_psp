@@ -143,9 +143,11 @@ int re4_mov_tick(void)
     return 1;
 }
 
+int re4_mov_frame(void) { return M.open ? M.shown : -1; }   /* frame on screen (event.cpp: the event follows it) */
 int re4_mov_started(void) { return M.open && M.shown >= 0; }
 
-void re4_mov_draw(void)
+void glue_band_force(void);
+static void mov_draw(float top, float bottom)
 {
     if (!M.open || M.shown < 0) return;
     static const float ortho[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, -1, -1}, {0, 0, 0, 1}};   /* GX row-major: x, y in -1..1 */
@@ -156,9 +158,14 @@ void re4_mov_draw(void)
     static const GeMode mode = {GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_REPLACE, 0};
     GeVtx *v = ge_imm(&mode, GE_SPRITES, 2, &tob, 0);
     float u1 = 480.f / (float)M.w;               /* the picture is the left 480 texels (avconv.py VIDEO_FILTER) */
-    ge_v(&v[0], -1, 1, -0.5f, 0, 0, 0xFFFFFFFFu);
-    ge_v(&v[1], 1, -1, -0.5f, u1, 1, 0xFFFFFFFFu);
+    ge_v(&v[0], -1, top, -0.5f, 0, 0, 0xFFFFFFFFu);
+    ge_v(&v[1], 1, bottom, -0.5f, u1, 1, 0xFFFFFFFFu);
 }
+
+void re4_mov_draw(void) { mov_draw(1, -1); }
+/* a cutscene (main.cpp): the gameplay mapping, where rows 56..392 of 448 fill the screen, so the subtitles keep their shape and
+ * the game's letterbox bars fall outside */
+void re4_mov_draw_band(void) { glue_band_force(); mov_draw(1 - 2 * 56.f / 448, 1 - 2 * 393.f / 448); }
 
 void re4_mov_pause(int on)
 {

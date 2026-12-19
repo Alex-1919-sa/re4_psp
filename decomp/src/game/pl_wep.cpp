@@ -1110,7 +1110,7 @@ void PlWepAutoTrack(cModel* plm, f32 rate, int mode)
             pl->ang.y = LIMIT_ANGLE(pl->ang.y);
         }
     }
-    e = atan2(tgt.y - hand->y, dist) / (PI / 4.0f) - m3r;
+    e = atan2f(tgt.y - hand->y, dist) / (PI / 4.0f) - m3r;
     if (e > 0.05f) {
         e = 0.05f;
     }

@@ -181,6 +181,31 @@ int AddOtWorldPos(void* data, void (*func)(void*), Vec* pos, u16 kind, f32 zlimi
     return idx;
 }
 
+static int insertWorldBucket(OtWork* w, OtData* p, void* data, void (*func)(void*), u16 kind, u16 no)
+{
+    if (!p && !(p = MakeOtData(data))) {
+        pLog->warn(2, 0, "AddOtWorldPos():PrimBuffer OVERFLOW!!");
+        return 0xFFFF;
+    }
+    OtData* q = &w->list[no];
+    p->data = data;
+    p->func = func;
+    p->next = q->next;
+    p->kind = kind;
+    q->next = p;
+    otMark(17, no);
+    return no;
+}
+
+int AddOtWorldPrepared(void* data, void (*func)(void*), u16 kind, u16 bucket)
+{
+    OtWork* w = otWork(17);
+    if (bucket >= w->max) {
+        return 0xFFFF;
+    }
+    return insertWorldBucket(w, 0, data, func, kind, bucket);
+}
+
 // AddOtWorldPos for a sphere: frustum-culled by (pos, radius); the depth of the sphere's near side
 // must reach `zlimit`.
 int AddOtWorldPosRadius(void* data, void (*func)(void*), Vec* pos, f32 radius, u16 kind, f32 zlimit)
@@ -188,7 +213,6 @@ int AddOtWorldPosRadius(void* data, void (*func)(void*), Vec* pos, f32 radius, u
     OtWork* w = otWork(17);
     CAMERA* cam;
     OtData* p;
-    OtData* q;
     Vec look;
     Vec d;
     GEOM_SPHERE sph;
@@ -226,18 +250,7 @@ int AddOtWorldPosRadius(void* data, void (*func)(void*), Vec* pos, f32 radius, u
     if (no >= w->max) {
         no = w->max - 1;
     }
-    if (!p && !(p = MakeOtData(data))) {
-        pLog->warn(2, 0, "AddOtWorldPos():PrimBuffer OVERFLOW!!");
-        return 0xFFFF;
-    }
-    q = &w->list[no];
-    p->data = data;
-    p->func = func;
-    p->next = q->next;
-    p->kind = kind;
-    q->next = p;
-    otMark(17, no);
-    return no;
+    return insertWorldBucket(w, p, data, func, kind, no);
 }
 
 // The same for the model table (13), with buckets of 100 depth units (0x80 buckets).
@@ -346,7 +359,15 @@ class cEsp;
 void EspCommonTrans(cEsp* esp);   // PSP port: esp_sub.cpp two-pass sprite runs
 void EspBatchReset();
 int EspBatchAdd(void* p);
+int EspBatchAdd(void* p, void (*func)(void*));
 void EspBatchDraw();
+class cEsp0b;
+void Esp0b_Trans(cEsp0b* esp);
+extern "C" u32 re4_fxoff;
+static inline bool espRunFunc(void (*f)(void*))   // fx2: entries an ExecOt sprite run takes (the jitter sprite too, unless fxoff 0x10)
+{
+    return f == (void (*)(void*)) EspCommonTrans || (f == (void (*)(void*)) Esp0b_Trans && !(re4_fxoff & 0x10));
+}
 extern "C" u32 re4_r2off;
 void ModelBatchDraw();
 void ModelBatchReset();
@@ -390,11 +411,11 @@ int ExecOt(int type)
                 }
                 continue;   // the step OTNX(p) is q
             }
-            if (p->data && p->func == (void (*)(void*)) EspCommonTrans && !(re4_r2off & 0x100000)) {   // PSP port: a run of sprites in two passes (esp_sub.cpp)
+            if (p->data && espRunFunc(p->func) && !(re4_r2off & 0x100000)) {   // PSP port: a run of sprites in two passes (esp_sub.cpp)
                 OtData* q = p;
                 EspBatchReset();
-                for (; q && (!q->data || q->func == (void (*)(void*)) EspCommonTrans); q = OTNX(q)) {
-                    if (q->data && !EspBatchAdd(q->data)) {
+                for (; q && (!q->data || espRunFunc(q->func)); q = OTNX(q)) {
+                    if (q->data && !EspBatchAdd(q->data, q->func)) {
                         break;
                     }
                 }

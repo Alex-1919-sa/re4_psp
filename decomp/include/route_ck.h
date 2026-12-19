@@ -35,6 +35,9 @@ struct RTP {
 };
 
 void RouteCk();
+#ifdef RE4_PSP
+void RouteCkSetLoadedRoom();
+#endif
 // Next position for `em` on its way to `target`; returns 1 when the target itself is reachable.
 int RouteCkToEm(cEm* pMy, cEm* pTo, Vec* pDest, int mode);
 // Position away from `from` along the nearest point's links.

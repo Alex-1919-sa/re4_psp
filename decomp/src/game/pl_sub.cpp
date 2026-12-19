@@ -367,7 +367,9 @@ void SetSubDamage(cEm* em, void (*ft)())
         sub->pEmCatch = em;
     } else {
         sub->m_MotTbl2[0] = (void*)ft;
+#ifndef __psp__   // the first byte of cMotBase::pMod: a harmless uncached mirror on the GameCube, a wrong pointer here
         *(u8*) &sub->m_MotBase |= 0x40;
+#endif
         sub->r_no_0 = 4;
         sub->r_no_1 = 0;
         sub->r_no_2 = 0;

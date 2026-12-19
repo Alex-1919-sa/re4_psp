@@ -267,14 +267,14 @@ PATCHES = {
          "    if (re4_yz2_raw) {\n        memcpy(dst, in_ev.src, in_ev.size1);\n        return;\n    }\n", 1)],
     # TaskKill of a running task assumes the caller is that task (one core: nobody else runs). On the PSP a task thread can
     # be running-but-blocked while another thread kills it: cancel that thread instead of exiting the caller.
-    "src/game/scheduler.cpp": [("        t = TaskExec(TASK_ISR, func, 0);\n        t->Priority = flg;", "        t = TaskExec(TASK_ISR, func, 0);\n        if (t) {   // PSP port: the slot can still be busy; the GameCube wrote to address 5 and went on (RAM there), the PSP traps\n            t->Priority = flg;\n        }", 1), ("        if (t->Status & TASK_SUSPEND) {\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }",
+    "src/game/scheduler.cpp": [("        t = TaskExec(TASK_ISR, func, 0);\n        t->Priority = flg;", "        t = TaskExec(TASK_ISR, func, 0);\n        if (t) {   // PSP port: the slot can still be busy; the GameCube wrote to address 5 and went on (RAM there), the PSP traps\n            t->Priority = flg;\n        } else {   // PSP port: busy = the last iTask is between iTaskExit and TaskExit on its own thread; a flag left at 1 blocked every later load (r21a / r300 / r318 hangs, 2026-12-17)\n            iTask_exec_flg = 0;\n            static int n; if (n++ < 4) OSReport(\"re4: iTaskExec busy: status %x thread state %d suspend %d\\n\", Task[TASK_ISR].Status, Task[TASK_ISR].Thread.state, Task[TASK_ISR].Thread.suspend);   // PSP port: test log\n        }", 1), ("        if (t->Status & TASK_SUSPEND) {\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }",
                                 "        if ((t->Status & TASK_SUSPEND) || (void*) OSGetCurrentThread() != (void*) &t->Thread) {   // PSP port\n            OSCancelThread(&t->Thread);\n        } else {\n            TaskExit();\n        }", 1),
                                ("void TaskSleep(int ctr)\n{\n", "void TaskSleep(int ctr)\n{\n"
          "    if (pCTask == CTASK_MAIN) OSReport(\"re4: TaskSleep with pCTask MAIN from %p on thread %p (parent %p)\\n\", __builtin_return_address(0), OSGetCurrentThread(), pParentThread);   // PSP port: test log\n", 1),
         ("        TaskSchedulerMain(t);\n        pCTask = CTASK_MAIN;\n    }\n    OSRestoreInterrupts(lv);\n}",
          "        TaskSchedulerMain(t);\n"
          "        glue_itask_wait(&Task[TASK_ISR].Thread);   // PSP port: until the iTask is suspended / asleep / done\n"
-         "        pCTask = CTASK_MAIN;\n    }\n    OSRestoreInterrupts(lv);\n}", 1), ("void TaskExit()\n{\n    TASK* t = pCTask;\n", 'extern "C" void glue_itask_wait(void*);   // PSP port: port/glue/thread.c\n\nstatic TASK* re4_ctask(const char* who)   // PSP port: the task running on this thread\n{\n    void* me = OSGetCurrentThread();\n    if (pCTask != CTASK_MAIN && (void*) &pCTask->Thread == me) {\n        return pCTask;\n    }\n    for (u32 i = 0; i < TASK_NUM; i++) {\n        if ((void*) &Task[i].Thread == me) {\n            OSReport("re4: %s on task %d while pCTask = %p\\n", who, i, pCTask);\n            return &Task[i];\n        }\n    }\n    return pCTask;\n}\n\nvoid TaskExit()\n{\n    TASK* t = re4_ctask("TaskExit");\n    pCTask = t;\n', 1)],
+         "        pCTask = CTASK_MAIN;\n    }\n    OSRestoreInterrupts(lv);\n}", 1), ("void TaskExit()\n{\n    TASK* t = pCTask;\n\n    t->Status = TASK_NONE;\n    t->suspend_cnt = 0;\n    if (pParentThread != NULL) {\n        OSResumeThread(pParentThread);\n    }\n    if (pCTask->Priority > 0xF) {\n        OSSignalSemaphore(&Sema);\n    }\n    OSExitThread(&pCTask->Thread);\n}", 'extern "C" void glue_itask_wait(void*);   // PSP port: port/glue/thread.c\n\nstatic TASK* re4_ctask(const char* who)   // PSP port: the task running on this thread\n{\n    void* me = OSGetCurrentThread();\n    if (pCTask != CTASK_MAIN && (void*) &pCTask->Thread == me) {\n        return pCTask;\n    }\n    for (u32 i = 0; i < TASK_NUM; i++) {\n        if ((void*) &Task[i].Thread == me) {\n            OSReport("re4: %s on task %d while pCTask = %p\\n", who, i, pCTask);\n            return &Task[i];\n        }\n    }\n    return pCTask;\n}\n\nvoid TaskExit()\n{\n    TASK* t = re4_ctask("TaskExit");   // PSP port: never stored in pCTask: an iTask can exit while the main thread schedules (pCTask MAIN); a stale pCTask = &Task[4] made the next TaskSleep mark slot 4 asleep for good (r21a / r300 / r318 hangs, 2026-12-17)\n\n    t->Status = TASK_NONE;\n    t->suspend_cnt = 0;\n    if (pParentThread != NULL) {\n        OSResumeThread(pParentThread);\n    }\n    if (t->Priority > 0xF) {\n        OSSignalSemaphore(&Sema);\n    }\n    OSExitThread(&t->Thread);\n}', 1)],
     "include/global.h": [("#define G_ROOM_ID (*(u16*) &pG->stage_no)", "#define G_ROOM_ID (pG->room_id)   // PSP port", 1)],
     # the inline sqrtf / sqrt(float): the Newton steps run in double, all soft-float on the PSP (~35% of r100's CPU
     # with cloth, 2026-11-27); the Allegrex FPU has sqrt.s. x <= 0 still returns x, as the original does.
@@ -311,7 +311,7 @@ PATCHES = {
     # the frame-pacing spin loops poll vsync_cnt, which the VI callback (another thread here) counts: volatile
     "include/main.h": [("extern int vsync_cnt;", "extern volatile int vsync_cnt;", 1)],
     # core.das and the room read buffer get their own buffers (port/src/psp/gcram.c) instead of fixed GC addresses
-    "src/game/read.cpp": [("            pArc = MEM_ALLOC(newSize, 1, 0xD);\n            if (pArc != old) {\n                return 0;",
+    "src/game/read.cpp": [("        iTaskExec(decodeData);\n", "        while (iTaskExec(decodeData) == 0) {   // PSP port: the slot can still be ending the last iTask (scheduler.cpp)\n            TaskSleep(1);\n        }\n", 1), ("            pArc = MEM_ALLOC(newSize, 1, 0xD);\n            if (pArc != old) {\n                return 0;",
          "            pArc = MEM_ALLOC(newSize, 1, 0xD);\n            if (pArc != old) {\n"
          "                OSReport(\"re4: readEmData %s: grown block moved %p -> %p (len %x size %x)\\n\", name, old, pArc, len, size);   // PSP port: test log\n                return 0;", 1),
         ("        req = DVD_READ_N(name, (void*) ((u32) MemGetHeapEndAddr(MemGetCurrentHeap()) - READ_BUFF_OFS), 0, 0, 0, 0x8120);",
@@ -362,7 +362,7 @@ PATCHES = {
     "src/st1/r100.cpp": [("        if (W->evt[no] == 0) {\n            goto fail;", "        extern cDataUnit re4_dc_spare_unit;   // PSP port: datactrl.cpp's stand-in for NULL\n        if (W->evt[no] == 0 || W->evt[no] == &re4_dc_spare_unit) {\n            W->evt[no] = 0;\n            goto fail;", 1), ("    if (skip == 0 && !ScfFlagChk(pG, SCF_R120_EVENT_CANCEL)) {\n        OpeSetOpenTerm(0,",
                           "    if (0 && skip == 0 && !ScfFlagChk(pG, SCF_R120_EVENT_CANCEL)) {   // PSP port: radio cut\n        OpeSetOpenTerm(0,", 1)],
     "src/game/datactrl.cpp": [("    if (Dvd.FileExistCheck(name, &len) < 0) {\n        pLog->err(0, 0, \"cDataCtrl::setData(\\\"%s\\\") not found\", name);",
-                               "    if (strstr(name, \".evd\") || Dvd.FileExistCheck(name, &len) < 0) {   // PSP port: cutscenes cut\n        pLog->err(0, 0, \"cDataCtrl::setData(\\\"%s\\\") not found\", name);", 1),
+                               "    if (Dvd.FileExistCheck(name, &len) < 0) {   // PSP port: a missing file returns the spare unit\n        pLog->err(0, 0, \"cDataCtrl::setData(\\\"%s\\\") not found\", name);", 1),
                               # a NULL unit was written through (r101.cpp evt00->setCommand): PPSSPP drops writes to address 4, a PSP
                               # raises a bus error (2026-11-11). A zeroed spare reads as PPSSPP's NULL did.
                               ("cDataUnit* cDataCtrl::setData(char* name)\n{", "cDataUnit re4_dc_spare_unit;   // PSP port: what setData returns for a missing file (callers that test for NULL compare it too)\ncDataUnit* re4_dc_spare() { return &re4_dc_spare_unit; }\ncDataUnit* cDataCtrl::setData(char* name)\n{", 1),
@@ -423,7 +423,7 @@ PATCHES = {
                            # and no CPU skinning runs (gx.c dl_draw sets them as GE bone matrices). gxdbg 0x4000 keeps the CPU position skinning
                            # for the self check ("skin check" log); the shadow model (pShadowModelInfo) keeps the CPU path.
                            ("int commonScreenMatSub(cModel* m, cModelInfo* info)\n{\n    calcWeightMat(m);\n",
-                            "extern \"C\" int glue_dbg_flags(void);\nextern \"C\" void* glue_bone_buf(const void* info, int parity, u32 bytes);\nint commonScreenMatSub(cModel* m, cModelInfo* info)\n{\n    cModelInfo* ge_info0 = info;\n    int weight_ready = 0;   // Native rigid infos need no skinning matrices.\n", 1),
+                            "extern \"C\" int glue_dbg_flags(void);\nextern \"C\" void* glue_bone_buf(const void* info, int parity, u32 bytes);\nextern \"C\" void re4_bone_wb(void* p, u32 n);\nint commonScreenMatSub(cModel* m, cModelInfo* info)\n{\n    cModelInfo* ge_info0 = info;\n    int weight_ready = 0;   // Native rigid infos need no skinning matrices.\n", 1),
                            ("        size = d->nVtx * 6;\n        asize = size + 31;\n        asize = asize >> 5 << 5;\n",
                             "        if (!weight_ready) { calcWeightMat(m); weight_ready = 1; }\n"
                             "        int ge_sk = (d->flags & 0x10000000) && !(info->be_flag & 2) && ge_info0 != m->pShadowModelInfo;   // PSP port: GE skinning\n"
@@ -437,7 +437,7 @@ PATCHES = {
                             "        if (ge_sk) {   // PSP port: the palette maker wrote this model's GE BONE words into pb (re4_bone_out)\n"
                             "            u32* pb = (u32*) info->pNrmBuf[pG->DblBufIdx];\n"
                             "            pb[0] = 0x4E494B53;   // 'SKIN' (gx.c)\n            pb[1] = ge_np;\n            re4_bone_out = 0;\n"
-                            "            DCStoreRangeNoSync(pb, 16 + ge_np * 0x40);\n"
+                            "            re4_bone_wb(pb, 16 + ge_np * 0x40);   // me.c: one writeback for all palettes before the render\n"
                             "            if (!(glue_dbg_flags() & 0x4000)) {\n                continue;\n            }\n        }\n"
                             "        setupGQR6(((d->shift << 24) | (d->shift << 8)) | 0x00070007);\n        src = d->vtxOrig;\n", 1),
                            ("        info->pNrmBuf[pG->DblBufIdx] = buf;\n        if (d->weight_ext_num > 0xFF) {\n",
@@ -484,7 +484,8 @@ PATCHES = {
     "src/game/quake.cpp": [("static void QuakeKill(", "void QuakeKill(", 1)],
     "src/game/model.cpp": [("        if (d->version != 0x20010801 && d->version != 0x20030818) {\n            notBinData();",
                             "        if (d->version != 0x20010801 && d->version != 0x20030818) {\n"
-                            "            OSReport(\"re4: not a model: %p version %08x (pRoom %p, core %p)\\n\", d, d->version, pG->pRoom, pG->pCore);   // PSP port: test log\n"
+                            "            { u32* a = (u32*) pG->pRoom; int k = -1; if (a) for (u32 i = 0; i < a[0] && i < 0x100; i++) if (a[4 + i] && a[4 + i] + (u32) a == (u32) d) k = i + 4;   // PSP port: test log; k = ROOM_ARC_PTR index\n"
+                            "              OSReport(\"re4: not a model: %p version %08x room r%03x ROOM_ARC_PTR %#x (pRoom %p, core %p)\\n\", d, d->version, *(u16*) ((u8*) pG + 0x4F9C), k, pG->pRoom, pG->pCore); }\n"
                             "            notBinData();", 1), ("inline cParts* cModel::getPartsPtr(int idx)", "cParts* cModel::getPartsPtr(int idx)", 1),
                            ("inline int cModel::isTrans()", "int cModel::isTrans()", 1)],
     "src/game/pl_class.cpp": [("inline void cPlayer::subCharLiveCheck()", "void cPlayer::subCharLiveCheck()", 1)],
@@ -499,10 +500,12 @@ PATCHES = {
         ('#include "foot_shadow.h"\n', '#include "foot_shadow.h"\n#include "player.h"\n', 1),
         # The game's own blob shadows (type 4 lights, mode 5) work on the PSP as is. RE4 Lite: characters more than 25 m from
         # Leon get none (12 immediate quads per character; a 1.4 m blob is a few pixels there). Cost: 0.7 fps min in G2.1.
+        # 2026-12-07: the limit was 6250000 = 2.5 m squared (units are mm): enemies past 2.5 m had no shadow (user: "shadows
+        # under enemies are not drawn unless they're right in front of the camera"). Now 25 m as intended.
         ("void DrawFootShadow(cModel* pMod)\n{\n",
          "void DrawFootShadow(cModel* pMod)\n{\n"
          "    if (pPL != 0) {  // PSP port (RE4 Lite): no shadow beyond 25 m of Leon\n        f32 dx_ = pMod->pos.x - pPL->pos.x;\n        f32 dz_ = pMod->pos.z - pPL->pos.z;\n\n"
-         "        if (dx_ * dx_ + dz_ * dz_ > 6250000.0f) {\n            return;\n        }\n    }\n", 1),
+         "        if (dx_ * dx_ + dz_ * dz_ > 625000000.0f) {\n            return;\n        }\n    }\n", 1),
     ],
     "src/game/foot_shadow_tbl.cpp": [("static FootShadowTbl Em32_fs_tbl", "FootShadowTbl Em32_fs_tbl", 1)],
     "src/em21/em21.cpp": [("static CAMERA em21_trap_cam = { 0 };", "CAMERA em21_trap_cam = { 0 };", 1)],

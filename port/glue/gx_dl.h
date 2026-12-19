@@ -8,7 +8,7 @@
  * (glue_gx_model_arrays): the sidecar keys are the list bytes and the model's first vertices / texcoord. */
 typedef struct { u32 nv, ni, ni_lod; u8 col, frac, small, flags; s16 bmin[3], bmax[3]; u32 nv0; } GeHead;   /* gemodel.py; flags 1 normals, 2 s16 texcoords, 0x10 GE skin section */
 typedef struct { u32 nw, nvert, nidx, vb_off, idx_off, pi_off; u16 mats[8]; } SkBatch;   /* gemodel.py skin section; offsets from the entry start */
-typedef struct { u32 nb_full, nb_lod, unindexed, pad; SkBatch b[1]; } SkHead;   /* unindexed: the batches' vertices in draw order (nidx = nvert), no indices */
+typedef struct { u32 nb_full, nb_lod, unindexed, strips; SkBatch b[1]; } SkHead;   /* strips (strips.py): nvert vertices as separate strips + a list, idx_off = their PRIM words and a RET; nidx = 3 x triangles */   /* unindexed: the batches' vertices in draw order (nidx = nvert), no indices */
 #define SKIN_MAGIC 0x4E494B53u                  /* prep.py trans.cpp: the palette copy's first word (in pNrmBuf) */
 /* GE-skinned models' palettes (prep.py trans.cpp commonScreenMatSub): one fixed buffer per model info and frame parity, so
  * the bone CALLs in a recorded mesh block stay valid (the game's per-frame primitive buffer moves). Freed with the list
@@ -66,6 +66,8 @@ typedef struct DlEnt {
     const u16 *strip, *strip_lod;               /* flags 0x40: idx / idx_lod as one indexed triangle strip each (gemodel _strips) */
     const u32 *btex;                            /* flags 0x80 (gemodel bake): u32 w, h, psm, 0, then the part's own texels */
     u32 ns, ns_lod;
+    u8 scn;                                     /* strips.py scenery form (GeHead small bit 2): vb / vb_lod are the near / far vertices in draw order, idx / idx_lod the clip lists into them */
+    const void *vb_lod; u32 nv_lod, scn_prims[2]; const u16 *scn_cnt[2];   /* strips | single triangles' vertices << 16, the strips' vertex counts */
     const void *unv[3];                         /* flags 0x04: offline nonindexed UV16/XYZ16 rigid streams: near, far, far2 (a missing level = the one before) */
     u32 unc[3], unprim[3];
     u8 unvs;                                    /* the unindexed streams' stride: 10 (no normal) or 14 */
@@ -76,6 +78,8 @@ typedef struct DlEnt {
     u32 nlong, nsidx;                           /* triangles in lidx; indices in sidx */
     f32 lmax;                                   /* the longest edge, view units (at lscale) */
     f32 *lgrp;                                  /* per CLIP_GRP long triangles: bounding sphere x, y, z, r (raw units; clip_part's group test) */
+    const u8 *ck;                               /* cliptab.py (2026-12-11): idx in spatial cells, nck rows of u32 first, u32 count, s16 bmin[3], bmax[3] */
+    u32 nck;
 } DlEnt;
 #define DL_HASH 2048
 static void sk_packets_free(DlEnt *e);
@@ -190,6 +194,24 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
     const GeHead *h = blob;
     int vs = vsz(h->col, h->flags & 1);
     const u8 *p = (const u8 *)blob + 32;
+    if (h->small & 4) {
+        const u32 *sh = (const u32 *)p;
+        u32 kn = sh[1] & 0xFFFF, kf = sh[2] & 0xFFFF;
+        e->scn = 1; e->nv_lod = sh[0]; e->scn_prims[0] = sh[1]; e->scn_prims[1] = sh[2];
+        e->scn_cnt[0] = (const u16 *)(p + 16); e->scn_cnt[1] = e->scn_cnt[0] + kn;
+        p += 16 + (((kn + kf) * 2 + 15) & ~15u);
+        e->vb = p; p += (h->nv * vs + 15) & ~15u;
+        e->idx = (const u16 *)p; p += (h->ni * 2 + 15) & ~15u;
+        e->vb_lod = h->ni_lod ? p : 0; if (h->ni_lod) p += (sh[0] * vs + 15) & ~15u;
+        e->idx_lod = h->ni_lod ? (const u16 *)p : 0;
+        if ((h->small & 2) && size >= 8) {
+            const u32 *t = (const u32 *)((const u8 *)blob + size - 8);
+            if (t[1] == 0x4B4E4843u && t[0] && t[0] * 20u + 8u <= size) { e->nck = t[0]; e->ck = (const u8 *)t - t[0] * 20u; }
+        }
+        e->h = h; e->bytes = size + sizeof *e;
+        sceKernelDcacheWritebackRange(blob, size);
+        return;
+    }
     e->vb = p;            p += (h->nv * vs + 15) & ~15u;
     e->pidx = (const u16 *)p; p += (h->nv * 2 + 15) & ~15u;
     e->idx = (const u16 *)p;  p += (h->ni * 2 + 15) & ~15u;
@@ -201,6 +223,11 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
     e->nidx = h->flags & 1 ? (const u16 *)p : 0;
     if (h->flags & 1) p += (h->nv * 2 + 15) & ~15u;
     e->strip = e->strip_lod = 0; e->ns = e->ns_lod = 0;
+    e->ck = 0; e->nck = 0;
+    if ((h->small & 2) && size >= 8 && !((u32)blob & 3) && !(size & 3)) {   /* cliptab.py: the cell table ends the entry, then u32 cells, 'CHNK' */
+        const u32 *t = (const u32 *)((const u8 *)blob + size - 8);
+        if (t[1] == 0x4B4E4843u && t[0] && t[0] * 20u + 8u <= size) { e->nck = t[0]; e->ck = (const u8 *)t - t[0] * 20u; }
+    }
     if ((h->flags & 0x40) && !(gx_dbg & 0x10000000)) {   /* gxdbg 0x10000000: the triangle lists */
         const u32 *sh = (const u32 *)p;
         e->ns = sh[0]; e->ns_lod = sh[1];
@@ -272,6 +299,10 @@ static void dl_fill(DlEnt *e, void *blob, u32 size, int compact)
             cmd[3] = 0x10000000u | ((va >> 8) & 0xF0000u); cmd[4] = 0x01000000u | (va & 0xFFFFFFu);
             cmd[5] = 0x04000000u | (wire_on ? GU_LINE_STRIP : GU_TRIANGLES) << 16 | b->nidx;
             cmd[6] = 0x0B000000u; cmd[7] = 0;
+            if (e->sk->strips) {
+                u32 pa = (u32)blob + b->idx_off;
+                cmd[5] = 0x10000000u | ((pa >> 8) & 0xF0000u); cmd[6] = 0x08000000u | (pa & 0xFFFFFFu);   /* JUMP: the PRIM words end in the RET */
+            }
 
         }
         if (e->gpu_skin) {

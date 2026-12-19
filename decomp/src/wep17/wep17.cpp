@@ -383,8 +383,9 @@ static void wep17_r3_ready30(cPlayer* pl)
     pl->pos.z = pl->pos.z * 0.6f + pos.z * 0.4f;
     t = &tgt;
     dist = GetDistance3(&pos, t);
-    a = atan2(t->y - pos.y, dist);
-    x = a / (PI / 4.0f) - m3r;
+    // PSP port 2026-12-16: atan2f. The PSP has no double FPU: atan2 and the double divide were soft-float calls every aim frame.
+    a = atan2f(t->y - pos.y, dist);
+    x = (f32) a / (PI / 4.0f) - m3r;
     if (x > 0.05f) {
         x = 0.05f;
     }

@@ -29,6 +29,9 @@
 #include "cam_ctrl.h"
 #include "game.h"
 
+// PSP port (PS2 room data, 2026-12-04): ROOM_ARC_PTR indices from 0x20 up are 1 lower than on GC (st3_0.rel
+// 0x17e30-0x18dfc)
+
 // Room 3-0C (D:/Bio4/Prog/r30c.cpp): Ashley locked in the cell, the s00 event that frees her, the
 // plane that crashes through the wall (with its cut), the cell door key and the item box.
 
@@ -118,9 +121,9 @@ void R30cInit()
             sub->setAng(pa);
             pSUB->atari.offSca();
             pSUB->atari.offOba();
-            pSUB->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x24), 0, 0, 4, 0);
+            pSUB->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x23), 0, 0, 4, 0);
             r30c_work->shout = SceExec(0x12, (TaskFunc) r30c_AshleyShout, 0, 0, 2, 0);
-            if (RsfCheck(*(u16*) &pG->stage_no, 1) == 0) {
+            if (RsfCheck(G_ROOM_ID, 1) == 0) {
                 SceAtDataSet_exec(5, 0x12, 0, (TaskFunc) r30c_EventCut, 0, 1);
             }
         }
@@ -140,8 +143,8 @@ void R30cInit()
         SceAtSetEnable(0x82, 0);
     } else {
         Vec pos = {0.0f, 0.0f, 0.0f};
-        cObj* obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x21), ROOM_ARC_PTR(pG->pRoom, 0x22), &pos, &pos, 0x10, 1);
-        void* mot = ROOM_ARC_PTR(pG->pRoom, 0x23);
+        cObj* obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x20), ROOM_ARC_PTR(pG->pRoom, 0x21), &pos, &pos, 0x10, 1);
+        void* mot = ROOM_ARC_PTR(pG->pRoom, 0x22);
 
         obj->motionSet(mot, 0, FcvGetMaxFrame((u16*) mot), 1, 0);
         r30c_LinkObjItemAt(0x82, obj);
@@ -310,11 +313,11 @@ static void r30c_AshleyShout()
             break;
         }
         if (SceAtHitCheck(9)) {
-            r30c_work->ashley->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x25), 3, 0, 0, 0);
+            r30c_work->ashley->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x24), 3, 0, 0, 0);
             while (!(MotionGetState(r30c_work->ashley) & 4)) {
                 SceSleep(1);
             }
-            r30c_work->ashley->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x26), 3, 0, 0, 0);
+            r30c_work->ashley->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x25), 3, 0, 0, 0);
             break;
         }
         SceSleep(1);
@@ -351,11 +354,11 @@ static void r30c_PlaneMove()
 
     RsfSet(G_ROOM_ID, 3);
     SceEventStart(0);
-    obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x21), ROOM_ARC_PTR(pG->pRoom, 0x22), &pos, &pos, 0x10, 1);
+    obj = SetObjSmd(ROOM_ARC_PTR(pG->pRoom, 0x20), ROOM_ARC_PTR(pG->pRoom, 0x21), &pos, &pos, 0x10, 1);
     obj->setNoSuspend(1);
 #line 494 "D:/Bio4/Prog/r30c.cpp"
     (obj->Motion.pAttachCam = (ATTACH_CAMERA*) MEM_ALLOC(0x98, 1, 0xd));
-    obj->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x23), 0, 0, 0x201, 0);
+    obj->motionSet(ROOM_ARC_PTR(pG->pRoom, 0x22), 0, 0, 0x201, 0);
     SndStrReq(r30c_work->strId, 2, 0, 0);
     pG->Room_flg[0] &= 0x7FFFFFFF;
     SceSetEventCancel(1, (TaskFunc) r30c_PlaneMoveEndProc, obj, 0, 1);
@@ -372,7 +375,7 @@ static void r30c_PlaneMove()
 static void r30c_PlaneMoveEndProc(cObj* obj)
 {
     if (pG->Room_flg[0] & 0x80000000) {
-        void* mot = ROOM_ARC_PTR(pG->pRoom, 0x23);
+        void* mot = ROOM_ARC_PTR(pG->pRoom, 0x22);
 
         obj->motionSet(mot, 0, FcvGetMaxFrame((u16*) mot), 1, 0);
     }

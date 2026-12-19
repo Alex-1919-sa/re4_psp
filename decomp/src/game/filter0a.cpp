@@ -57,6 +57,7 @@ GXTexObj* filter0a_mask_tex(GXTexObj* tex)
         ge_imm_tlut(&tlut, 1);
     } else {
         GXInitTexObj(tex, hdr->data, hdr->width, hdr->height, hdr->format, 0, 0, 0);
+        GXInitTexObjLOD(tex, (GXTexFilter) hdr->minFilter, (GXTexFilter) hdr->magFilter, 0.0f, 0.0f, hdr->LODBias, 0, 0, 0);   // PSP: the header's texture key for the glue (conv.py tex_stamp)
     }
     return tex;
 }

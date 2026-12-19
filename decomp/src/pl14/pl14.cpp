@@ -1538,7 +1538,7 @@ void cVoice::set(int mesNo, u16 seNo, int time)
     }
     if ((s16) pG->pl_life > 0) {
         seId = SndCall(8, seNo, &pSUB->pList->world, pSUB->id, 0, 0);
-        cMes.MesSet(mesNo, 100, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 0x1000051, 0, 0, 4);   // fold swaps the two subtrahends
+        cMes.MesSet(MES_CORE(mesNo), 100, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 0x1000051, 0, 0, 4);   // fold swaps the two subtrahends
     }
     this->time = time;
     on = 1;

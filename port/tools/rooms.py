@@ -10,7 +10,24 @@ import conv
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(ROOT, "port/tools/checks/rooms")
-DISC1 = os.path.expanduser("~/Downloads/re4_g4be08/disc1.gcm")
+ROOMINFO = os.path.join(ROOT, "build/disc_act/debug/roominfo.dat")   # ps2roominfo.py (PS2 rooms' door arrivals)
+
+
+def roominfo():
+    """debug/roominfo.dat of the converted disc (little-endian) as the big-endian bytes the readers here parse"""
+    d = bytearray(open(ROOMINFO, "rb").read())
+    n = struct.unpack_from("<I", d, 0)[0]
+    ofs = struct.unpack_from("<%dI" % n, d, 4)
+    struct.pack_into(">%dI" % (n + 1), d, 0, n, *ofs)
+    for o in ofs:
+        if not o:
+            continue
+        c = struct.unpack_from("<I", d, o)[0]
+        struct.pack_into(">I", d, o, c)
+        for i in range(c):
+            r = o + 4 + 32 * i
+            struct.pack_into(">HH4f3I", d, r, *struct.unpack_from("<HH4f3I", d, r))
+    return d
 FIRST, GAP, HOLD = 200, 12, 4      # first menu press frame, frames between presses, frames held
 START_STAGE, START_ROOM = 1, 1     # prep.py: pG->stage_no = 1; pG->room_no = 1
 SU_AFTER = [1800, 2100, 2400, 2700]  # frames after START (load time unknown)
@@ -49,7 +66,7 @@ def build(stages, st, idx):
 
 
 def main():
-    d = bytearray(conv.Disc(DISC1).file("debug/roominfo.dat"))
+    d = roominfo()
     stages = read_stages(d)
     os.makedirs(OUT, exist_ok=True)
     n = 0

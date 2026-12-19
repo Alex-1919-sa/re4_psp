@@ -2466,6 +2466,15 @@ void SsMapMain::init(SUB_SCREEN* wk)
     IdNum.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pMapDat, 8), 0xFF, IDC_SSCRN_0, 0xC, 6, 0);
     IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pMapDat, 6), 0xFF, IDC_SSCRN_0, 0xC, 5, 0);
     IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pMapDat, 7), 0xFF, IDC_SSCRN_NEAR_0, 0xF, 2, 0);
+#if RE4_PSP
+    // PSP port: the PS2 ss_map.dat has a group GC has not (0xFD, opaque panels over the map); the PS2 (sscrn.rel 0x1593c)
+    // shows it in room 0x22C only. Always shown, it hid the whole map (2026-12-19).
+    if (wk->room_no == 0x22C) {
+        IdSub.unitPtr(0xFD, IDC_SSCRN_NEAR_0)->be_flag |= 8;
+    } else {
+        IdSub.unitPtr(0xFD, IDC_SSCRN_NEAR_0)->be_flag &= ~8;
+    }
+#endif
     IdSub.set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pMapDat, 0xB), 0xFF, IDC_SSCRN_CKPT_1, 0x13, 8, 0);
     IdSub.unitPtr(0x10, IDC_SSCRN_NEAR_0)->rev_flag |= 0xF;
     IdSub.unitPtr(0x10, IDC_SSCRN_NEAR_0)->be_flag &= ~8;

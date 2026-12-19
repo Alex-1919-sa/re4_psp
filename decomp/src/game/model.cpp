@@ -593,6 +593,55 @@ void cModel::partsWorldCalc()
     Motion.Pos_world = pos;
 }
 
+// PSP port 2026-12-16 (P1, staticoff 4): the world pass motionPose runs before InverseKinematics. The IK reads only its
+// chains (a root with motParts flag 4 and not 0x80, plus the three parts after it in the list) and the matrices of
+// their parents. Those parts and their ancestors get the full update; every other part only loses its addRot flag
+// (0x40000000), as updatePartWorld would clear it. The full partsWorldCalc after the IK writes the rest.
+// Returns 0 without doing anything when that cannot be guaranteed: the caller runs partsWorldCalc.
+int re4PartsWorldCalcIK(cModel* model)
+{
+    if (!re4ParentFirstPose(model)) {
+        return 0;
+    }
+    cParts* first = model->pList;
+    u64 need = 0;
+    int n = 0;
+
+    for (cParts* p = first; p; p = p->pList) {
+        if (n == 64) {
+            return 0;
+        }
+        u32 flags = p->motParts.flags;
+        if ((flags & 4) && !(flags & 0x80)) {
+            need |= 0xFull << n;
+        }
+        n++;
+    }
+    // Parents come before their children, so one walk from the end marks every ancestor.
+    for (int i = n - 1; i >= 0; i--) {
+        if (!((need >> i) & 1) || first[i].pParent == model) {
+            continue;
+        }
+        u32 offset = (u32) first[i].pParent - (u32) first;
+        u32 parent = offset / sizeof(cParts);
+        // re4ParentFirstPose does not check the parent of an IK-fixed part (flag 2).
+        if (offset % sizeof(cParts) || parent >= (u32) i) {
+            return 0;
+        }
+        need |= 1ull << parent;
+    }
+    model->r_scale = model->scale;
+    for (int i = 0; i < n; i++) {
+        if ((need >> i) & 1) {
+            updatePartWorld(&first[i]);
+        } else if (!(first[i].motParts.flags & 2)) {
+            first[i].motParts.flags &= ~0x40000000;
+        }
+    }
+    model->Motion.Pos_world = model->pos;
+    return 1;
+}
+
 // Attaches the root parts to another model (parent coordinate) with an offset and rotation.
 void cModel::setParent(cCoord* pCoord, Vec* pos0, Vec* ang0)
 {
