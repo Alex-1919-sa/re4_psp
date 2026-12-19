@@ -204,6 +204,8 @@ def _far_gated(idx, pos, vtx, triples, keep, min_tris, unit, dist, small=False, 
             return []
         STATS_GATE[k + "_retry"] += 1
         keep = min(cap, keep * 2)
+        while keep < cap and int(len(idx) // 3 * keep) < len(out) // 3:   # the reduction stopped by itself above this share: same list again
+            keep = min(cap, keep * 2)
 
 
 def _far(idx, pos, vtx, triples, keep, min_tris, small=False, hmax=None, uv=None, uvtol=0.0, attr=None):
@@ -349,10 +351,8 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
         idx = [m_[pos[v], bone[v], uv[v]] for v in idx]
     tris = [list(idx[t:t + 3]) for t in range(0, len(idx) - 2, 3)]
     otris = [tuple(t) for t in tris]
-    def uv_ok(t, u, v):                          # original face t's texture mapping at v's position vs v's texcoord
-        a, b, c = otris[t]
-        if u not in (a, b, c):
-            return True
+    def uv_ok(t, v):                             # original face t's texture mapping at v's position vs v's texcoord
+        a, b, c = otris[t]                       # also for a corner that moved before (2026-12-19: skipping those let textures slide without limit, r202)
         A, P = pos[a], pos[v]
         e1 = [pos[b][k] - A[k] for k in range(3)]; e2 = [pos[c][k] - A[k] for k in range(3)]; d = [P[k] - A[k] for k in range(3)]
         g11 = sum(x * x for x in e1); g12 = sum(x * y for x, y in zip(e1, e2)); g22 = sum(x * x for x in e2)
@@ -378,7 +378,7 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
         pts, ids = [], {}
         for a, b, c in tris:
             A, B, C = pos[a], pos[b], pos[c]
-            k = max(1, min(32, int(max(sum((x - y) ** 2 for x, y in zip(*e)) for e in ((A, B), (B, C), (C, A))) ** .5 / hmax) + 1))
+            k = max(1, min(12, int(max(sum((x - y) ** 2 for x, y in zip(*e)) for e in ((A, B), (B, C), (C, A))) ** .5 / hmax) + 1))
             for i in range(k + 1):
                 for j in range(k + 1 - i):
                     q = tuple((i * A[d] + j * B[d] + (k - i - j) * C[d]) / k for d in range(3))
@@ -402,7 +402,27 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
             k = max(1, min(64, int(L * 2 / hmax) + 1))
             w_ = np.array([(i, j, k - i - j) for i in range(k + 1) for j in range(k + 1 - i)], dtype=np.float64) / k
             return np.einsum('wk,fkd->fwd', w_, F_).reshape(-1, 3)
+        def near_ok(q, fs):                      # every point of q within hmax of a triangle of fs (exact distance)
+            F_ = np.array(fs, dtype=np.float64)
+            A, e0, e1 = F_[:, 0], F_[:, 1] - F_[:, 0], F_[:, 2] - F_[:, 0]
+            n_ = np.cross(e0, e1); nn = np.maximum((n_ * n_).sum(1), 1e-30)
+            for at in range(0, len(q), 2048):
+                d = q[at:at + 2048, None] - A[None]
+                h = (d * n_).sum(2)
+                v_ = (np.cross(d, e1[None]) * n_).sum(2) / nn; w_ = (np.cross(e0[None], d) * n_).sum(2) / nn
+                D = np.where((v_ >= 0) & (w_ >= 0) & (v_ + w_ <= 1), h * h / nn, np.inf)
+                for P, e in ((A, e0), (A, e1), (F_[:, 1], F_[:, 2] - F_[:, 1])):
+                    g = q[at:at + 2048, None] - P[None]
+                    t_ = np.clip((g * e).sum(2) / np.maximum((e * e).sum(1), 1e-30), 0, 1)
+                    g = g - t_[..., None] * e
+                    D = np.minimum(D, (g * g).sum(2))
+                if D.min(1).max() > hmax * hmax:
+                    return False
+            return True
         def faces_ok(fs):
+            c = np.array(fs, dtype=np.float64)   # cheap first: centres and edge middles
+            if ORIG.query(np.concatenate([c.mean(1), (c[:, 0] + c[:, 1]) / 2, (c[:, 1] + c[:, 2]) / 2, (c[:, 2] + c[:, 0]) / 2]), distance_upper_bound=hmax)[0].max() > hmax:
+                return False
             return ORIG.query(fsamp(fs), distance_upper_bound=hmax)[0].max() <= hmax
     ecount = {}
     for a, b, c in tris:
@@ -539,7 +559,7 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
                 n1 = normal(*(pos[v if w == u else w] for w in tr))
                 if n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= 0:
                     return False
-                if uv is not None and not uv_ok(t, u, v):
+                if uv is not None and not uv_ok(t, v):
                     return False
                 if turn is not None and n_orig[t]:   # no face turns more than the limit from where it started
                     ln = (n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]) ** .5
@@ -551,10 +571,12 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
             near = [[pos[m.get(w, w)] for w in tris[t]] for t in ts if not any(m.get(w) in tris[t] for w in tris[t] if w in m)]
             near = [f for f in near if f[0] != f[1] and f[1] != f[2] and f[0] != f[2]]
             qs = set().union(*(rep.get(r, ()) for r in ring))
-            if qs and (not near or cKDTree(fsamp(near)).query(PTS[list(qs)], distance_upper_bound=hmax)[0].max() > hmax):
+            if qs and (not near or not near_ok(np.array([ppos[pu]], dtype=np.float64), near)):   # cheap first: the corner itself
                 return False
             moved = [[pos[m.get(w, w)] for w in tris[t]] for u in grp[pu] for t in vt[u] if m[u] not in tris[t]]
             if moved and not faces_ok(moved):
+                return False
+            if qs and not near_ok(PTS[list(qs)], near):
                 return False
         for u, v in m.items():
             for t in list(vt[u]):
@@ -827,11 +849,11 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
         pos.append((x, y, z))
         u, v = struct.unpack_from(tfmt, tex, it * 4)
         verts.append([x, y, z, u + tofs, v + tofs, tuple(clr[ic * 4:ic * 4 + 4]) if col else (), -1, -1, _n8(nrm, inn, nrm_s8)])
+    unit = limit / SPLIT                         # raw position units per world unit: the room's scale counts (2026-12-19: 1 << frac let scaled-up scenery lose its shape, r202)
     hyb = None
     if HYB and not enemy and not skin:          # hybrid far level (hybrid.py, 2026-11-21): the model has a crown billboard of its thin triangles;
         import numpy as np                      # far / far2 are the thick ones only, decimated within 2 px at 8 m / 20 m
         import hybrid
-        unit = 1 << frac
         thin = hybrid.thin_mask(np.asarray(pos, dtype=np.float64) / unit, idx, LOD_DIST)
         if thin.any():
             T = np.asarray(idx, dtype=np.int64).reshape(-1, 3)[~thin].reshape(-1).tolist()
@@ -849,7 +871,7 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
         bone = [struct.unpack_from("<h", vtx, t[0] * 8 + 6)[0] for t in triples]
         weld = {}                                # same coordinates (and bone) = one position, whatever the source index
         idx = _decimate(idx, pos, [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], bone, keep,
-                        hmax=LOD_ERR_PX * NEAR_DIST / LOD_PX_PER_UNIT * (1 << frac),
+                        hmax=LOD_ERR_PX * NEAR_DIST / LOD_PX_PER_UNIT * unit,
                         uv=[(w[3], w[4]) for w in verts], uvtol=UV_TOL * (256 if tex_s16 else 32768), attr=None if enemy or skin else [(w[5], w[8]) for w in verts])   # 2026-11-21: near list within 2 px at 3 m
         used = sorted(set(idx).union(*(hyb or [])))
         remap = {v: i for i, v in enumerate(used)}
@@ -864,10 +886,10 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
     rel = 1.0 / keep if 0 < keep < 1 else 1.0    # the far levels are shares of the original, idx may already be at BASE_KEEP
     fk = min(1.0, (EM_LOD_KEEP if enemy else LOD_KEEP) * rel)
     fuv = dict(uv=[(w[3], w[4]) for w in verts], uvtol=UV_TOL * (256 if tex_s16 else 32768), attr=None if enemy or skin else [(w[5], w[8]) for w in verts])
-    lod = hyb[0] if hyb else _far_gated(idx, pos, vtx, triples, fk, EM_LOD_MIN if enemy else LOD_MIN_TRIS, 1 << frac, LOD_DIST, **fuv)
+    lod = hyb[0] if hyb else _far_gated(idx, pos, vtx, triples, fk, EM_LOD_MIN if enemy else LOD_MIN_TRIS, unit, LOD_DIST, **fuv)
     # far2 for every rigid part, small ones too (2026-11-20 probe: 80 % of far2 draws fell back to the full mesh)
     # gated (2026-11-21): a failing far2 doubles its share up to the far share; past that it is the far list itself
-    lod2 = hyb[1] if hyb else (_far_gated(idx, pos, vtx, triples, min(1.0, LOD2_KEEP * rel), 8, 1 << frac, LOD2_DIST, small=True, cap=fk, **fuv) or lod) if not enemy else []   # super-low level (rigid streams only)
+    lod2 = hyb[1] if hyb else (_far_gated(idx, pos, vtx, triples, min(1.0, LOD2_KEEP * rel), 8, unit, LOD2_DIST, small=True, cap=fk, **fuv) or lod) if not enemy else []   # super-low level (rigid streams only)
     if lod:
         STATS["lod"] += 1
     sidx = _split(idx, verts, 1e30 if skin else limit)   # a GE-skinned part is not split (the GE clips nothing but the near plane, but the bones move the vertices anyway)
