@@ -111,8 +111,8 @@ static void stop(const char *what)
 #define RELAUNCH_FILE "%sEBOOT.PBP", root
 #endif
 /* Started from the PSP's menu, the firmware keeps 4 MB (partition 11) and the custom firmware gives the game 51 MB. A
- * program started by another program does not have that partition: 55 MB. So the stub starts itself once more. The second
- * argument marks that second start. Returns only if it did not work (older custom firmware without the call). */
+ * program started by another program does not have that partition: 55 MB. So the stub starts itself once more. The
+ * second argument marks that second start. Returns only if it did not work (older custom firmware without the call). */
 static void relaunch(void)
 {
     static char args[192];
