@@ -82,7 +82,10 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
             sceGuMaterial(GU_AMBIENT | GU_DIFFUSE, color);
             ge_diffuse = color;
             ge_diff_bad = 0;
-            set_double_color(1);
+            /* skinned (characters): no doubling. With it Leon came out 2x the PS2 (r100 frame 1480, PSP and PPSSPP: coat
+             * 101 / 54 against the PS2's 49 / 35, without 46 / 25): lit colours saturated, no shading (user 2026-12-20).
+             * Rigid lit scenery keeps it: not compared yet */
+            set_double_color(!pal);
             set_light_bound(&m->box, pal ? 1.5f : 1.0f); /* skinned: the bind-pose box, grown for the pose */
             {
                 int ar = ambient_colors[0].r + (int)selected_extra_ambient[0],
@@ -99,6 +102,9 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
             }
             /* constant colour on a coloured buffer: lighting on, no lights, the colour as ambient */
         } else if (m->col) {
+            if (nr_light_probe == 3) {
+                dump_lights(pal ? "sk0" : "rg0", 0, f, dbl, color, ge_ambient);
+            }
             set_double_color(0);
             /* the colour is all in the ambient light (material ambient: no stale sceGuColor) */
             sceGuMaterial(GU_AMBIENT, 0xFFFFFFFFu);
@@ -568,6 +574,7 @@ static int nr_near_model(const NrMesh *m, const f32 mv[3][4], int skin)
     }
     return 1;
 }
+static void sun_shadow_record(NrMesh *m, const f32 pm[3][4], const f32 mv[3][4]); /* sun_shadows.inl */
 int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void *d, const void *tpl, const void *atpl,
             u32 color, int scale, const void *pal)
 {
@@ -576,6 +583,9 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     int twice = m && depth < near_plane_min + 450.0f && projection_type == 0 && nr_near_model(m, mv, pal || m->dyn) &&
                 near_pass_on;
     int r = nr_draw_run(v, pm, mv, d, tpl, atpl, color, scale, pal);
+    if (!pal && model_state_blend == 0) {
+        sun_shadow_record(m, pm, mv);
+    }
     if (__builtin_expect(twice, 0)) {
         nr_cull_put(m, depth);
         near_pass_drawing = proj_dirty = 1;

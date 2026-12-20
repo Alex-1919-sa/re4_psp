@@ -95,7 +95,7 @@ static NR_COLD void nr_plain(NrMesh *m)
 static NR_COLD void dump_lights(const char *w, int nsel, f32 f, int dbl, u32 color, u32 amb)
 {
     static int nd;
-    if (nr_light_probe != 3 || nd >= 80 || stat_frames < 3893) {
+    if (nr_light_probe != 3 || nd >= 80 || stat_frames < (u32)nr_light_probe_frame) {
         return; /* 3895: the first shot of tour.py */
     }
     nd++;

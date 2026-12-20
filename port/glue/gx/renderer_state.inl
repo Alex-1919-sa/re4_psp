@@ -90,6 +90,8 @@ static u32 vram_tex_arena_size = 0x200000u - RE4_FB_END; /* texture arena bytes 
 #define EFB_COPY_HEIGHT 136
 #define EFB_COPY_STRIDE 256
 #define EFB_COPY_BYTES 0x12000u
+#define SUN_MAP_BYTES 0x44000u /* sun_shadows.inl: 256 x 256 8888 target after the EFB copy target; at the frame end two
+                                * 256 x 136 8888 copies for the soft screen filter (framebuffer_copy.inl) */
 /* VRAM offset of the target; 0: no copies (VRAM textures off) */
 static u32 efb_copy_vram_offset;
 /* the immediate path's VRAM ring (vram_imm) */ /* VRAM texture cache (vram_tex) */

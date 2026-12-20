@@ -28,6 +28,32 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-21: dynamic sun shadows (prototype), characters too bright, soft screen filter
+
+1. Dynamic sun shadows (port/glue/gx/sun_shadows.inl, `sunshadow.txt`, r100 only, sun from shadowbake.wall_sun). nr_draw
+   records the rigid models; at the first foot-shadow flush the non-flat parts of them mark the stencil (alpha) byte of a
+   256 x 256 8888 target (VRAM after the EFB copy target, 256 KB off the texture arena) seen along the sun, 40 m around
+   Leon; the flat parts are drawn again, z test without write, multiply, the target as a T32 texture (CLUT shift 24 = the
+   stencil byte) through the texture matrix. Two traps: GE clear mode takes its colour from the vertex (sceGuColor did
+   nothing: black map), and the parts' lists set their own texture function and blending (casters drew textured, a logic
+   op did not help): the stencil marks them whatever their colour. PPSSPP does not show the target (reads raw VRAM).
+   PSP (dev_sun2, r100 frame 1480): 11.6 % of the screen x0.55, bands across the path. Cost, frames 1440-1800 with
+   gebusy: render setup 24.0 -> 29.5 ms CPU, GE busy 14.0 -> 18.4 ms. Open: the CPU cost (move to the ME, cache the map
+   per area), casters are only the models on screen, characters do not cast, sun per room.
+2. Characters 2x too bright, no shading (user: "Leon is not shaded"). Lit skinned models drew with the GE's colour
+   doubling: Leon's coat 101 / 54 (PSP and PPSSPP) against the PS2's 49 / 35, without the doubling 46 / 25. Lit colours
+   saturated, so the lights did not show. Skinned models now draw without it (mesh_draw.inl); rigid lit scenery still
+   doubles, not compared with the PS2 yet. The ME is not involved (nome.txt: same picture). The PSP draws Leon's hair
+   brighter than PPSSPP (157 / 68 with the doubling): not looked at yet. Tested and dropped: the camera-space key light's
+   y / x signs (trans_lit.cpp natLightCompute) changed nothing visible.
+3. Soft screen filter (framebuffer_copy.inl draw_contrast_filter; old pass: r2off 0x40000000). filter00's contrast and
+   glow come from a half-size frame copy on the GC; the port applied the contrast curve to the full-resolution frame,
+   which sharpened texture detail ("too contrasty"). Now: frame filtered to 240 x 136 (the sun target's VRAM), curve per
+   channel through the CLUT into a second half-size copy, added back stretched with bilinear filtering in one pass. PSP,
+   r100 frames 1560-1800, gebusy: GE busy 12.2 -> 13.4 ms (3 full-size blended passes: 15.5; the half-size passes as one
+   240-wide sprite: 18.2, texture cache: 16-pixel strips). Frame 1480: detail (mean |dx|) 10.5 -> 8.9 (PS2 3.5), mean
+   58 -> 52 (PS2 46). VRAM: SUN_MAP_BYTES 0x44000 is shared with the shadow target.
+
 ### 2026-12-20 (afternoon): fades, r100 sky corner, tower walls; r100 blocks are not used on the PS2
 
 Fades: every fade colour is written as one GameCube word (`*(u32*) &col = 0xFF` = opaque black, 28 callers in u32 locals,

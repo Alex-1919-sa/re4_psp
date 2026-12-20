@@ -93,7 +93,7 @@ static int nr_popl; /* popl.txt: log instances that appear / vanish near the scr
 /* trisdump: this instance's parts at near / far / far2 / culled (skinned: [1] = LOD body) */
 static u32 nr_draw_level_parts[4], nr_small_hit;
 /* litprobe.txt (probe, dark scenes): 1 lighting off + white material, 2 colour x2 forced */
-static int nr_switches_loaded, nr_old_rigid, nr_old_vcol, nr_skip_shadow, nr_light_probe;
+static int nr_switches_loaded, nr_old_rigid, nr_old_vcol, nr_skip_shadow, nr_light_probe, nr_light_probe_frame = 3893;
 static NR_COLD void nr_load_switches(void)
 {
     nr_switches_loaded = 1;
@@ -138,7 +138,10 @@ static NR_COLD void nr_load_switches(void)
         sceIoRead(f, b, 3);
         sceIoClose(f);
         nr_light_probe = b[0] - '0';
-        glue_log("nr: litprobe %d\n", nr_light_probe);
+        if (b[1] >= '0' && b[1] <= '9') { /* "3N": from frame N x 500 (3895: the first shot of tour.py) */
+            nr_light_probe_frame = (b[1] - '0') * 500;
+        }
+        glue_log("nr: litprobe %d from frame %d\n", nr_light_probe, nr_light_probe_frame);
     }
     f = glue_switch_open("clipbox.txt");
     if (f >= 0) {
@@ -215,6 +218,10 @@ static NR_COLD void nr_load_switches(void)
     }
     nr_popl = glue_switch_present("popl.txt");
     nr_sbake_off = glue_switch_present("sbakeoff.txt");
+    extern int sun_shadow_on;
+    sun_shadow_on = glue_switch_present("sunshadow.txt"); /* sun_shadows.inl */
+    extern int sun_shadow_dbg;
+    sun_shadow_dbg = glue_switch_present("sundbg1.txt") | glue_switch_present("sundbg2.txt") << 1;
     {
         extern int glue_scenelight_ambient;
         glue_scenelight_ambient = glue_switch_present("scenelight.txt"); /* A/B: the old ambient-only scenery */

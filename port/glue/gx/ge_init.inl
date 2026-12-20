@@ -27,7 +27,7 @@ static void gu_init(void)
          * into the upper 2 MB, and device title runs hung in the GE right after a copied GXCopyTex (dev_mf100t_1128
          * frame 159; dev_sqrt1 x2, dev_g7103_1127).
          */
-        vram_tex_arena_size -= EFB_COPY_BYTES;
+        vram_tex_arena_size -= EFB_COPY_BYTES + SUN_MAP_BYTES;
         if (vram_textures_on) {
             efb_copy_vram_offset = RE4_FB_END;
         }

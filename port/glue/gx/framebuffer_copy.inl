@@ -182,20 +182,27 @@ static int copy_make(const void *dst)
  * 32-bit CLUT texture whose index is one colour channel, drawn 1:1 onto itself once per channel, the other channels
  * masked. 32-pixel strips: the texture cache. The curve stays in memory while the GE may read it: four tables, a new
  * one only when the values change. 0: not done */
-static int draw_contrast_filter(f32 k, int bias)
+/* filter00's contrast and glow, soft like the GC (user 2026-12-20: "textures too contrasty, make it softer"). GX takes both
+ * terms from a half-size copy of the frame: they add low-frequency light and leave the texture detail alone. Here: the
+ * frame filtered down into a 240 x 136 8888 copy (the sun-shadow target's VRAM: that pass is over at the frame end),
+ * the curve applied per channel at that size into a second copy (CLUT), which is added back stretched with bilinear
+ * filtering in one pass. curve(c) = k (c - bias)+ + g (c - power)+. The old pass applied the curve to the full-resolution frame. */
+static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
 {
     if (!RE4_FB32 || !frame_open) {
         return 0;
     }
     static u32 __attribute__((aligned(64))) curve[4][256];
-    static int cur, last_k = -1, last_bias;
-    int ki = (int)(k * 256.0f + 0.5f);
-    if (ki != last_k || bias != last_bias) {
+    static int cur, last_k = -1, last_bias, last_g = -1, last_power;
+    int ki = (int)(k * 256.0f + 0.5f), gi = (int)(g * 256.0f + 0.5f);
+    if (ki != last_k || bias != last_bias || gi != last_g || power != last_power) {
         cur = (cur + 1) & 3;
         last_k = ki;
         last_bias = bias;
+        last_g = gi;
+        last_power = power;
         for (int i = 0; i < 256; i++) {
-            int o = i + (i > bias ? (ki * (i - bias)) >> 8 : 0);
+            int o = (i > bias ? (ki * (i - bias)) >> 8 : 0) + (i > power ? (gi * (i - power)) >> 8 : 0);
             if (o > 255) {
                 o = 255;
             }
@@ -204,6 +211,8 @@ static int draw_contrast_filter(f32 k, int bias)
         sceKernelDcacheWritebackRange(curve[cur], sizeof curve[cur]);
     }
     imm_batch_flush();
+    u32 tgt = RE4_FB_END + EFB_COPY_BYTES; /* SUN_MAP_BYTES: two 256 x 136 x 4 copies fit */
+    enum { CW = SCR_W / 2, CH = SCR_H / 2 };
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_BLEND);
     sceGuDisable(GU_ALPHA_TEST);
@@ -213,36 +222,75 @@ static int draw_contrast_filter(f32 k, int bias)
     sceGuDisable(GU_COLOR_LOGIC_OP);
     sceGuDisable(GU_DITHER);
     sceGuDepthMask(GU_TRUE);
-    ge_clut_pre();
-    sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
-    sceGuClutLoad(32, curve[cur]);
+    sceGuPixelMask(0);
+    /* 1. the frame, filtered down to half size */
+    sceGuDrawBufferList(GU_PSM_8888, (void *)tgt, 256);
+    sceGuOffset(2048 - CW / 2, 2048 - CH / 2);
+    sceGuScissor(0, 0, CW, CH);
     sceGuEnable(GU_TEXTURE_2D);
-    ge_tex_mode(GU_PSM_T32, 0, 0);
+    ge_tex_mode(RE4_FB_PSM, 0, 0);
     sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
     sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
-    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexFlush();
     struct Q {
         s16 u, v, x, y, z;
-    } *q = sceGuGetMemory(2 * (SCR_W / 32) * sizeof(struct Q));
-    for (int i = 0; i < SCR_W / 32; i++) {
-        s16 x = (s16)(i * 32);
-        q[2 * i] = (struct Q){x, 0, x, 0, 0};
-        q[2 * i + 1] = (struct Q){(s16)(x + 32), SCR_H, (s16)(x + 32), SCR_H, 0};
+    };
+    /* every pass in 16-pixel strips: one wide sprite thrashed the 8 KB texture cache (dev_soft2: +6 ms GE) */
+    enum { NS = CW / 16 };
+    struct Q *d = sceGuGetMemory(2 * NS * sizeof(struct Q)), *c1 = sceGuGetMemory(2 * NS * sizeof(struct Q));
+    for (int i = 0; i < NS; i++) {
+        s16 x = (s16)(i * 16);
+        d[2 * i] = (struct Q){(s16)(2 * x), 0, x, 0, 0};
+        d[2 * i + 1] = (struct Q){(s16)(2 * x + 32), SCR_H, (s16)(x + 16), CH, 0};
+        c1[2 * i] = (struct Q){x, 0, x, 0, 0};
+        c1[2 * i + 1] = (struct Q){(s16)(x + 16), CH, (s16)(x + 16), CH, 0};
     }
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * NS, 0, d);
+    sceGuTexSync();
+    /* 2. curve(copy A) into copy B, one channel a pass, at half size (3 full-size blended passes: +3.4 ms GE, dev_soft1) */
+    u32 tgt_b = tgt + 256u * CH * 4u;
+    sceGuDrawBufferList(GU_PSM_8888, (void *)tgt_b, 256);
+    ge_clut_pre();
+    sceGuClutLoad(32, curve[cur]);
+    ge_tex_mode(GU_PSM_T32, 0, 0);
+    sceGuTexImage(0, 256, 256, 256, (void *)(0x04000000u + tgt));
+    sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     for (int c = 0; c < 3; c++) {
         sceGuClutMode(GU_PSM_8888, 8 * c, 0xff, 0);
         sceGuPixelMask(~(0xffu << (8 * c)));
         sceGuTexFlush();
-        sceGuTexSync();
-        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * (SCR_W / 32), 0, q);
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * NS, 0, c1);
     }
     sceGuPixelMask(0);
+    sceGuTexSync();
+    /* 3. the frame + copy B, stretched with bilinear filtering, one pass */
+    sceGuDrawBufferList(RE4_FB_PSM, gx_draw_fb, RE4_FB_STRIDE);
+    sceGuOffset(2048 - RE4_FB_WIDTH / 2, 2048 - RE4_FB_HEIGHT / 2);
+    sceGuScissor(0, 0, SCR_W, SCR_H);
+    ge_tex_mode(GU_PSM_8888, 0, 0);
+    sceGuTexImage(0, 256, 256, 256, (void *)(0x04000000u + tgt_b));
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexFlush();
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, 0xFFFFFFu, 0xFFFFFFu);
+    struct Q *q = sceGuGetMemory(2 * (SCR_W / 32) * sizeof(struct Q));
+    for (int i = 0; i < SCR_W / 32; i++) { /* 32-pixel strips (texture cache) */
+        s16 x = (s16)(i * 32);
+        q[2 * i] = (struct Q){(s16)(x / 2), 0, x, 0, 0};
+        q[2 * i + 1] = (struct Q){(s16)(x / 2 + 16), CH, (s16)(x + 32), SCR_H, 0};
+    }
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * (SCR_W / 32), 0, q);
+    sceGuPixelMask(0);
+    sceGuTexFlush();
+    sceGuDisable(GU_BLEND);
     sceGuDisable(GU_TEXTURE_2D);
     sceGuEnable(GU_DITHER);
+    vp_dirty = proj_dirty = 1;
     shadows_reset();
     mesh_forget();
+    ge_mode_valid = 0;
     return 1;
 }
 void GXCopyTex(void *dst, u8 clear)

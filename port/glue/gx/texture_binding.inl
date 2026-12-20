@@ -115,7 +115,7 @@ static int bound_mip_levels;
 /* Resident VRAM textures: CPU uploads once into a monotonic arena above depth.
  * Reset only after GE completion; persistent CALL lists contain no transfers. novram.txt: off. */
 /* the GXCopyTex target first (gx.c efb_copy_vram_offset): GE render targets stay in the low 2 MB */
-#define VT_BASE (RE4_FB_END + EFB_COPY_BYTES)
+#define VT_BASE (RE4_FB_END + EFB_COPY_BYTES + SUN_MAP_BYTES)
 /* 4 MB eDRAM (PSP-2000+, edram4.prx loaded by the stub): textures grow by VRAM_TEX_EXTRA past 2 MB, geometry gets the
  * rest */
 #define VT_SIZE vram_tex_arena_size

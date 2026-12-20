@@ -160,3 +160,4 @@ static u8 channel_material_source[4] = {1, 1, 1, 1}, channel_lighting_on[4], cha
 #include "gx/mesh_debug.inl"
 #include "gx/mesh_draw.inl"
 #include "gx/foot_shadows.inl"
+#include "gx/sun_shadows.inl"
