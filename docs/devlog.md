@@ -28,6 +28,13 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-20: "not enough memory" when started from the PSP's menu
+
+From the menu the PSP keeps 4 MB for itself (partition 11) and the game gets 51 MB; it needs 52.4 MB. All psplink runs after a
+`reset` had 55 MB, so no test showed it. The stub (stub_main.c `relaunch`) now starts itself once more with
+`sctrlKernelLoadExecVSHMs2`; a program started that way has no partition 11 and gets 55 MB. Measured on the PSP-2000 with the same
+call on psplink: 51 to 55 MB. The game starts from the menu (checked 2026-12-20). To test the menu's state over USB: start psplink from the menu and do not `reset`.
+
 ### 2026-12-20: H.264 movies
 
 The movies were 3.5 of the port's 5.2 GB: `.mvd` was DXT1 + zlib, about twice the PS2's MPEG per minute. Now `NAME.pmf`:
