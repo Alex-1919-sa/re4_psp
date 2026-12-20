@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Sun shadows of a PS2 room, baked offline into decal models (user 2026-12-20: the GameCube draws r100's tree shadows; the
+"""NOT USED by the converter since 2026-12-20 (decals dropped, user); kept for the dynamic shadows: area_suns / wall_sun (the sun
+of a room) and near_floor (ground receivers). Was: sun shadows of a PS2 room, baked offline into decal models (user 2026-12-20: the GameCube draws r100's tree shadows; the
 PS2 data has none). Runtime: a few more scenery models (<= MAXPARTS parts each), one multiply pass over the shadowed ground.
 1. the sun: a world-space parallel light from above in the cut of the camera area that holds the receiver (CAM;
    cam_ctrl.cpp: LightMgr.update(area No) loads LIT cut = area No; type 5 Flag bit 0 = camera space, trans_lit.cpp: those
@@ -29,6 +30,8 @@ meshbin = ps2swap.meshbin
 
 WORKNO = 0x80         # the decals' lowest first WorkNo (SMX ModelNo; < 0xFA, above the room's own)
 MAXPARTS = 120        # cells (parts) a decal model (ps2body MERGE_PARTS: packet mode takes <= 128)
+FLOOR_XZ = 3000.0     # receivers: a walkable-floor (SAT) vertex within this horizontally (mm) ...
+FLOOR_DY = 1000.0     # ... and this vertically
 NEAR_FLOOR = 20000.0  # cells farther from the walkable floor (SAT vertices) than this are dropped (mm)
 TEXEL = 160.0         # receiver texture texel (mm)
 CELL = 20480.0        # receiver cell (mm): one part and one texture each
@@ -242,6 +245,38 @@ def geometry(smd, smx):
     return out
 
 
+def floor_xyz(sat):
+    """the PS2 SAT's vertices (cSatHeader 0x80 of cSatFiles, or one file), N x 3"""
+    files = [0]
+    if sat[0] == 0x80:
+        first = struct.unpack_from("<I", sat, 4)[0]
+        files = [struct.unpack_from("<I", sat, 4 + 4 * i)[0] for i in range((first - 4) // 4)]
+    return np.array([struct.unpack_from("<3f", sat, o + 0x14 + 12 * i) for o in files
+                     for i in range(struct.unpack_from("<H", sat, o + 2)[0])])
+
+
+def near_floor(F, pts):
+    """per point: a SAT (walkable floor) vertex within FLOOR_XZ horizontally and FLOOR_DY vertically. Decals only on
+    the ground: on roofs, branches and ledges they floated in the air where the surface draws another LOD or not at all
+    (user, PSP 2026-12-20)"""
+    grid = {}
+    for x, y, z in F:
+        grid.setdefault((int(x // FLOOR_XZ), int(z // FLOOR_XZ)), []).append(y)
+    grid = {k: np.array(v) for k, v in grid.items()}
+    out = np.zeros(len(pts), bool)
+    for i, (x, y, z) in enumerate(pts):
+        gx, gz = int(x // FLOOR_XZ), int(z // FLOOR_XZ)
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                h = grid.get((gx + dx, gz + dz))
+                if h is not None and (np.abs(h - y) <= FLOOR_DY).any():
+                    out[i] = True
+                    break
+            if out[i]:
+                break
+    return out
+
+
 def floor_xz(sat):
     """XZ of the PS2 SAT's vertices (cSatHeader 0x80 of cSatFiles, or one file)"""
     files = [0]
@@ -276,12 +311,17 @@ def bake(room, smd, smx, lit, tpl, sat, cam):
             rec.append((P, None if C is None else C @ (77, 150, 29) / 256.0))
         else:
             occ.append((P, uv, img if cut else None))
+    if rec:
+        F = floor_xyz(sat)
+        ok = near_floor(F, [P.mean(0) for P, _ in rec]) if len(F) else np.zeros(len(rec), bool)
+        st_off = int((~ok).sum())
+        rec = [r for r, k in zip(rec, ok) if k]
     if not rec or not occ:
         return [], {"skip": "no receivers / occluders"}
     by_sun = {}
     for P, lum in rec:
         by_sun.setdefault(0 if len(suns) == 1 else which_sun(suns, P.mean(0)), []).append((P, lum))
-    out, st = [], {"receivers": len(rec), "facing down": int(down), "occluders": len(occ), "sun from": how, "suns": []}
+    out, st = [], {"receivers": len(rec), "off the floor": st_off, "facing down": int(down), "occluders": len(occ), "sun from": how, "suns": []}
     for si in sorted(by_sun):
         L = suns[si][0]
         if L is None:

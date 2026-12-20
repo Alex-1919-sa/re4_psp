@@ -8,8 +8,8 @@ The single list of open defects. A line goes away only after a check on a real P
 - r328 grey water; r333 white spike; r105 white streak; r100 sky: no clouds (TexRender copy not made; the white corner patch is fixed); r308 overlay; r214 water texture; r404.
 - A hole in Leon's nape.
 - Character shape shadows missing (GameCube: projected from Id 4 lights; the port draws foot blobs, as the PS2 data does).
-  Scenery sun shadows: baked for all rooms with a sun (shadowbake.py, 2026-12-20: 39 rooms); sun direction from the PS2
-  data, the GameCube's own shadow light is not on the PS2 disc, so directions can differ from the GameCube.
+  Scenery sun shadows missing (GameCube: tree shadows in r100). Baked decals tried and dropped 2026-12-20 (too faint, sun
+  guessed); next: dynamic shadows on the GE / ME. The PS2 disc has no shadow light for them.
   Pop-in: trees appeared at the 18 m cut; r100 draws to 30 m now (2026-12-20, PSP checked).
 - Rooms whose base light changes with the camera use one value (31 rooms, `ps2body.py` lit_amb).
 - Lights that flicker, move or belong to effects do not light rooms and characters (a speed decision).

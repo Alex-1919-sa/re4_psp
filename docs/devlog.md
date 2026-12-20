@@ -110,7 +110,13 @@ Tree shadows, part 1: baked (2026-12-20, port/tools/shadowbake.py, PSP-checked):
 - Superseded the same day (part 1b below): the sun of cut 59 was wrong (no camera area loads cut 59), and so was the
   one-room list.
 
-Tree shadows, part 1b: every room, the sun from the data (2026-12-20, shadowbake.py):
+Tree shadows, DROPPED (2026-12-20, user): the baked decals were faint on the PSP (1-6 % of the screen darker, x0.8;
+build/run/shadow_check.jpg, PSP pairs r100 / r101) and the sun direction is a guess (the PS2 has no shadow light).
+ps2body no longer calls shadowbake.py; the room files go back to no decals with the next reconvert. Kept for the
+dynamic shadows (GE / ME, next): shadowbake.py's sun finding (area_suns: world-space parallel light of the camera
+area's cut; wall_sun: the PS2 bake's wall shading) and floor rule (near_floor), blend 5 = multiply (texture only,
+TFX_REPLACE; the first version drew decals x0.46 through the room colour factor), white fog for it.
+Notes from the bake that still hold:
 - Which LIT cut plays: cam_ctrl.cpp LightMgr.update(area->No): the cut is the camera area's No (CAM CUT_INFO -> AREA_DATA,
   attr 0x80 = no update). PPSSPP probe in cLightMgr::update (removed): r100 play loads cuts 6 and 2, r101 24, all area Nos.
 - The "suns" of most cuts are no suns: type 5 (parallel) with Flag bit 0 is a camera-space direction (trans_lit.cpp: it

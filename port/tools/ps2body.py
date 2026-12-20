@@ -756,15 +756,6 @@ def smd_be(smd):
             else:
                 out.append(conv_fn(bytes(smd[a:nxt(a)])) if a else None)
         blobs[k] = out
-    # 2026-12-20: baked sun shadows (shadowbake.py: the GameCube's tree shadows; the PS2 has none): one decal work a block
-    import shadowbake
-    for wno, org, sc, mesh, texs in ([] if flag & 1 or not {"bin", "tpl"} <= tabs.keys() else
-                                     shadowbake.decals(os.path.basename(NAME[0]).split(".")[0])):
-        head += struct.pack(">9f", *org, 0.0, 0.0, 0.0, sc, sc, sc) + bytes((len(blobs["bin"]), len(blobs["tpl"]), 0xFF, wno))
-        head += struct.pack(">II", 0, 0) + bytes(0x14) + struct.pack(">I", 8)
-        blobs["bin"].append(meshbin.serialise(mesh))
-        blobs["tpl"].append(ps2swap.gc_tpl(b"", texs=texs))
-        struct.pack_into(">H", head, 2, struct.unpack_from(">H", head, 2)[0] + 1)
     return write_smd(bytes(head), tabs, blobs)
 
 
@@ -920,9 +911,6 @@ def body_be(p):
             r = eff_be(b)
         elif tag == "CAM" and tag in SWAP:
             r = swap_entry(tag, cam_vec3(b))
-        elif tag == "SMX" and tag in SWAP:
-            import shadowbake                    # the shadow decals' records (smd_be adds their works)
-            r = swap_entry(tag, shadowbake.smx_add(os.path.basename(NAME[0]).split(".")[0], b))
         elif tag in SWAP:
             r = swap_entry(tag, b)
         elif tag == "SHD" and (len(b) < 8 or struct.unpack_from(">I", b, 4)[0] >= len(b)):
