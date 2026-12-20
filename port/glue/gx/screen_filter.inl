@@ -9,7 +9,7 @@ static int nr_light_probe; /* gx/model_renderer.inl (tentative definition: gx/mo
  * x 2^(level - 1). No frame copies here: at a still image the glow is a steady gain (copy = in / (1 - rate)), so both
  * fold into out = m x (in - sub): one subtract and one or two multiply sprites. shortcut: no blur softness, darks below
  * the bias get a little darker (GC clamps); upgrade with a half-size copy if a scene needs the soft glow. */
-static int draw_contrast_filter(f32 k, int bias);
+static int draw_contrast_filter(f32 k, int bias, f32 g, int power);
 void glue_filter(int glow, int rate, int power, int level, int pow, int bias)
 {
     ge_ext_gen++; /* nr_model_state: depth / fog / blend no longer known */
@@ -20,11 +20,16 @@ void glue_filter(int glow, int rate, int power, int level, int pow, int bias)
         k = level >= 1 && level <= 3 ? (f32)pow / 255.0f * (f32)(1 << (level - 1)) : 0.0f;
     /* the contrast clamps like GX's TEV and the GS (only what is above the bias gains); the m / off fold below
      * pushed darks under the bias to black (PS2 r200: level 2, bias 49: all under ~25 black). Now a half-size copy */
-    if (k > 0.002f && draw_contrast_filter(k, bias)) {
-        k = 0.0f;
-    }
     if (r > 0.9f) {
         r = 0.9f;
+    }
+    /* soft (half-size copy) contrast and adding glow; a subtracting glow (type 3) stays in the fold below */
+    f32 g = glow > 0 ? r / (1.0f - r) : 0.0f;
+    if ((k > 0.002f || g > 0.002f) && !(re4_r2off & 0x40000000u) && draw_contrast_filter(k, bias, g, power)) {
+        k = 0.0f;
+        if (glow > 0) {
+            r = 0.0f;
+        }
     }
     /* out = m x in - off */
     f32 m = (1.0f + k) / (1.0f - r), off = (1.0f + k) * r * (f32)power / (1.0f - r) + k * (f32)bias;
