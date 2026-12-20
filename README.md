@@ -20,7 +20,7 @@ See [Known problems](#known-problems) before you start.
 
 - PSP-2000, PSP-3000 or PSP Go with custom firmware that gives programs the extra memory (tested: PSP-2000 with ARK-4).
   A PSP-1000 does not have enough memory.
-- 5.5 GB free on the memory stick (3.5 GB of it is movies, see [Less space](#less-space)).
+- 2.5 GB free on the memory stick.
 
 **Computer**
 
@@ -28,7 +28,7 @@ See [Known problems](#known-problems) before you start.
 - 12 GB of free disk space
 - your PS2 disc image (`.iso`)
 - Python 3.13 or newer with `numpy` and `scipy` (`python3 -m pip install numpy scipy`)
-- `ffmpeg` and a C compiler (macOS: `xcode-select --install`)
+- `ffmpeg` with the `libx264` encoder (the usual packages have it) and a C compiler (macOS: `xcode-select --install`)
 - only to compile the game yourself: `make` and the [pspdev toolchain](https://pspdev.github.io) in `~/pspdev`, or
   `PSPDEV` set to its folder
 
@@ -53,7 +53,7 @@ skipped. The result is the folder `build/psp/PSP`.
 
 1. Connect the PSP by USB (or put the memory stick into a card reader).
 2. Copy `build/psp/PSP` to the top folder of the memory stick. The folders merge with what is there; afterwards the stick has
-   `PSP/GAME/RE4PSP/EBOOT.PBP` and, next to it, `re4.prx`, `edram4.prx` and the folder `disc`.
+   `PSP/GAME/RE4PSP/EBOOT.PBP` and, next to it, `re4.prx`, `edram4.prx`, `mefw.prx` and the folder `disc`.
 3. Eject the stick properly, or the last files may be cut short. To check the copy:
    `cd /Volumes/YOUR_STICK && shasum -c /path/to/build/psp/files.sha1 | grep -v OK$` prints nothing if every file is right.
 4. On the PSP: Game, Memory Stick, "Resident Evil 4 (PSP port)". Start it from the custom firmware's normal menu.
@@ -62,7 +62,7 @@ To update, copy the new folder over the old one. Your saves are in `PSP/GAME/RE4
 
 ### Less space
 
-Movies are 3.3 GB. The game skips a movie whose files are missing, so you can delete pairs `NAME.mvd` and `NAME.vgs` in
+Movies are 0.5 GB. The game skips a movie whose files are missing, so you can delete pairs `NAME.pmf` and `NAME.vgs` in
 `disc/movie`. Names begin with the room (`r333s20` belongs to room r333).
 
 ### It does not start
@@ -92,15 +92,17 @@ The full list with causes is [docs/bugs.md](docs/bugs.md). The ones you will not
 
 - **Progress:** not tested from start to end. Save often and in more than one slot. Separate Ways is not included (its rooms
   are there, its story code is not). The other extra modes are untested.
-- **Freezes:** now and then the PSP freezes completely while it loads the next room (seen four times in about 300 room changes).
-  Hold the power switch up for ten seconds, then start again from your last save.
+- **Freezes:** the cause of the freeze while the next room loads is fixed (40 of 40 room changes ran). One freeze in r11e, outside
+  a load, is not explained. If the PSP freezes, hold the power switch up for ten seconds and start again from your last save.
 - **Speed:** below 30 fps in the heaviest rooms. With enemies: the castle hall with the water (r208) about 20, the tower
   (r227) 19 to 25, r205 about 23, the island's r31c about 25.
-- **Picture:** lower texture resolution than the PS2. Single rooms have wrong or missing pieces (r20b, r328, r333, r404).
+- **Picture:** lower texture resolution than the PS2. Single rooms have wrong or missing pieces (r20b, r328, r333,
+  r404), r100 has a white patch in the sky.
   Lights that flicker or move do not light the rooms, and the screen filters of the original are off.
 - **Memory:** about 1 MB is left in the worst rooms. Plugins that take memory can make the game stop.
 - **Sound:** an effect can keep playing after its cause is gone.
-- The PSP runs at 333 MHz, so the battery does not last as long as in other games. Sleep mode while playing is untested.
+- The PSP runs at 333 MHz, so the battery does not last as long as in other games. Sleep mode while playing is untested,
+  above all during a movie.
 
 ## Report a problem
 

@@ -24,7 +24,7 @@ Every script explains its arguments in the comment at its top. Run them from the
 | `conv.py` | the main converter: one function per file type, used for every file |
 | `ps2body.py`, `ps2swap.py` | PS2 rooms, models and textures |
 | `ps2snd.py`, `ps2bgm.py`, `sndconv.py`, `sndconv.c` | sound effects and music |
-| `avconv.py`, `mvconv.c` | movies |
+| `avconv.py`, `pmf.py` | movies |
 | `ps2roominfo.py` | the table of rooms |
 | `gemodel.py`, `strips.py`, `cliptab.py` | models as GE geometry: distance versions, triangle strips, cells for clipping |
 | `texconv.py`, `quant.py` | textures and palettes in GE formats |

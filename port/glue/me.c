@@ -15,6 +15,7 @@
 #include <me-mist/me-mist-easy.h>
 #include "glue.h"
 #include "me.h"
+#include "mefw.h"
 #include "psp_bone_words.h"
 
 int me_mode;
@@ -241,6 +242,107 @@ static void probe_blend_cpu(const f32 (*mat)[3][4], u32 (*out)[16], u32 count, f
     }
 }
 
+/* ---- the ME's owner: our worker, or the firmware (its H.264 decoder) while a movie plays ---- */
+int snd_mix_on_me(int on);
+void me_worker_reboot(void);
+static MefwRequest mefw;
+static volatile int want_firmware, firmware_state; /* firmware_state: 1 = the firmware has the ME, -1 = failed */
+
+/* one job of the kernel helper (port/devtest/mefw); bounded, 0 = ok */
+static int run_mefw(int op)
+{
+    char path[160];
+    int start = 0;
+    MefwRequest *arg = &mefw;
+    snprintf(path, sizeof path, "%smefw.prx", glue_root);
+    mefw.op = op;
+    mefw.result = -10;
+    mefw.done = 0;
+    SceUID m = sceKernelLoadModule(path, 0, 0);
+    int r = m < 0 ? m : sceKernelStartModule(m, sizeof arg, &arg, &start, 0);
+    if (r >= 0 && !start) {
+        for (int i = 0; i < 2000 && !mefw.done; i++) {
+            sceKernelDelayThread(1000);
+        }
+    }
+    glue_log("me: mefw op %d: module %08x start %08x done %d result %08x (boot type %d at %p)\n", op, (unsigned)m,
+             (unsigned)r, mefw.done, (unsigned)mefw.result, mefw.boot_value, (void *)mefw.boot_type);
+    if (!mefw.done) {
+        return -1; /* its thread may still run: the module stays */
+    }
+    sceKernelDelayThread(1000);
+    sceKernelStopModule(m, 0, 0, &start, 0);
+    sceKernelUnloadModule(m);
+    return mefw.result;
+}
+
+void me_request_firmware(int on) { want_firmware = on; }
+int me_firmware_ready(void) { return is_emulator() ? 1 : firmware_state; }
+
+static void give_me_away(void)
+{
+    u32 t0 = sceKernelGetSystemTimeLow();
+    int state = -1; /* firmware_state stays 0 (not yet) until the end */
+    if (me_mode != 1 || !me_worker || mefw.result < 0) {
+        glue_log("me: no firmware decoder (mode %d, helper %08x)\n", me_mode, (unsigned)mefw.result);
+        firmware_state = -1;
+        return;
+    }
+    if (!snd_mix_on_me(0)) {
+        glue_log("me: the sound thread keeps the ME\n");
+        firmware_state = -1;
+        return;
+    }
+    me_drain();
+    ctl.quit = 1;
+    sceKernelDcacheWritebackRange(&ctl, 64);
+    sync_mem();
+    u32 t1 = sceKernelGetSystemTimeLow();
+    while (!CTL_U->quit_ack && sceKernelGetSystemTimeLow() - t1 < 50000) {
+        sceKernelDelayThread(100);
+    }
+    me_mode = 2; /* ME jobs run on the CPU meanwhile */
+    if (CTL_U->quit_ack && run_mefw(MEFW_FIRMWARE) >= 0) {
+        state = 1;
+    }
+    firmware_state = state;
+    glue_log("me: firmware has the ME: %s, %u us\n", firmware_state > 0 ? "yes" : "NO",
+             (unsigned)(sceKernelGetSystemTimeLow() - t0));
+}
+
+static void take_me_back(void)
+{
+    u32 t0 = sceKernelGetSystemTimeLow();
+    int had = firmware_state;
+    firmware_state = 0;
+    if (had < 0 || me_mode != 2 || !me_worker) {
+        return; /* never left us, or lost: the CPU paths stay */
+    }
+    run_mefw(MEFW_GAME);
+    ctl.quit = 0;
+    ctl.quit_ack = 0;
+    ctl.rd = harvested_jobs = ctl.wr;
+    u32 idle = ctl.idle = 0;
+    sceKernelDcacheWritebackInvalidateRange(&ctl, sizeof ctl);
+    sceKernelDcacheWritebackInvalidateRange(jobs, sizeof jobs);
+    for (int l = 0; l < 2; l++) {
+        sceKernelDcacheWritebackInvalidateRange(ctl.arena[l], ME_ARENA);
+    }
+    sceKernelDcacheWritebackInvalidateRange(subs, sizeof subs);
+    sceKernelDcacheWritebackInvalidateRange(&ctl, sizeof ctl);
+    me_worker_reboot();
+    u32 t1 = sceKernelGetSystemTimeLow();
+    while (CTL_U->idle == idle && sceKernelGetSystemTimeLow() - t1 < 200000) {
+        sceKernelDelayThread(100);
+    }
+    if (CTL_U->idle != idle) {
+        me_mode = 1;
+        snd_mix_on_me(1);
+    }
+    glue_log("me: worker back: %s, %u us\n", me_mode == 1 ? "yes" : "NO, jobs stay on the CPU",
+             (unsigned)(sceKernelGetSystemTimeLow() - t0));
+}
+
 void me_init(void)
 {
     char v[16];
@@ -306,6 +408,7 @@ void me_init(void)
         jobs[0].kind = ME_JOB_PING;
         sceKernelDcacheWritebackRange(&jobs[0], sizeof jobs[0]);
         u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+        run_mefw(MEFW_SAVE); /* before the library replaces the firmware's sleep handler */
         int rc = me_worker_boot(&ctl);
         if (rc < 0) {
             me_mode = 2;
@@ -493,6 +596,13 @@ void me_use_published_clip_inputs(void) { clip_inputs_published = 1; }
 
 void me_list_begin(int list)
 {
+    if (want_firmware && !firmware_state) {
+        if (!is_emulator()) {
+            give_me_away();
+        }
+    } else if (!want_firmware && firmware_state) {
+        take_me_back();
+    }
     list_cur = list;
     frame_jobs = 0;
     reset_pending = 1;

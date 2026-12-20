@@ -2405,7 +2405,9 @@ int CameraControl::IsMotionEnd()
 // Places the camera motion in the world through `mat` (event position).
 void CameraControl::setMotionBaseMatPtr(Mtx* p_mat)
 {
-    ((CameraMotion*) m_pProc)->setBaseMatPtr(p_mat);
+    if (m_pProc != 0) {   // PSP port: no camera motion yet at the end of some cutscenes (null write)
+        ((CameraMotion*) m_pProc)->setBaseMatPtr(p_mat);
+    }
 }
 
 // The playing camera motion's work (frame / state).

@@ -2450,7 +2450,7 @@ void SndEventEnd()
         u8 no = i;
         if (SndRoomBgmMute(no, 0, 1) == 0 && pSnd->bgm_state[i].busy == 0) {
             u16 b = (u16) (pSnd->room_bgm_tbl[0] >> (i * 16));
-            if (b & 0x8000) {
+            if ((b & 0x8000) && SND_BIT_CK(pSnd->blk_flag, i + 3)) {   // PSP port: sequenced BGM is not loaded (null read)
                 SND_SIT* sit = Snd_get_sit_adrs((u16) (i + 3), (b >> 8) & 0x3);
                 s8 vol = sit->wall_vol;
                 if (vol != 0) {

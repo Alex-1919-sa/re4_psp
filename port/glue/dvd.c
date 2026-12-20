@@ -437,9 +437,14 @@ static void fd_lock(void)
     if (fd_sema < 0) {
         fd_sema = sceKernelCreateSema("re4_files", 0, 1, 1, 0);
     }
+    glue_defer_suspend_begin();
     sceKernelWaitSema(fd_sema, 1, 0);
 }
-static void fd_unlock(void) { sceKernelSignalSema(fd_sema, 1); }
+static void fd_unlock(void)
+{
+    sceKernelSignalSema(fd_sema, 1);
+    glue_defer_suspend_end();
+}
 /* the open handle for key (entry number, or 0x40000000 + sidecar), opening path if needed; caller holds fd_lock */
 static SceUID fd_get(int key, const char *path)
 {

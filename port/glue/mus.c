@@ -130,8 +130,16 @@ static void kick(void)
         sceKernelSignalSema(mus_kick, 1);
     }
 }
-static void music_lock(void) { sceKernelLockLwMutex(&music_mutex, 1, 0); }
-static void music_unlock(void) { sceKernelUnlockLwMutex(&music_mutex, 1); }
+static void music_lock(void)
+{
+    glue_defer_suspend_begin();
+    sceKernelLockLwMutex(&music_mutex, 1, 0);
+}
+static void music_unlock(void)
+{
+    sceKernelUnlockLwMutex(&music_mutex, 1);
+    glue_defer_suspend_end();
+}
 static u32 to44(u32 n, u32 rate) { return (u32)(((u64)n * OUT_RATE + rate / 2) / rate); }
 
 /* ---- game side (called from the game's audio frame / SndStrReq under the big lock) ---- */

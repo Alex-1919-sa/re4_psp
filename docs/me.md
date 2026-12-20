@@ -337,8 +337,9 @@ Limits of this mode:
 - sceSasCore and sceAtrac run on the firmware ME program, so they do not work. The worker forces the own mixer
   (snd.c own_mix 1) and mus.c plays bgm/*.vgs (VAG at 44.1 kHz, resampled offline by ffmpeg, sndconv.py --vgs; decoded on the CPU decoder
   thread, no runtime resampling). No AV modules are loaded in this mode. atrac.txt forces the .at3 files (MIST mode only).
-- Movies (2026-11-27): no firmware codec. avconv.py converts offline to GE DXT1 frames (.mvd, zlib XOR deltas) + VAG audio;
-  port/glue/mov.c inflates on the main CPU and the GE samples DXT1 from RAM. ME handover (route a) was not needed.
+- Movies (2026-12-20): H.264 in a PMF, decoded by the firmware's ME program. `me.c` gives the ME away for the length of a
+  movie (`me_request_firmware`, kernel helper `mefw.prx`) and boots the worker again afterwards; the sound is mixed on the CPU
+  meanwhile. Give away 0.38 s, take back 25 ms.
 - Not tested on the device: sleep/resume, HOME exit (psplink runs end with a psplink reset).
 
 Device A/B (rapid route, frames 840-1200, both nomusic.txt): worker vs MIST + ownmix.txt, identical nr: workload.

@@ -5,7 +5,7 @@ The single list of open defects. A line goes away only after a check on a real P
 ## Picture
 
 - r20b: part of a hedge / wall missing. r30c: the camera is inside a wall. r11c: camera. r212: edge of the jacket.
-- r328 grey water; r333 white spike; r105 white streak; r100 white rectangle; r308 overlay; r214 water texture; r404.
+- r328 grey water; r333 white spike; r105 white streak; r100 white patch in the sky behind the trees (stand at -99691 -449 -1371, yaw 101); r308 overlay; r214 water texture; r404.
 - A hole in Leon's nape.
 - Rooms whose base light changes with the camera use one value (31 rooms, `ps2body.py` lit_amb).
 - Lights that flicker, move or belong to effects do not light rooms and characters (a speed decision).
@@ -23,8 +23,11 @@ Measured on a PSP-2000, 2026-12-19:
 
 - Not played from start to end: doors, events and bosses past the first chapters are untested in sequence.
 - Separate Ways: the rooms load, the story code is missing.
-- Rare full freeze of the PSP while it changes rooms (4 in about 300 room changes: into r209, r11f, r316 and r31d; the same rooms load
-  in other runs). The console does not react. The last log line is always the end of the new room's file read. Cause unknown.
+- Freeze of the PSP while it changes rooms (about 1 in 50 room changes; r40c to r40d froze twice on 2026-12-20). Cause found: the
+  loading task was paused at vblank while it wrote a log line and held the log's lock, the main thread then waited for that lock and
+  never resumed the task. Fixed in the code (`glue_defer_suspend_begin`), 40 of 40 room changes
+  ran on the PSP. The freeze in r11e
+  happened outside a load and may be another one.
 - About 1 MB of the PSP's memory is free in the worst rooms (r101, r201, r227, r31c).
 - r206: one object is missing (obm5500, `Event::GetMod : mod failed`).
 - r10d: the boat's sound after getting off has a fix that nobody has listened to yet.

@@ -20,6 +20,7 @@ command -v psp-gcc >/dev/null || need "PSP toolchain in $PSPDEV (https://pspdev.
 fi
 [ -d prebuilt ] || command -v make >/dev/null || need make
 for t in cc ffmpeg shasum; do command -v $t >/dev/null || need "$t"; done
+! command -v ffmpeg >/dev/null || ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 || need "ffmpeg with the libx264 encoder"
 if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))' 2>/dev/null; then need "Python 3.13 or newer"
 elif ! python3 -c 'import numpy, scipy' 2>/dev/null; then need "Python packages numpy and scipy"; fi
 [ $bad = 0 ] || exit 1
@@ -41,8 +42,7 @@ if [ -d prebuilt ]; then                # release download (port/tools/release.s
   cp -R prebuilt/. build/
 else
   python3 port/tools/build.py -j "$(getconf _NPROCESSORS_ONLN)"
-  make -s -C port/devtest/edram4
-  cp port/devtest/edram4/edram4.prx build/
+  for m in edram4 mefw; do make -s -C port/devtest/$m; cp port/devtest/$m/$m.prx build/; done
   python3 port/tools/link.py
 fi
 echo "== 2/3 game data (this takes long)"

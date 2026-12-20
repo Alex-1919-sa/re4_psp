@@ -1662,7 +1662,7 @@ def ps2_run(disc, out, only):
 
 def run_jobs(disc, a):
     """-j N (2026-12-04): the selected files, largest first, dealt to N child conv.py runs (-j 1, exact --only lists).
-    Files are independent here (sidecars per file, gedup.py merges); --snd / --ps2 / --av / --bgm stay one process."""
+    Files are independent here (sidecars per file, gedup.py merges); --snd / --ps2 / --bgm stay one process."""
     import glob, subprocess, tempfile, time
     paths = [p for p in disc.files if (not a.only or any(fnmatch.fnmatch(p, o) for o in a.only.split(",")))
              and (not a.ge_only or os.path.exists(os.path.join(ROOT, "build", "disc", p) + ".ge"))]
@@ -1710,7 +1710,6 @@ def main():
     ap.add_argument("--snd-map", help="--keep-snd: comma-separated disc images in the --snd run's order (dedupe naming), default the image")
     ap.add_argument("--snd", action="store_true", help="sound banks: nested TRANS_NEST pairs -> snd/NAME.nN.pJ.{vag,idx} + alias.tsv; .das/.drs with kept nests rewritten (LE tables, VAG offsets; sndconv.py; needs cc)")
     ap.add_argument("--ps2", action="store_true", help="models and textures of every .das / .drs from the PS2 BIO4DAT.AFS (ps2swap.py); default --out build/disc_ps2")
-    ap.add_argument("--av", action="store_true", help="only the movies: movie/*.sfd -> movie/NAME.{h264,at3,idx} (avconv.py; needs ffmpeg and atracdenc)")
     ap.add_argument("--bgm", action="store_true", help="only the music streams: bgm/bio4bgm.sbb + bio4evt.sbb -> bgm/NAME_sNNN.at3 + bgm/index.tsv (sndconv.py; needs cc, ffmpeg, atracdenc)")
     a = ap.parse_args()
     if a.image == "ps2":                         # the PS2 disc alone (ps2body.Ps2Disc; maintainer 2026-12-04)
@@ -1723,10 +1722,6 @@ def main():
     if a.bgm:
         import sndconv
         sndconv.convert_bgm([disc], a.out)
-        return
-    if a.av:
-        import avconv
-        avconv.convert([disc], a.out)
         return
     if a.ps2:
         ps2_run(disc, a.out if a.out != os.path.join(ROOT, "build", "disc_act") else os.path.join(ROOT, "build", "disc_ps2"), a.only)

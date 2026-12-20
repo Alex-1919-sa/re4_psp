@@ -77,6 +77,14 @@ extern "C" int me_worker_boot(MeCtl *ctl)
     return meLibDefaultInit();
 }
 
+/* the worker again after the firmware had the ME (me.c take_me_back); the library is loaded already */
+static int worker_reset(void)
+{
+    meLibReset();
+    return 0;
+}
+extern "C" void me_worker_reboot(void) { kcall(worker_reset, 0); }
+
 /* GE position for gx.c's hang dump (kernel registers: list address, stall address, the two return addresses, status).
  * kcall: me-core-mapper, by mcidclan (MIT) */
 static volatile u32 ge_hw[5];

@@ -12,7 +12,7 @@ fi
 control=${1:?pass the control snapshot}
 trial=${2:?pass the candidate snapshot}
 [[ "$control" != "$trial" && "${control%/*}" == build/link && "${trial%/*}" == build/link ]] || exit 2
-for file in re4.prx re4stub.prx edram4.prx input.txt; do
+for file in re4.prx re4stub.prx edram4.prx mefw.prx input.txt; do
     cmp "$control/$file" "$trial/$file"
 done
 for asset in disc; do

@@ -580,7 +580,7 @@ PATCHES = {
     "src/game/sofdec.cpp": [
         ("int cSofdec::initWork(const char* fname)\n{\n    if (Dvd.FileExistCheck(fname, NULL) == -1) {",
          "extern \"C\" int re4_mov_exists(const char*);   // PSP port: port/glue/mov.c\n"
-         "int cSofdec::initWork(const char* fname)\n{\n    if (!re4_mov_exists(fname)) {   // PSP port: the converted NAME.mvd (installed assets have no .sfd)", 1),
+         "int cSofdec::initWork(const char* fname)\n{\n    if (!re4_mov_exists(fname)) {   // PSP port: the converted NAME.pmf (installed assets have no .sfd)", 1),
         ("void cSofdec::initApp(const char* fname)\n{",
          "extern \"C\" { int re4_mov_open(const char*); int re4_mov_tick(void); int re4_mov_started(void); void re4_mov_draw(void);\n"
          "               void re4_mov_pause(int); void re4_mov_close(void); }   // PSP port: port/glue/mov.c\n"

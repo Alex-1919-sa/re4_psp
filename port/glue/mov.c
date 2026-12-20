@@ -1,20 +1,22 @@
 /* mov.c - movies on the PSP. The game's cSofdec (decomp sofdec.cpp) calls these instead of CRI Sofdec
- * (prep.py PATCHES). Offline, avconv.py turned every movie/NAME.sfd into disc/movie/NAME.mvd (mvconv.c: GE DXT1 frames,
- * XOR delta + zlib) and NAME.vgs (VAG audio, played by mus.c on its movie slot). Here:
- *   - a decoder thread reads, inflates and XORs the frames in order into a ring of 4 GE DXT1 textures;
- *   - re4_mov_tick picks the frame for the audio clock (samples played x 30000 / 1001 / 44100); the video waits for the
- *     audio when it is late and shows the newest decoded frame when the decoder is late;
- *   - re4_mov_draw draws it as one GE-native textured quad (ge_imm) over the screen.
- * No firmware codecs: works with the ME worker (no firmware ME program) and in PPSSPP. */
+ * (prep.py PATCHES). Offline, avconv.py turned every movie/NAME.sfd into disc/movie/NAME.pmf (H.264, no sound) and
+ * NAME.vgs (VAG sound, played by mus.c on its movie slot). Here:
+ *   - a decoder thread has the firmware decode the pictures in order into a ring of 4 (sceMpeg). That runs on the Media
+ *     Engine, so me.c hands the ME over for the length of the movie; the sound is mixed on the CPU meanwhile;
+ *   - re4_mov_tick picks the picture for the audio clock (samples played x 30000 / 1001 / 44100): the video waits for
+ *     late audio, and a late decoder leaves the newest decoded picture on screen;
+ *   - re4_mov_draw draws it as a textured quad (ge_imm) over the screen. */
 #include <pspkernel.h>
 #include <pspiofilemgr.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <malloc.h>
-#include <zlib.h>
+#include <psputility.h>
+#include <pspmpeg.h>
 #include "glue.h"
 #include "ge_imm.h"
+#include "me.h"
 
 void mus_movie_start(const char *path);
 int mus_movie_pos(int *ended);
@@ -34,64 +36,153 @@ typedef struct {
 
 static struct {
     SceUID fd, th;
-    u32 w, h, n, maxz, tsz;
-    u32 *idx; /* offset, size per frame */
-    u8 *ring[NRING], *z, *tmp;
+    u32 w, h, n, tsz; /* texels per row, rows, pictures, bytes per picture */
+    u8 *ring[NRING];  /* decoded pictures, 16-bit 565 */
+    u8 *packs, *work; /* the packet ring, the decoder's memory */
+    u32 packs_left;   /* 2 KB packs not read yet */
     volatile int decoded, shown, quit, done;
-    int open, audio, paused, late, ticks; /* late: ticks whose due frame was not decoded yet */
+    int open, audio, paused, late, ticks; /* late: ticks whose due picture was not decoded yet */
     u32 t0, tpause;
-    z_stream zs;
+    char sound[160]; /* the .vgs, started with the first picture; "" after that */
 } movie;
 static TexObj tob __attribute__((aligned(16)));
+
+#define PMF_PACKS 192 /* packet ring: 384 KB, seconds of film */
+#define PMF_PACK 2048
+/* the library writes more than pspsdk's structures hold */
+static union {
+    SceMpegRingbuffer r;
+    u32 room[32];
+} pmf_ring __attribute__((aligned(64)));
+static union {
+    SceMpegAu au;
+    u32 room[32];
+} pmf_au __attribute__((aligned(64)));
+
+static SceInt32 pmf_read(ScePVoid data, SceInt32 packs, ScePVoid arg)
+{
+    (void)arg;
+    if ((u32)packs > movie.packs_left) {
+        packs = movie.packs_left;
+    }
+    int n = packs > 0 ? sceIoRead(movie.fd, data, packs * PMF_PACK) / PMF_PACK : 0;
+    if (n < packs) {
+        glue_log("mov: pmf read %d of %d packs\n", n, (int)packs);
+        movie.packs_left = n > 0 ? n : 0; /* what is there still plays */
+    }
+    n = n > 0 ? n : 0;
+    movie.packs_left -= n;
+    return n;
+}
+
+static void pmf_decode(SceMpeg *mpeg, SceMpegStream *stream)
+{
+    u32 busy = 0, busy_max = 0;
+    int k = 0;
+    while (!movie.quit) {
+        int avail = sceMpegRingbufferAvailableSize(&pmf_ring.r), put = 0;
+        if (avail >= 32 && movie.packs_left) {
+            put = sceMpegRingbufferPut(&pmf_ring.r, 32, avail);
+        }
+        /* slot k % 4 held picture k - 4: the GE may read shown and shown - 1 */
+        if (k > movie.shown + 2) {
+            sceKernelDelayThread(2000);
+            continue;
+        }
+        SceInt32 unk = 0, got = 0;
+        int r = sceMpegGetAvcAu(mpeg, stream, &pmf_au.au, &unk);
+        void *picture = movie.ring[k % NRING];
+        u32 t0 = sceKernelGetSystemTimeLow();
+        if (r == 0) {
+            /* the decoder writes behind the cache */
+            sceKernelDcacheWritebackInvalidateRange(picture, movie.tsz);
+            r = sceMpegAvcDecode(mpeg, &pmf_au.au, 512, &picture, &got);
+            if (r < 0) {
+                glue_log("mov: pmf picture %d: decode %08x\n", k, r);
+                break;
+            }
+        } else if (put <= 0 && !movie.packs_left) { /* the end: the decoder still holds one picture */
+            sceKernelDcacheWritebackInvalidateRange(picture, movie.tsz);
+            sceMpegAvcDecodeStop(mpeg, 512, &picture, &got);
+            movie.quit = 2;
+        } else if (put < 0) {
+            glue_log("mov: pmf picture %d: put %08x\n", k, put);
+            break;
+        }
+        if (got) {
+            u32 dt = sceKernelGetSystemTimeLow() - t0;
+            busy += dt;
+            busy_max = dt > busy_max ? dt : busy_max;
+            movie.decoded = k++;
+        }
+    }
+    glue_log("mov: pmf: %d pictures, decode mean %u us, max %u us\n", k, k ? busy / k : 0, busy_max);
+}
+
+static void pmf_play(void)
+{
+    u32 t0 = sceKernelGetSystemTimeLow();
+    int ready;
+    while (!(ready = me_firmware_ready()) && !movie.quit && sceKernelGetSystemTimeLow() - t0 < 5000000) {
+        sceKernelDelayThread(2000);
+    }
+    if (ready <= 0 || movie.quit) {
+        glue_log("mov: pmf: no decoder (%d)\n", ready);
+        return;
+    }
+    static int modules;
+    if (!modules) {
+        int a = sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC), b = sceUtilityLoadModule(PSP_MODULE_AV_MPEGBASE);
+        glue_log("mov: avcodec module %08x, mpegbase %08x\n", a, b);
+        modules = 1;
+    }
+    SceMpeg mpeg = 0;
+    SceMpegAvcMode mode = {-1, 0}; /* 0 = 16-bit 565 */
+    int size = sceMpegRingbufferQueryMemSize(PMF_PACKS);
+    int init = sceMpegInit(), need = init < 0 ? 0 : sceMpegQueryMemSize(0), made = -1;
+    movie.packs = memalign(64, size);
+    movie.work = need > 0 ? memalign(64, need) : 0;
+    if (movie.packs && movie.work &&
+        sceMpegRingbufferConstruct(&pmf_ring.r, PMF_PACKS, movie.packs, size, pmf_read, 0) >= 0) {
+        made = sceMpegCreate(&mpeg, movie.work, need, &pmf_ring.r, 512, 0, 0);
+    }
+    glue_log("mov: pmf: init %08x, memory %d KB + %d KB, create %08x, ready after %u ms\n", init, size >> 10,
+             need >> 10, made, (sceKernelGetSystemTimeLow() - t0) / 1000);
+    if (made >= 0) {
+        sceMpegAvcDecodeMode(&mpeg, &mode);
+        SceMpegStream *stream = sceMpegRegistStream(&mpeg, 0, 0);
+        void *es = stream ? sceMpegMallocAvcEsBuf(&mpeg) : 0;
+        if (es && sceMpegInitAu(&mpeg, es, &pmf_au.au) >= 0) {
+            pmf_decode(&mpeg, stream);
+        } else {
+            glue_log("mov: pmf: stream %p, buffer %p\n", stream, es);
+        }
+        if (es) {
+            sceMpegFreeAvcEsBuf(&mpeg, es);
+        }
+        if (stream) {
+            sceMpegUnRegistStream(&mpeg, stream);
+        }
+        sceMpegDelete(&mpeg);
+        sceMpegRingbufferDestruct(&pmf_ring.r);
+    }
+    if (init >= 0) {
+        sceMpegFinish();
+    }
+}
 
 static int dec_thread(SceSize a, void *argp)
 {
     (void)a;
     (void)argp;
-    for (u32 k = 0; k < movie.n && !movie.quit; k++) {
-        /* slot k % 4 held frame k - 4: the GE may read shown and shown - 1 */
-        while ((int)k > movie.shown + 2 && !movie.quit) {
-            sceKernelDelayThread(2000);
-        }
-        if (movie.quit) {
-            break;
-        }
-        u32 off = movie.idx[2 * k], sz = movie.idx[2 * k + 1];
-        SceOff so = sz > movie.maxz ? -1 : sceIoLseek(movie.fd, off, PSP_SEEK_SET);
-        int rd = so == (SceOff)off ? sceIoRead(movie.fd, movie.z, sz) : -1;
-        if (rd != (int)sz) {
-            glue_log("mov: read frame %u failed (fd %d off %u size %u seek %d read %08x)\n", k, movie.fd, off, sz,
-                     (int)so, rd);
-            break;
-        }
-        inflateReset(&movie.zs);
-        movie.zs.next_in = movie.z;
-        movie.zs.avail_in = sz;
-        movie.zs.next_out = movie.tmp;
-        movie.zs.avail_out = movie.tsz;
-        if (inflate(&movie.zs, Z_FINISH) != Z_STREAM_END || movie.zs.avail_out) {
-            glue_log("mov: inflate frame %u failed\n", k);
-            break;
-        }
-        u32 *d = (u32 *)movie.ring[k % NRING];
-        const u32 *x = (const u32 *)movie.tmp, *p = k ? (const u32 *)movie.ring[(k - 1) % NRING] : 0;
-        if (p) {
-            for (u32 i = 0; i < movie.tsz / 4; i++) {
-                d[i] = p[i] ^ x[i];
-            }
-        } else {
-            memcpy(d, x, movie.tsz);
-        }
-        sceKernelDcacheWritebackRange(d, movie.tsz);
-        movie.decoded = (int)k;
-    }
+    pmf_play();
     movie.done = 1;
     return 0;
 }
 
 void re4_mov_close(void);
 
-static void mvd_path(char *p, int n, const char *fname, const char *ext)
+static void movie_path(char *p, int n, const char *fname, const char *ext)
 {
     char base[64];
     const char *s = strrchr(fname, '/');
@@ -121,8 +212,38 @@ int re4_mov_exists(const char *fname)
 {
     char p[160];
     SceIoStat st;
-    mvd_path(p, sizeof p, fname, "mvd");
+    movie_path(p, sizeof p, fname, "pmf");
     return sceIoGetstat(p, &st) >= 0;
+}
+
+static u32 be32(const u8 *p) { return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+/* the file's header (big endian) and the pictures' memory */
+static int pmf_open(const char *path)
+{
+    u8 hd[PMF_PACK];
+    movie.fd = sceIoOpen(path, PSP_O_RDONLY, 0);
+    if (movie.fd < 0) {
+        glue_log("mov: cannot open %s\n", path);
+        return 0;
+    }
+    if (sceIoRead(movie.fd, hd, sizeof hd) != sizeof hd || memcmp(hd, "PSMF", 4) || be32(hd + 8) != PMF_PACK) {
+        glue_log("mov: %s is not a movie we know\n", path);
+        return 0;
+    }
+    movie.w = 512;
+    movie.h = 272;
+    movie.packs_left = be32(hd + 0xC) / PMF_PACK;
+    movie.n = (be32(hd + 0x5C) - be32(hd + 0x56)) / 3003; /* last - first time stamp, 90 kHz */
+    movie.tsz = movie.w * movie.h * 2;
+    for (int i = 0; i < NRING; i++) {
+        movie.ring[i] = memalign(64, movie.tsz);
+    }
+    if (!movie.ring[NRING - 1]) {
+        glue_log("mov: no memory for %s\n", path);
+        return 0;
+    }
+    return 1;
 }
 
 /* fname: the game's "movie/NAME.sfd"; 0 when the converted movie is missing */
@@ -134,45 +255,23 @@ int re4_mov_open(const char *fname)
     movie.fd = -1;
     movie.th = -1;
     movie.decoded = movie.shown = -1;
-    mvd_path(p, sizeof p, fname, "mvd");
-    u32 hd[16];
-    movie.fd = sceIoOpen(p, PSP_O_RDONLY, 0);
-    if (movie.fd < 0 || sceIoRead(movie.fd, hd, 64) != 64 || memcmp(hd, "RE4M", 4)) {
-        glue_log("mov: cannot open %s\n", p);
-        re4_mov_close();
-        return 0;
-    }
-    movie.w = hd[1];
-    movie.h = hd[2];
-    movie.n = hd[3];
-    movie.maxz = hd[6];
-    movie.tsz = movie.w * movie.h / 2;
-    movie.idx = malloc(movie.n * 8);
-    movie.z = memalign(64, movie.maxz + 64);
-    movie.tmp = memalign(64, movie.tsz);
-    for (int i = 0; i < NRING; i++) {
-        movie.ring[i] = memalign(64, movie.tsz);
-    }
-    int ok = movie.idx && movie.z && movie.tmp && movie.ring[NRING - 1] &&
-             sceIoRead(movie.fd, movie.idx, movie.n * 8) == (int)(movie.n * 8) && inflateInit(&movie.zs) == Z_OK;
-    if (!ok) {
-        glue_log("mov: no memory for %s (%u frames)\n", p, movie.n);
+    movie_path(p, sizeof p, fname, "pmf");
+    if (!pmf_open(p)) {
         re4_mov_close();
         return 0;
     }
     movie.open = 1;
-    movie.th = sceKernelCreateThread("re4_mov", dec_thread, 0x19, 16 * 1024, PSP_THREAD_ATTR_USER, 0);
+    movie.th = sceKernelCreateThread("re4_mov", dec_thread, 0x19, 32 * 1024, PSP_THREAD_ATTR_USER, 0);
     if (movie.th < 0) {
         glue_log("mov: thread %08x\n", movie.th);
         re4_mov_close();
         return 0;
     }
+    movie_path(movie.sound, sizeof movie.sound, fname, "vgs");
+    me_request_firmware(1);
     sceKernelStartThread(movie.th, 0, 0);
-    mvd_path(p, sizeof p, fname, "vgs");
-    mus_movie_start(p);
-    movie.audio = 1;
     movie.t0 = sceKernelGetSystemTimeLow();
-    glue_log("mov: %s: %ux%u, %u frames, largest frame %u bytes\n", fname, movie.w, movie.h, movie.n, movie.maxz);
+    glue_log("mov: %s: %u pictures\n", fname, movie.n);
     return 1;
 }
 
@@ -181,6 +280,14 @@ int re4_mov_tick(void)
 {
     if (!movie.open) {
         return 0;
+    }
+    if (!movie.audio && movie.sound[0]) { /* the sound starts with the first picture */
+        if (movie.decoded < 0) {
+            return !movie.done;
+        }
+        mus_movie_start(movie.sound);
+        movie.sound[0] = 0;
+        movie.audio = 1;
     }
     int ended = 0, pos = movie.audio ? mus_movie_pos(&ended) : -1;
     if (movie.audio && pos < 0 && ended) {
@@ -231,16 +338,21 @@ static void mov_draw(float top, float bottom)
     /* GX row-major: x, y in -1..1 */
     static const float ortho[4][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, -1, -1}, {0, 0, 0, 1}};
     GXInitTexObj(&tob, movie.ring[movie.shown % NRING], (u16)movie.w, (u16)movie.h, 14, 0, 0, 0);
-    /* gx/texture_binding.inl native descriptor: DXT1, native, rows of w texels, h rows; bit 30 = changes every frame:
+    /* gx/texture_binding.inl native descriptor: 565, rows of w texels, h rows; bit 30 = changes every frame:
      * sampled from RAM */
-    tob.desc = 8 | 0x20 | (movie.w / 4) << 6 | (movie.h / 4) << 18 | 0x40000000u;
+    tob.desc = 0x20 | (movie.w / 4) << 6 | (movie.h / 4) << 18 | 0x40000000u;
     GXSetProjection(ortho, 1);
     static const GeMode mode = {GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_REPLACE, 0};
-    GeVtx *v = ge_imm(&mode, GE_SPRITES, 2, &tob, 0);
-    /* the picture is the left 480 texels (avconv.py VIDEO_FILTER) */
-    float u1 = 480.f / (float)movie.w;
-    ge_v(&v[0], -1, top, -0.5f, 0, 0, 0xFFFFFFFFu);
-    ge_v(&v[1], 1, bottom, -0.5f, u1, 1, 0xFFFFFFFFu);
+    /* A 16-bit picture has long rows: drawn in strips of 32 texels, so a strip's rows stay in the GE's 8 KB texture
+     * cache. The picture is the left 480 of 512 texels. */
+    enum { STRIPS = 15 };
+    GeVtx *v = ge_imm(&mode, GE_SPRITES, 2 * STRIPS, &tob, 0);
+    const float u1 = 480.f / (float)movie.w;
+    for (int i = 0; i < STRIPS; i++) {
+        const float a = (float)i / STRIPS, b = (float)(i + 1) / STRIPS;
+        ge_v(&v[2 * i], 2 * a - 1, top, -0.5f, u1 * a, 0, 0xFFFFFFFFu);
+        ge_v(&v[2 * i + 1], 2 * b - 1, bottom, -0.5f, u1 * b, 1, 0xFFFFFFFFu);
+    }
 }
 
 void re4_mov_draw(void) { mov_draw(1, -1); }
@@ -276,16 +388,15 @@ void re4_mov_close(void)
     }
     if (movie.open) {
         mus_movie_stop();
-        inflateEnd(&movie.zs);
+        me_request_firmware(0);
         glue_log("mov: closed after frame %d of %u (decoded %d, decoder late on %d ticks)\n", movie.shown, movie.n,
                  movie.decoded, movie.late);
     }
     if (movie.fd > 0) {
         sceIoClose(movie.fd); /* 0: the static start state, not a file */
     }
-    free(movie.idx);
-    free(movie.z);
-    free(movie.tmp);
+    free(movie.packs);
+    free(movie.work);
     for (int i = 0; i < NRING; i++) {
         free(movie.ring[i]);
     }

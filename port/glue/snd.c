@@ -64,6 +64,7 @@ static SceSasCore sas __attribute__((aligned(64)));
  * 0.2-0.4 ms a frame under __sceSasCore, own-ME +0.8 ms over it (dispatcher wakes), own-CPU +1.7 ms: SAS stays the
  * default. VI = the voices as the game set them, VJ = the round's copy. */
 static int own_mixer;
+static volatile int mixer_request; /* snd_mix_on_me: 1 = to the ME, 2 = to this CPU, 0 = done */
 static MeVoiceIn voice_inputs[NV], voice_inputs_round[NV] __attribute__((aligned(64)));
 static MeVoiceSt VS[NV] __attribute__((aligned(64)));
 static s32 mix_accumulator[GRAIN_MAX * 2];
@@ -76,8 +77,16 @@ static SceLwMutexWorkarea sound_mutex;
 static volatile int sound_running;
 static u32 stat_key_on, stat_ended, stat_callbacks, stat_no_free_voice, stat_unmapped, stat_acquired, stat_on_requests;
 
-static void sound_lock(void) { sceKernelLockLwMutex(&sound_mutex, 1, 0); }
-static void sound_unlock(void) { sceKernelUnlockLwMutex(&sound_mutex, 1); }
+static void sound_lock(void)
+{
+    glue_defer_suspend_begin();
+    sceKernelLockLwMutex(&sound_mutex, 1, 0);
+}
+static void sound_unlock(void)
+{
+    sceKernelUnlockLwMutex(&sound_mutex, 1);
+    glue_defer_suspend_end();
+}
 static int voice_index(void *p)
 {
     int i = (int)((VPB *)p - voice_blocks);
@@ -95,6 +104,7 @@ int mus_mix(s16 *out, int n); /* mus.c: the music streams into the SAS buffer */
 /* mus.c (P2): the raw streams into the mixer job */
 void mus_job(MeMixJob *j, int unc);
 void mus_post(void);
+void mus_ms_own(void);
 extern int mus_raw_ok;
 extern int mus_own_thread, re4_snd_str;
 void *re4_mus_voice(int slot, int ch)
@@ -575,6 +585,17 @@ static int snd_thread(SceSize a, void *p)
         return 0;
     }
     while (sound_running) {
+        if (mixer_request) { /* between two rounds: nobody mixes now */
+            if (mixer_request == 2 && own_mixer == 1) {
+                sceKernelDcacheInvalidateRange(VS, sizeof VS); /* the ME wrote it back */
+                own_mixer = 2;
+            } else if (mixer_request == 1 && own_mixer == 2) {
+                sceKernelDcacheWritebackInvalidateRange(VS, sizeof VS);
+                own_mixer = 1;
+            }
+            mus_ms_own();
+            mixer_request = 0;
+        }
         u32 t0 = sceKernelGetSystemTimeLow();
         if (t_prev) {
             u32 g = t0 - t_prev;
@@ -704,6 +725,19 @@ static int snd_thread(SceSize a, void *p)
     return 0;
 }
 
+/* me.c, when the ME changes its owner: who mixes from now on. 0 = the sound thread did not answer */
+int snd_mix_on_me(int on)
+{
+    if (!sound_running || !own_mixer || own_mixer == 3) {
+        return 1;
+    }
+    mixer_request = on ? 1 : 2;
+    for (int i = 0; i < 300 && mixer_request; i++) {
+        sceKernelDelayThread(1000);
+    }
+    return !mixer_request;
+}
+
 /* sound is on by default; nosound.txt next to the EBOOT turns it off (called once from main) */
 void glue_snd_init(void)
 {
@@ -752,10 +786,7 @@ void glue_snd_init(void)
         }
     }
     sceKernelDcacheWritebackInvalidateRange(VS, sizeof VS); /* the ME owns VS from here on */
-    {
-        void mus_ms_own(void);
-        mus_ms_own();
-    } /* and the music states (P2) */
+    mus_ms_own();                                           /* and the music states (P2) */
     re4_sound_off = 0;
     /* A/B: the streamed music off */
     if (glue_switch_present("nomusic.txt")) {

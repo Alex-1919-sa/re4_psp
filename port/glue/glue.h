@@ -26,6 +26,9 @@ void glue_lock(void);
 void glue_unlock(void);
 int glue_lock_release_all(void);
 void glue_lock_restore(int depth);
+/* around every other lock a game thread can take: OSSuspendThread waits until the thread has left it (thread.c) */
+void glue_defer_suspend_begin(void);
+void glue_defer_suspend_end(void);
 void glue_log(const char *fmt, ...);
 void glue_fatal(const char *fmt, ...);
 void glue_memmap(const char *why);                   /* memmap.c: user partition map in the log */

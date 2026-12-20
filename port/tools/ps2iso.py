@@ -8,7 +8,7 @@ plus rNNNsNN.sfd of the same name, and the few named movies the game code opens 
 3 are big-endian real-time events with models (r100s99, r117s90, r317s15): not converted yet, skipped with a note.
 
 usage: ps2iso.py events [--out DIR]                 evd/*.evd (little-endian ones)
-       ps2iso.py movies [--out DIR] [--only N ...]   movie/NAME.{mvd,vgs} via avconv.py (default: the names game code opens)
+       ps2iso.py movies [--out DIR] [--only N ...]   movie/NAME.{pmf,vgs} via avconv.py (default: the names game code opens)
 ISO: $RE4_PS2_ISO (default ../Resident Evil 4 (USA).iso next to the checkout)."""
 import argparse
 import os
@@ -137,7 +137,8 @@ def main():
         sys.path.insert(0, HERE)
         import avconv
         disc = MovDisc()
-        avconv.convert([disc], a.out, a.only or GAME_MOVIES + event_movies(disc))
+        names = a.only or dict.fromkeys(GAME_MOVIES + event_movies(disc))
+        avconv.convert(disc, list(names), a.out)
 
 
 if __name__ == "__main__":

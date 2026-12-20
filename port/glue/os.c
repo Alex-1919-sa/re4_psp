@@ -252,7 +252,9 @@ void glue_log_flush(void)
     if (busy < 0) {
         busy = sceKernelCreateSema("re4_log", 0, 1, 1, 0);
     }
+    glue_defer_suspend_begin();
     sceKernelWaitSema(busy, 1, 0);
+    glue_stress();
     int st = sceKernelCpuSuspendIntr();
     int n = log_length, lost = log_lost;
     memcpy(out, log_buffer, (size_t)n);
@@ -282,6 +284,7 @@ void glue_log_flush(void)
         }
     }
     sceKernelSignalSema(busy, 1);
+    glue_defer_suspend_end();
 }
 void glue_log(const char *fmt, ...)
 {

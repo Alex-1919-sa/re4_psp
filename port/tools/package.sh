@@ -10,12 +10,12 @@ O=${OUT:-build/psp}
 [ -f build/link/stub/EBOOT.PBP ] && [ -f build/link/stub/re4.prx ] || { echo "no build/link/stub/{EBOOT.PBP,re4.prx}: build and link first"; exit 1; }
 P=$O/PSP/GAME/RE4PSP
 rm -rf $O/PSP; mkdir -p $P
-cp build/link/stub/EBOOT.PBP build/link/stub/re4.prx build/edram4.prx $P/   # edram4.prx: 4 MB eDRAM (stub loads it)
+cp build/link/stub/EBOOT.PBP build/link/stub/re4.prx build/{edram4,mefw}.prx $P/   # 4 MB eDRAM (stub loads it), movie decoder (me.c)
 echo 1 > $P/title.txt      # the device boots to the title screen (logos, New Game / Load Game); without it: the developer room menu
 D=${DISC:-build/disc_act}
 if [ "$(uname -s)" = Darwin ]; then cp -cR "$D/" $P/disc; else cp -RL --reflink=auto "$D" $P/disc; fi
 rm -f $P/disc/.done_*
-for m in ${SKIPMOV:-}; do rm -f $P/disc/movie/$m.mvd $P/disc/movie/$m.vgs; done   # SKIPMOV="r333s20 ...": a full stick; the game skips a missing movie
+for m in ${SKIPMOV:-}; do rm -f $P/disc/movie/$m.pmf $P/disc/movie/$m.vgs; done   # SKIPMOV="r333s20 ...": a full stick; the game skips a missing movie
 find $P/disc/bgm -name '*.at3' -delete   # music is .vgs in every mode (mist.txt too); .at3 only served atrac.txt (2026-11-27)
 python3 port/tools/asset_index.py "$P/disc" --rel-table build/gen/rel_table.c
 find $O -name .DS_Store -delete

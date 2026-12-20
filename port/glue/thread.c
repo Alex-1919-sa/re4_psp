@@ -422,6 +422,10 @@ static void libc_leave(void)
         }
     }
 }
+/* The glue's own locks (log, files, sound, music) need the same: a task suspended at vblank inside one blocked the main
+ * thread, which then never resumed the task. Call begin before taking the lock and end after giving it back. */
+void glue_defer_suspend_begin(void) { libc_enter(); }
+void glue_defer_suspend_end(void) { libc_leave(); }
 int sceKernelLockLwMutex(SceLwMutexWorkarea *w, int c, unsigned int *t);
 int sceKernelTryLockLwMutex(SceLwMutexWorkarea *w, int c);
 int sceKernelUnlockLwMutex(SceLwMutexWorkarea *w, int c);

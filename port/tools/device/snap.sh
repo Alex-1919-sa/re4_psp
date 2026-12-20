@@ -7,7 +7,7 @@ N=${1:?pass a new snapshot name}
 [[ "$N" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "invalid snapshot name: $N" >&2; exit 1; }
 D="build/link/dev_$N"
 mkdir "$D"
-cp build/edram4.prx build/link/re4.prx build/link/re4.elf build/link/stub/re4stub.prx build/link/stub/EBOOT.PBP build/link/stub/PARAM.SFO "$D/"
+cp build/edram4.prx build/mefw.prx build/link/re4.prx build/link/re4.elf build/link/stub/re4stub.prx build/link/stub/EBOOT.PBP build/link/stub/PARAM.SFO "$D/"
 cp -P build/run/snap_tpl/disc "$D/"
 if [[ ${FAST:-0} == 1 ]]; then
     cp "${FAST_INPUT:-port/tools/device/input_village_fast.txt}" "$D/input.txt"

@@ -198,6 +198,10 @@ u32 *me_clip_submit(const MeClip *c, u32 vt, int *slot);
 void me_commit(int slot, u32 *fence); /* after the CALL to the sublist was emitted at fence */
 u32 *me_stall_limit(u32 *cur);        /* kick(): not past the first unfinished job's CALL */
 void me_drain(void);
+/* H.264 movies (mov.c): 1 = give the ME to the firmware's decoder, 0 = take it back. The change happens at the next
+ * me_list_begin, on the game thread. me_firmware_ready: 1 = the decoder can run, 0 = not yet, -1 = not possible */
+void me_request_firmware(int on);
+int me_firmware_ready(void);
 /* the pyramid as an ME job; 0: not taken (mode 0 or ring full: caller runs it) */ /* kick_end: every job done before
                                                                                       the list is finished */
 int me_occl_submit(const MeOccl *o);

@@ -28,6 +28,42 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-20: H.264 movies
+
+The movies were 3.5 of the port's 5.2 GB: `.mvd` was DXT1 + zlib, about twice the PS2's MPEG per minute. Now `NAME.pmf`:
+x264 main profile, CRF 22, no B pictures (`avconv.py`), in our own PMF writer (`pmf.py`; its output for `r104s00` is the same,
+byte for byte, as the file a PSP-2000 played in the trial). The sound stays `NAME.vgs`. `.mvd`, `mvconv.c` and `conv.py --av` are
+gone. All 117 movies: 282 MB of
+pictures and 204 MB of sound, before 3.5 GB.
+
+The decoder is the firmware's program on the Media Engine, which our worker replaces. `me.c` hands the ME over and takes it
+back (`me_request_firmware`): sound mix to the CPU, worker stopped, then the kernel helper `mefw.prx` (`port/devtest/mefw`)
+clears me_wrapper's "program running" variable and calls `sceMeBootStart`, which reloads the program from flash. It rewrites
+the boot code from 0xBFC00040 on only; the worker library had overwritten 0xBFC00000 too, so the ME did not start. The helper
+saves those bytes before the first worker boot and puts them back.
+
+PSP-2000: hand-over 0.38 s, way back 25 ms; decoding 4.5 ms per picture (max 5.6). Drawing the linear 16-bit picture as one
+quad took 19 ms of GE time; it is drawn in strips now. Not tested: sleep mode while a movie plays, PSP-3000 / Go.
+
+### 2026-12-20: crash at the end of a cutscene (r100, the house)
+
+Black screen with music. `SndEventEnd` read the volume of the room's sequenced BGM (sound block 3 / 4), which the port never
+loads (prep.py SOUND_NOMUS): null read, a bus error on the PSP, silent in PPSSPP. psplink's `exprint` shows such a crash although
+the game's own log says "hang". Fix (snd.cpp): only if the block is loaded. Behind it a second one: `setMotionBaseMatPtr` wrote
+through the camera motion pointer, which is null at the end of r100s40. Both are old faults, not from the new movies. Checked on
+the PSP: r100s40 to its end and skipped, the game goes on both times.
+
+### 2026-12-20: freeze at room changes (loading task paused inside a glue lock)
+
+The PSP froze twice going from r40c to r40d, last log line `DVD: Read Ok` as in five of the six earlier freezes. The game
+pauses the loading task at every vblank (`iTaskSuspend`) and the main thread resumes it in the next frame. `suspend_other`
+already waited for a task inside newlib or waiting for the big lock, but not for one inside the glue's own locks. Paused
+inside `glue_log_flush` (lock `re4_log`), the task blocked the main thread's next log line, so nobody resumed it. The file
+handle lock (`re4_files`) and the sound and music locks had the same gap. Fix: `glue_defer_suspend_begin` / `_end` around
+all four. `glue_log_flush` calls `glue_stress`, so `gxdbg.txt` = `0x011000` with `logsync.txt` reproduces it in PPSSPP:
+without the fix the second room change froze, with it 18 changes (r40c / r40d) ran. On the PSP the old build froze at
+change 7, the fixed one ran all 40.
+
 The goal: native PSP end to end, locked
 30 fps on real hardware, playable start to finish, no graphical defects. Any code/data may be rewritten;
 historical cuts are outstanding work, not completion exemptions. Older dated notes below are history.
