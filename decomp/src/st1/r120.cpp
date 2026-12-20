@@ -71,7 +71,7 @@ void R120Event()
     }
     ScfFlagOff(pG, SCF_R120_EVENT_CANCEL);
     systemVISetBlack(1);
-    Sofdec.Initialize("movie/opening.sfd", 0);
+    Sofdec.Initialize("movie/r120s99.sfd", 0); // PSP port: the PS2 disc names the opening r120s99 (GC: opening.sfd)
     SceSleep(1);
     FadeSetW(2, 0, 0, 0);
     SceSleep(1);

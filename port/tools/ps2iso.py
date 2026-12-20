@@ -19,7 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 ISO = os.environ.get("RE4_PS2_ISO", os.path.join(os.path.dirname(ROOT), "Resident Evil 4 (USA).iso"))
 # The movies the game code opens by name. GC-only names point at PS2 ones in game code: demo0 -> demo1, adaend_c ->
-# adaend_m, ending -> r333s20 (the PS2 ending, 243 s); opening.sfd is never opened.
+# adaend_m, ending -> r333s20 (the PS2 ending, 243 s), opening -> r120s99 (r120.cpp; an event movie, converted with those).
 GAME_MOVIES = ["r214_ev", "r229_ev", "r333_ev", "adaend_m", "demo1", "r333s20"]
 
 

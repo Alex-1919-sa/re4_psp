@@ -134,6 +134,10 @@ static int ge_cycle, ge_probe_mode, ge_probe_fixed, ge_busy, ge_sync_probe, fram
 u32 re4_enemyoff;
 /* trans.cpp Render: this room and moment may use the W1 cut */
 int re4_w1_on;
+/* trans.cpp / trans_lit.cpp: 1 = all scenery (kindid 2) takes the room ambient only. Never defined until 2026-12-20:
+ * link.py stubbed the name as a function and the game read its first instruction word (non-zero), so lit scenery
+ * (r100's tree trunks) got no lights and drew black. 0: the game's lights (PS2 baked scenery still skips them) */
+int glue_scenelight_ambient;
 /* W1 draw distance with fog (worldoff.txt second number, game units = mm) */
 f32 re4_w1_far = 18000.0f;
 /* worldoff.txt (hex): world-render lever items off, bit per item (W0 1, W1 2, W2 4, W3 8; docs/devlog.md) */

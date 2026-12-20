@@ -18,6 +18,11 @@ void FadeSet(int no, GXColor* start, GXColor* end, u32 time, u32 z, int late)
     FADE_WORK* f = &Fade[no & 0x7FFFFFFF];
     GXColor s = *start;
     GXColor e = *end;
+#ifdef RE4_PSP
+    // PSP port: every caller writes both colours as GC big-endian RGBA words (0x000000FF = opaque black)
+    *(u32*) &s = __builtin_bswap32(*(u32*) &s);
+    *(u32*) &e = __builtin_bswap32(*(u32*) &e);
+#endif
 
     if (no < 0) {
         f->flags = 1;

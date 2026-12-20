@@ -53,6 +53,14 @@ static void nr_budget_frame(void)
     if (scenery_boot < 0.0f) {
         scenery_boot = glue_scenery_far;
     }
+    /* r100 (forest, game fog to 41.5 m): trees popped in at the 18 m cut against the bright sky (user, 2026-12-20).
+     * 30 m there: PSP dev_popl3 17-25k tris, no frame over 34 ms (no cut: 33k, 6 late frames in 240) */
+    static f32 w1_boot = -1.0f;
+    if (w1_boot < 0.0f) {
+        w1_boot = re4_w1_far;
+    }
+    extern unsigned char *pG;
+    re4_w1_far = pG && *(u16 *)(pG + 0x4F9C) == 0x100 && w1_boot == 18000.0f ? 30000.0f : w1_boot;
     if (re4_w1_on && !(re4_worldoff & 2) && fog_on && far > re4_w1_far) {
         /* W1: draw distance cut to re4_w1_far under fog (fog_fit ends the fog there); the game's scenery models
          * (trans.cpp kindid 2) past it get no batch, lights or draw. No fog (interiors): unchanged. worldoff 2: off */
@@ -81,6 +89,7 @@ int nr_pvs_cur;
 static f32 nr_scenery_ratio_sq = 80.0f * 80.0f;
 /* trisdump.txt: the frame (decimal) whose draws are logged one per line */
 static u32 nr_dump_tris_frame;
+static int nr_popl; /* popl.txt: log instances that appear / vanish near the screen centre (pop-in probe, 2026-12-20) */
 /* trisdump: this instance's parts at near / far / far2 / culled (skinned: [1] = LOD body) */
 static u32 nr_draw_level_parts[4], nr_small_hit;
 /* litprobe.txt (probe, dark scenes): 1 lighting off + white material, 2 colour x2 forced */
@@ -203,5 +212,11 @@ static NR_COLD void nr_load_switches(void)
         sceIoClose(f);
         nr_dump_tris_frame = (u32)atoi(b);
         glue_log("nr: trisdump at frame %u\n", nr_dump_tris_frame);
+    }
+    nr_popl = glue_switch_present("popl.txt");
+    nr_sbake_off = glue_switch_present("sbakeoff.txt");
+    {
+        extern int glue_scenelight_ambient;
+        glue_scenelight_ambient = glue_switch_present("scenelight.txt"); /* A/B: the old ambient-only scenery */
     }
 }

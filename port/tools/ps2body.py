@@ -658,7 +658,7 @@ def aev_be(b):
     """PS2 AEV (records 0xA0) -> GC AEV (records 0x9C, sce_at.h SCE_AT_DATA), then conv's swap (2026-12-04: read as 0x9C
     records the areas after the first were garbage, "AREA_HIT_DATA : AREA_TYPE[0] invalid." every frame from
     sceAtHitCheck). PS2 record: 0x00..0x5C as GC, 4 zero bytes, payload at 0x60 (all 3,000 records of the disc: pad zero).
-    Door / ladder: Vec + ang are one 16-byte vector = the GC order. Hide (18): PS2 pos (16-byte vector) first, then
+    Door: Vec + ang are one 16-byte vector = the GC order. Ladder (16): PS2 Vec4 (w 1.0), then ang, height: w dropped. Hide (18): PS2 pos (16-byte vector) first, then
     type / pos_set / area_set / status, hide_area[8], func, cam_no; GC has pos after hide_area."""
     n = struct.unpack_from("<H", b, 6)[0]
     if 0x10 + 0xA0 * n > len(b):
@@ -668,6 +668,9 @@ def aev_be(b):
         r = b[0x10 + 0xA0 * i:0x10 + 0xA0 * (i + 1)]
         if r[0x35] == 18:
             pay = r[0x70:0x74] + r[0x74:0x94] + r[0x60:0x6C] + r[0x94:0xA0]
+            pay += bytes(0x40 - len(pay))
+        elif r[0x35] == 16:                      # ladder: PS2 pos is x y z w=1.0, then ang, height (s8), type, pos_set, cam x3
+            pay = r[0x60:0x6C] + r[0x70:0x7A]
             pay += bytes(0x40 - len(pay))
         else:
             pay = r[0x60:0xA0]
@@ -723,12 +726,22 @@ def smd_be(smd):
     merged = merge_works(smd, head, w, total, table(smd, bt, len(smd)) if bt else [], nxt) if not flag & 1 else {}
     # 2026-12-18: transposed textures (PS2 record byte 6 bit 0) go back to GC order only for TPLs a lit model uses; baked
     # models sample them as stored (r214: studded door as streaks, ornate wall as another texture)
-    bins, lit_tpl, baked_tpl = table(smd, bt, len(smd)) if bt else [], set(), set()
+    # 2026-12-20: decided per texture, not per TPL: r101's one room TPL serves 5 lit and ~170 baked models, so all of it
+    # went back to GC order and the tower walls (baked) drew as streaks. A texture goes back if a lit part uses it.
+    bins, lit_tpl, baked_tpl, lit_tex, baked_tex = table(smd, bt, len(smd)) if bt else [], set(), set(), {}, {}
     for k in range(total):
         e = w + 0x40 * k
         b, t = smd[e + 0x30], smd[e + 0x31]
         if b < len(bins) and bins[b] and t != 0xFF and struct.unpack_from("<I", smd, bins[b] + 0x18)[0] in (meshbin.VERSION_NEW, meshbin.VERSION_OLD):
-            (baked_tpl if not ps2swap.ps2_header(smd[bins[b]:])[1] & 0x10000200 else lit_tpl).add(t)
+            lit = ps2swap.ps2_header(smd[bins[b]:])[1] & 0x10000200
+            (lit_tpl if lit else baked_tpl).add(t)
+            try:
+                ids = {x for rec, _, _ in ps2swap.ps2_parts(smd[bins[b]:]) for x in (rec[1], rec[3]) if x != 0xFF}
+            except (ValueError, struct.error, IndexError):
+                ids = set()
+            (lit_tex if lit else baked_tex).setdefault(t, set()).update(ids)
+    for t in lit_tex.keys() & baked_tex.keys():
+        STATS["tex_lit_and_baked"] = STATS.get("tex_lit_and_baked", 0) + len(lit_tex[t] & baked_tex[t])
     if lit_tpl & baked_tpl:
         STATS["tpl_lit_and_baked"] = STATS.get("tpl_lit_and_baked", 0) + len(lit_tpl & baked_tpl)
     blobs = {}
@@ -739,10 +752,19 @@ def smd_be(smd):
             if k == "bin" and j in merged:
                 out.append(merged[j])                # a merged cluster (bytes) or None (merged away)
             elif k == "tpl" and a:
-                out.append(ps2swap.gc_tpl(bytes(smd[a:nxt(a)]), transpose=j in lit_tpl or j not in baked_tpl))
+                out.append(ps2swap.gc_tpl(bytes(smd[a:nxt(a)]), transpose=lit_tex.get(j, set()) if j in baked_tpl else True))
             else:
                 out.append(conv_fn(bytes(smd[a:nxt(a)])) if a else None)
         blobs[k] = out
+    # 2026-12-20: baked sun shadows (shadowbake.py: the GameCube's tree shadows; the PS2 has none): one decal work a block
+    import shadowbake
+    for wno, org, sc, mesh, texs in ([] if flag & 1 or not {"bin", "tpl"} <= tabs.keys() else
+                                     shadowbake.decals(os.path.basename(NAME[0]).split(".")[0])):
+        head += struct.pack(">9f", *org, 0.0, 0.0, 0.0, sc, sc, sc) + bytes((len(blobs["bin"]), len(blobs["tpl"]), 0xFF, wno))
+        head += struct.pack(">II", 0, 0) + bytes(0x14) + struct.pack(">I", 8)
+        blobs["bin"].append(meshbin.serialise(mesh))
+        blobs["tpl"].append(ps2swap.gc_tpl(b"", texs=texs))
+        struct.pack_into(">H", head, 2, struct.unpack_from(">H", head, 2)[0] + 1)
     return write_smd(bytes(head), tabs, blobs)
 
 
@@ -898,6 +920,9 @@ def body_be(p):
             r = eff_be(b)
         elif tag == "CAM" and tag in SWAP:
             r = swap_entry(tag, cam_vec3(b))
+        elif tag == "SMX" and tag in SWAP:
+            import shadowbake                    # the shadow decals' records (smd_be adds their works)
+            r = swap_entry(tag, shadowbake.smx_add(os.path.basename(NAME[0]).split(".")[0], b))
         elif tag in SWAP:
             r = swap_entry(tag, b)
         elif tag == "SHD" and (len(b) < 8 or struct.unpack_from(">I", b, 4)[0] >= len(b)):

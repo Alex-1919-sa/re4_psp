@@ -28,6 +28,136 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-20 (afternoon): fades, r100 sky corner, tower walls; r100 blocks are not used on the PS2
+
+Fades: every fade colour is written as one GameCube word (`*(u32*) &col = 0xFF` = opaque black, 28 callers in u32 locals,
+unions and FadeSetW). On the little-endian PSP that is r = 0xFF, a = 0: every fade to black drew as an invisible red quad.
+FadeSet (fade.cpp) swaps both words under RE4_PSP. Probe: fades now ramp 00 00 00 00..ff. dbmodule's debug draws use
+GXCOLOR_U32 (gx.h) for the same reason.
+
+r100 sky: a white wedge top left (x 10..137, y 0..57) when looking up. TexRender (CopyTexRenderMgr) draws effect particles
+(core.das 128 x 128 textures, espEmit / Esp08Quad) into a 128 x 128 corner of the frame and copies it with clear = 1; the
+port makes no colour copies, so the corner stayed on screen. GXCopyTex now clears the source rectangle when the copy is not
+made (framebuffer_copy.inl), as GX does. PSP dev_sky21: 0 white pixels (was 2932). Open: the texture the copy should have made
+(probably the sky's clouds) is still missing; r10c / r404 corner patches are likely the same and not checked.
+
+Tower walls (r101, user): streaks. r101's room TPL serves 5 lit and ~170 baked models; the 2026-12-18 rule transposed a PS2
+texture back per TPL (lit wins), but baked models sample transposed textures as stored. smd_be now decides per texture: back
+to GC order only if a lit part uses it. r101 reconverted into disc_r2 (plain v3 sidecar: 19331 triangles at the tower top
+against 14033 with the full pipeline; gedup / cliptab / bbbake not run). PSP dev_lad2: stone walls, 30 fps there.
+Other rooms with lit room BINs (r100 r20e r22b r400 r500 r504 r506) not reconverted yet.
+
+r100 blocks: the PS2 r100.dat BLK keeps 5 blocks at byte 6 and 0 at nBlock; r100_00..04.dat are on the disc (r100_01 is even a
+GameCube big-endian leftover), but 153 of 155 block objects are already in the PS2 room SMD and the room has no common SMD
+(GetDataExt "SMD" 1), which the blocks need. The PS2 build merged the blocks into the room. Loading them (tried) halts in
+model.cpp. Not the pop-in cause.
+
+Ladder (below) checked on the PSP: dev_lad1, y 0 -> 9000. Opening movie: PPSSPP only.
+
+r100 pop-in (user: trees, distance): new probe `popl.txt` logs every instance that appears or vanishes near the picture
+centre, with its depth (moving models show as in + out pairs: drop those). PSP dev_popl1, r100 walk: nothing nearer than
+17.5 m pops, 0 missing lists; the pops are at 16-18 m, the W1 cut, where fog-coloured trees appeared against the bright
+sky. r100 now draws to 30 m (render_options.inl, room 0x100 only; the game's fog ends at 41.5 m): PSP dev_popl4 19-28k
+tris, 30 fps, 1 frame over 34 ms in 360; pops now at 28-30 m. Cut off entirely (dev_popl2): 33k tris, 6 late frames in 240.
+The 8 rooms with lit room BINs reconverted with the per-texture rule (build/run/reconv8.sh: conv, install into disc_r2,
+r101 pvs + occl, gedup, cliptab): r101 tower top 14023 tris again. Only r101 checked by eye; r100 r20e r22b r400 r500
+r504 r506 not yet. ge.pak 518 MB: disc_r2 was already that size before (r100 backup: same 3131 rows).
+Black tree trunks (r100_139 and every lit scenery model, since the first port commit): trans.cpp / trans_lit.cpp read
+`extern "C" int glue_scenelight_ambient` (1 = scenery takes the room ambient only), which nothing defined. link.py
+stubbed the name as a FUNCTION (build/stubbed.txt) and the game read the stub's first instruction word: non-zero, so all
+kindid 2 models skipped LightMgr.setModel2 and drew with the black slot-0 light x the ambient (r100: 10 2 1). Found by
+litprobe 1 (white: textured) then the light list (mask 1, colour 0 = lightObjBlack). Fix: the variable in
+renderer_state.inl (0); `scenelight.txt` = the old behaviour (A/B). PPSSPP: trunk mean 20 -> 41, bark visible. PSP
+village combat (input_village_rapid, 2 x 2 runs): late frames and RENDER SETUP the same either way. It was the only data
+name among the 49 stubbed ones.
+
+Same class, audit (2026-12-20):
+- link.py now refuses to stub a name the code reads or writes as a variable (GPREL16, or LO16 on a load / store; a
+  jal = function, addiu = address taken, e.g. the AXFX callbacks). Checked by removing the definition: link stops.
+  Cached in build/link/.stubcheck by object contents (psp_main.o by size: it holds the build time); link 4.5 s cached.
+- fabsf_libm was stubbed: types.h renames libm's fabsf, and libc/math.h's inline fmodf (LIMIT_ANGLE, SINF, COSF) called
+  it; the stub left $f0 stale, so fmodf's |m| > |x| test read garbage (angles possibly not wrapped). Real one in
+  sdkmath.c. C_MTXFrustum (sofdec setCamera) was stubbed too (matrix unwritten): the SDK version added. 46 stubs left,
+  all void / int audio and movie functions.
+- extern variables game vs glue: 31 shared names, no type mismatch.
+- Bitfield: ss_shop.cpp TuneLevel (cItem::lv as nibbles) was written through a bitfield in GameCube order while every
+  reader shifts (fire = lv >> 12): on the PSP a firepower tune went into the "ex" nibble. Fields reversed under RE4_PSP
+  (host check: fire 3, ex 5 -> lv 3005). lv8[1] & 0xF (the ex nibble on GC) is the mag nibble on the PSP: ITEM_LV_EX
+  (item.h) = lv & 0xF. Shop not run yet.
+- Colour words: no other constant u32 written into a colour (fades fixed earlier); the u8[4] casts are fine.
+
+Tree shadows (user, GameCube r100): the GameCube draws RE4's projected shadows (shadow.cpp: Id 4 lights, SHD receivers,
+the casters rendered into an I8 texture). The PS2 r100 has no SHD and no shadow light for the trees, and the PS2 frame
+(build/refsweep/ps2/r100.png) shows none. The port has no projected shadows at all (no colour copy).
+GE headroom for them (PSP, gebusy.txt, 2026-12-20): r100 walk 22-27k tris GE 11-14 ms, CPU 20-23 ms; village combat
+20-28k tris GE 3-14 ms, CPU 26-31 ms (dev_geb1 / dev_geb2). The GE has ~19 ms a frame spare; the CPU is the limit in combat.
+ShadowTrans (the game's shadow logic) costs < 0.1 ms.
+
+Tree shadows, part 1: baked (2026-12-20, port/tools/shadowbake.py, PSP-checked):
+- Vertex colours cannot carry them: r100's ground triangles are 1-6 m (world mm, under the 19 bin-139 trees).
+- Offline decal instead: the room's triangles in world space; receivers = opaque, |normal y| >= 0.35 (PS2 strips: ~1/3 of
+  the ground in the other winding); occluders = the rest (trunks, walls, leaf cards alpha-tested), rasterised into a depth
+  map along the sun (LIT 0 cut 59 light 0, directional, to (-0.50, 0.71, 0.50)), 8 cm. Per 20 m cell near the SAT floor
+  (20 m) a CI4 texture of the lit fraction (3x3 PCF, full shadow x0.4, <= 128 px, 16-20 cm a texel) and copies of the
+  shadowed receiver triangles 2 cm up; one model a 40 m block (18 for r100: 8270 triangles, 59 textures, 458 KB).
+- ps2body.smd_be adds the works (WorkNo 0x80..), body_be the SMX records: OtType 1, flag 0x40 (z test, no write), colour
+  white, blend 5. Port: blend 5 = multiply (src x dst colour), fog colour white for it (ge_state.inl); trans.cpp passes
+  blend 5. sbakeoff.txt: blend 5 leaves the picture alone (A/B).
+- r100.das +790 KB (the TPL keeps CMPR copies for the GC container; the GE draws the T4 from the sidecar).
+- PPSSPP A/B at the r100 start: 6 % of the pixels darker (median x0.84, p10 x0.66), none brighter.
+- PSP (popwalk, frames 1680-1800): 30 fps locked, 0 late frames in 240 (the 30 m run before: 1). gebusy: +3.2k triangles,
+  GE 12.8 -> 14.1 ms, CPU 20.6 -> 21.2 ms at the start. PSP screenshot: trunk shadows on the ground, no z-fighting.
+- Superseded the same day (part 1b below): the sun of cut 59 was wrong (no camera area loads cut 59), and so was the
+  one-room list.
+
+Tree shadows, part 1b: every room, the sun from the data (2026-12-20, shadowbake.py):
+- Which LIT cut plays: cam_ctrl.cpp LightMgr.update(area->No): the cut is the camera area's No (CAM CUT_INFO -> AREA_DATA,
+  attr 0x80 = no update). PPSSPP probe in cLightMgr::update (removed): r100 play loads cuts 6 and 2, r101 24, all area Nos.
+- The "suns" of most cuts are no suns: type 5 (parallel) with Flag bit 0 is a camera-space direction (trans_lit.cpp: it
+  turns with the view; r100 (-0.32, 0.55, 0.78), r101 (0.01, 0.5, 0.87) are such key lights). World-space parallel lights
+  (Flag 0, no position) from above exist only in a few rooms (r101 / r400 / r500 / r504: (-0.04, 0.85, 0.53)).
+- Rule now: (1) the world-space parallel light from above of the cut of the camera area that holds the receiver;
+  (2) else the direction the PS2 bake lit the walls from: area-weighted fit of baked wall brightness ~ c0 + g . (nx, nz),
+  at 55 degrees elevation, only when |g| / c0 >= 0.15 (r101 / r400 / r504: the fit's azimuth matches their world light);
+  (3) neither: no decals. r100 now: (-0.30, 0.82, 0.49) from its walls.
+- Darkening follows the PS2 bake, no indoor list: occluded texels go to ref x 0.4 (ref = 75th percentile of the baked
+  brightness of sunlit receiver texels), never below x0.4, never brighter; ground the PS2 baked dark stays. Rooms whose
+  sunlit ground is baked dark (ref < 48 of 128: night, interiors) and rooms with < 5 % of the ground sunlit get none.
+- Runtime: the cells are parts of as few models as possible (<= 120 parts each, part boxes culled): r100 1 model instead
+  of 18 (each model instance ~90 us CPU a frame on the PSP, merge_works note), so the CPU cost is ~1 model; the GE draws
+  the decal pass (multiply).
+- All 165 rooms: 39 get decals (41k triangles, 6 MB CI4 textures in total; r100 7253 tris 458 KB, r101 3517, r400 3991);
+  r313 / r314 (no TPL table) and r532 / r534 (no receivers) handled. Check: shadowbake.py rNNN [out.png].
+- PPSSPP r100 A/B (sbakeoff.txt): soft shadow patches on the path and slopes, none brighter.
+- Fix after the user saw "completely broken" shadows on the PSP (r101): every decal triangle darkened the ground to x0.46
+  (on/off luma ratio flat 0.46 with hard triangle edges, also where the bake says unshadowed). Cause: the decal drew
+  texture x vertex colour x the room's colour factor. mesh_draw.inl: blend 5 (decal) draws the texture alone
+  (TFX_REPLACE, lights off, colour white). After: 13 % of the ground changes at the village spot (x0.5-0.93), none
+  brighter. PSP (dev_sb2, rapid route): screenshots right, 30 fps outside combat; combat 29 late frames in 120
+  (frames 1321-1441; late frames there were already 31-38 before the bake).
+- Depth of field idea: reading the depth buffer as a texture through the +6 MB VRAM mirror (CI16, palette = depth high
+  byte) froze the PSP at the first frame every time (dev_zp1; the same build with the pass off ran at 30 fps). Probe
+  removed. Not usable as built.
+- snap_tpl/disc -> disc_r2 now (the program's file index comes from disc_r2; a snapshot on disc_ps2only hangs at start).
+
+Character shadows, part 2 (2026-12-20): built, then dropped at the user's request the same day (planar caster replay); no
+code left. Probe in ShadowTrans (PPSSPP, removed): r100 and the village combat route have one active Id-4 light, Kind 5,
+type 1 = the foot-blob light (DrawFootShadow). ShadowTrans skips Kind 5, so with the PS2 data the game builds no ShadowMng
+and no light matrices there: the PS2 draws blobs only, as the port does.
+
+### 2026-12-20: ladders went down, no opening movie
+
+Ladders: the PS2 ladder record (AEV type 16) is pos x y z w (w = 1.0), then the angle, then height (s8: > 0 up, < 0 down), type,
+pos_set, three camera bytes. The GameCube layout has the angle at 0x0C and height at 0x10. ps2body.aev_be copied the payload as it
+was, so the game read w as the angle and the angle's low byte as the height: r101's tower (height 9) became -21, "climb down 23
+sections", and Leon went into the ground. Every ladder of the game was wrong (129 records in 59 rooms). Fix: aev_be drops w for type
+16. disc_r2 and build/psp_card were patched in place with `port/tools/debug/ladderfix.py DISC --write` (byte-identical to a reconvert
+of r101; only the ladder bytes change). Other disc folders need the same. PPSSPP: r101 tower, Leon climbs y 0 -> 9000.
+
+Opening movie: r120.cpp opened movie/opening.sfd, a GameCube name; the PS2 disc calls it r120s99 (2278 pictures, the same length), so
+New Game skipped it. r120.cpp opens r120s99 now (converted already with the event movies). PPSSPP: New Game plays it to frame 2277,
+then the r120s00 / s01 events.
+
 ### 2026-12-20: "not enough memory" when started from the PSP's menu
 
 From the menu the PSP keeps 4 MB for itself (partition 11) and the game gets 51 MB; it needs 52.4 MB. All psplink runs after a

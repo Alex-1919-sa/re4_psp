@@ -570,7 +570,7 @@ void SsItemExamine::move(SUB_SCREEN* wk)
                 break;
             }
             if (w) {
-                _itemExam.level((w->lv >> 12) + 1, ((w->lv >> 8) & 0xF) + 1, ((w->lv >> 4) & 0xF) + 1, (w->lv8[1] & 0xF) + 1);
+                _itemExam.level((w->lv >> 12) + 1, ((w->lv >> 8) & 0xF) + 1, ((w->lv >> 4) & 0xF) + 1, ITEM_LV_EX(w) + 1);
             }
         }
         ssItemInfo(exam_id, &info);

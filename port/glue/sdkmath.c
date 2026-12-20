@@ -609,6 +609,35 @@ void C_MTXLightPerspective(Mtx m, f32 fovY, f32 aspect, f32 scaleS, f32 scaleT, 
     m[2][3] = 0;
 }
 
+/* mtx44.c C_MTXFrustum (sofdec.cpp setCamera); was a link stub that left the matrix unwritten (2026-12-20) */
+void C_MTXFrustum(Mtx44 m, f32 t, f32 b, f32 l, f32 r, f32 n, f32 f)
+{
+    f32 tmp = 1 / (r - l);
+    m[0][0] = 2 * n * tmp;
+    m[0][1] = 0;
+    m[0][2] = tmp * (r + l);
+    m[0][3] = 0;
+    tmp = 1 / (t - b);
+    m[1][0] = 0;
+    m[1][1] = 2 * n * tmp;
+    m[1][2] = tmp * (t + b);
+    m[1][3] = 0;
+    m[2][0] = 0;
+    m[2][1] = 0;
+    tmp = 1 / (f - n);
+    m[2][2] = -n * tmp;
+    m[2][3] = tmp * -(f * n);
+    m[3][0] = 0;
+    m[3][1] = 0;
+    m[3][2] = -1;
+    m[3][3] = 0;
+}
+/* types.h renames libm's fabsf to fabsf_libm; libc/math.h's inline fmodf (LIMIT_ANGLE, SINF, COSF) calls it. A link
+ * stub returned the stale $f0: fmodf's |m| > |x| test read garbage (2026-12-20) */
+float fabsf_libm(float x)
+{
+    return __builtin_fabsf(x);
+}
 void C_MTXPerspective(Mtx44 m, f32 fovY, f32 aspect, f32 n, f32 f)
 {
     f32 angle;

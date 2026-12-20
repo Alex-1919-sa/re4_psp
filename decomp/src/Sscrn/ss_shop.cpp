@@ -2091,7 +2091,7 @@ void levelItemDisp(SUB_SCREEN* wk, int sw)
                 lv = ((item->lv >> 4) & 0xF) + 2;
                 break;
             case 3:
-                lv = (item->lv8[1] & 0xF) + 2;
+                lv = ITEM_LV_EX(item) + 2;
                 break;
             }
             max = m->levelMax(item->id, type);
@@ -2409,7 +2409,7 @@ void LvUpItemSelect::move(SUB_SCREEN* wk)
                 lv = ((item->lv >> 4) & 0xF) + 2;
                 break;
             case 3:
-                lv = (item->lv8[1] & 0xF) + 2;
+                lv = ITEM_LV_EX(item) + 2;
                 break;
             }
             mx = m->levelMax(item->id, sw->m_level_type);
@@ -2468,7 +2468,7 @@ void LvUpConfirm::init(SUB_SCREEN* wk)
     cur[0] = (sw->m_p_item->lv >> 12) + 1;
     cur[1] = ((sw->m_p_item->lv >> 8) & 0xF) + 1;
     cur[2] = ((sw->m_p_item->lv >> 4) & 0xF) + 1;
-    cur[3] = (sw->m_p_item->lv8[1] & 0xF) + 1;
+    cur[3] = ITEM_LV_EX(sw->m_p_item) + 1;
     max[0] = m->levelMax(sw->m_p_item->id, 0);
     max[1] = m->levelMax(sw->m_p_item->id, 1);
     max[2] = m->levelMax(sw->m_p_item->id, 2);
@@ -2503,10 +2503,17 @@ void LvUpConfirm::init(SUB_SCREEN* wk)
 
 // cItem::x6 as its four tune-level nibbles.
 struct TuneLevel {
+#ifdef RE4_PSP   // little-endian bitfields start at bit 0: reversed so fire stays lv >> 12, as every reader takes it
+    u16 ex : 4;
+    u16 speed : 4;
+    u16 mag : 4;
+    u16 fire : 4;
+#else
     u16 fire : 4;
     u16 mag : 4;
     u16 speed : 4;
     u16 ex : 4;
+#endif
 };
 
 
@@ -2556,7 +2563,7 @@ void LvUpConfirm::move(SUB_SCREEN* wk)
             }
             if (sw->m_level_type == 3 || sw->m_level_type == 4) {
                 cItem* item = sw->m_p_item;
-                item->bullet = (item->bullet & 0xE000) | (WeaponId2ChargeNum(item->id, (item->lv8[1] & 0xF) + 1) & 0x1FFF);
+                item->bullet = (item->bullet & 0xE000) | (WeaponId2ChargeNum(item->id, ITEM_LV_EX(item) + 1) & 0x1FFF);
             }
             if (ItemMgr.weapon() == sw->m_p_item) {
                 ItemMgr.arm(ItemMgr.weapon());
@@ -2627,7 +2634,7 @@ void weaponLevelDisp(cItem* item, u16 id, int sw, int level)
                 lv = ((item->lv >> 4) & 0xF) + 1;
                 break;
             case 3:
-                lv = (item->lv8[1] & 0xF) + 1;
+                lv = ITEM_LV_EX(item) + 1;
                 break;
             }
         } else {

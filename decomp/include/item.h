@@ -42,6 +42,14 @@ struct cItem {
     int getBulletType() { return bullet >> 13; }
     void setBulletType(int type) { bullet = (bullet & 0x1FFF) | (type << 13); }
 };
+// The "ex" tune nibble (lv & 0xF). The GameCube code reads it as lv8[1], its low byte there; on the little-endian PSP
+// lv8[1] is the high byte (the mag nibble). PSP port, 2026-12-20.
+#ifdef RE4_PSP
+#define ITEM_LV_EX(p) ((p)->lv & 0xF)
+#else
+#define ITEM_LV_EX(p) ((p)->lv8[1] & 0xF)
+#endif
+
 
 // cItemMgr::ordering() output (cItemMgr::pOrder[], 8 bytes): the in-use slots holding one item id.
 struct ITEM_ORDER {

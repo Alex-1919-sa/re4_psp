@@ -13,6 +13,12 @@
 typedef struct {
     u8 r, g, b, a;
 } GXColor;
+// PSP port: a GXColor written as one big-endian RGBA word (0x000000FF = opaque black); the PSP is little-endian.
+#ifdef RE4_PSP
+#define GXCOLOR_U32(v) __builtin_bswap32((u32) (v))
+#else
+#define GXCOLOR_U32(v) (v)
+#endif
 
 typedef struct {
     s16 r, g, b, a;

@@ -1317,7 +1317,7 @@ static int NatModelRender(cModel* m)
         }
         GXColor c = (info->be_flag & 0x20) ? *(GXColor*) info->color : *(GXColor*) m->pModelInfo->color;
         u32 rgba = c.r | (u32) c.g << 8 | (u32) c.b << 16 | (u32) c.a << 24;
-        nr_model_blend(info->blend_mode <= 4 ? info->blend_mode : 0);
+        nr_model_blend(info->blend_mode <= 5 ? info->blend_mode : 0);   // PSP: 5 = multiply (shadow decals)
         drawn += nr_draw(pG->Camera.v_mat, pm, mv, d, info->tpl_addr, info->pAddTpl, rgba, scale, dyn ? 0 : pal);
         }
     glue_model_end(1);
@@ -1658,7 +1658,7 @@ void ModelBatchDraw()
         }
         GXColor c = (info->be_flag & 0x20) ? *(GXColor*) info->color : *(GXColor*) m->pModelInfo->color;
         u32 rgba = c.r | (u32) c.g << 8 | (u32) c.b << 16 | (u32) c.a << 24;
-        nr_model_blend(info->blend_mode <= 4 ? info->blend_mode : 0);
+        nr_model_blend(info->blend_mode <= 5 ? info->blend_mode : 0);   // PSP: 5 = multiply (shadow decals)
         nr_cull_put(q->mesh, q->depth);
         const u32* pal = q->sk ? (const u32*) info->pNrmBuf[pG->DblBufIdx] : 0;
         nr_draw(pG->Camera.v_mat, q->pm, q->mv, d, info->tpl_addr, info->pAddTpl, rgba, scale, pal);

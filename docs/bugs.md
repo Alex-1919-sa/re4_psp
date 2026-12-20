@@ -5,8 +5,12 @@ The single list of open defects. A line goes away only after a check on a real P
 ## Picture
 
 - r20b: part of a hedge / wall missing. r30c: the camera is inside a wall. r11c: camera. r212: edge of the jacket.
-- r328 grey water; r333 white spike; r105 white streak; r100 white patch in the sky behind the trees (stand at -99691 -449 -1371, yaw 101); r308 overlay; r214 water texture; r404.
+- r328 grey water; r333 white spike; r105 white streak; r100 sky: no clouds (TexRender copy not made; the white corner patch is fixed); r308 overlay; r214 water texture; r404.
 - A hole in Leon's nape.
+- Character shape shadows missing (GameCube: projected from Id 4 lights; the port draws foot blobs, as the PS2 data does).
+  Scenery sun shadows: baked for all rooms with a sun (shadowbake.py, 2026-12-20: 39 rooms); sun direction from the PS2
+  data, the GameCube's own shadow light is not on the PS2 disc, so directions can differ from the GameCube.
+  Pop-in: trees appeared at the 18 m cut; r100 draws to 30 m now (2026-12-20, PSP checked).
 - Rooms whose base light changes with the camera use one value (31 rooms, `ps2body.py` lit_amb).
 - Lights that flicker, move or belong to effects do not light rooms and characters (a speed decision).
 - Textures are 128 pixels at most in rooms and on enemies, 256 on Leon, Ashley and in menus.
@@ -33,6 +37,14 @@ Measured on a PSP-2000, 2026-12-19:
 - r10d: the boat's sound after getting off has a fix that nobody has listened to yet.
 - Partner prompts, quick-time prompts and the merchant's buy list need a check.
 - One undrawn display list of 2,048 bytes (key f77c3bc3), source file unknown.
+
+## Fixed 2026-12-20, checked in PPSSPP only
+
+- Ladders: Leon climbed down into the ground (every ladder; PS2 record layout). Opening movie skipped on New Game (GameCube file name).
+- Lit scenery (r100's trunks and all kindid 2 lit models) got no lights: an undefined switch read as code (PSP checked).
+- Fades to black did not show (colour words byte-swapped on the PSP). PPSSPP only.
+- On the PSP: ladders (r101 tower), r100 white sky corner (TexRender corner not cleared), r101 tower walls streaked (texture
+  transposed for baked models; r101 reconverted, 7 more rooms to do).
 
 ## Fixed 2026-12-19, watch for them
 

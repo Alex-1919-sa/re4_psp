@@ -117,6 +117,15 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
     /* texture function MODULATE / RGBA with the colour doubling: the 2x bit shares the register with the texture
      * function, and the fragments' sceGuTexFunc used to clear it, so every TEV-scale-2 model drew at half brightness
      * (dark scenes) */
+    if (model_state_blend == 5) {
+        /* shadowbake.py decal (multiply): the texture alone. Vertex colour x room colour factor drew it at x0.46
+         * over the whole decal (r101, 2026-12-20) */
+        set_double_color(0);
+        ge_lighting_off();
+        sceGuColor(0xFFFFFFFFu);
+        sceGuSendCommandi(201, GU_TCC_RGB << 8 | GU_TFX_REPLACE);
+        return vcol;
+    }
     sceGuSendCommandi(201, GU_TCC_RGBA << 8 | GU_TFX_MODULATE | (ge_double_color == 1 ? 0x10000 : 0));
     if (__builtin_expect(nr_light_probe != 0, 0) && !pal) {
         nr_matrix_probe(m, depth);
@@ -526,6 +535,9 @@ static int nr_draw_run(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4]
     osd_model_tri_count += stat_tris - t0;
     if (nr_dump_tris_frame && stat_frames == nr_dump_tris_frame) {
         nr_dump_tris_log(v, pm, m, idp, stat_tris - t0, pal != 0, bb_far, depth, k);
+    }
+    if (__builtin_expect(nr_popl, 0)) {
+        nr_pop_note(v, pm, m->k2, depth);
     }
     if (scope) {
         glue_scope_end(SCOPE_NATIVE_DRAW);

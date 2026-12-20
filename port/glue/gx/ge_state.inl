@@ -272,12 +272,13 @@ static __attribute__((noinline)) void apply_state_slow(void)
  * is marked stale, so the next draw that goes through apply_state sends its whole state again. */
 /* model_state_depth / model_state_cull: the last nr_model_state (gx/billboards.inl nr_billboard_flush) */
 static int nr_state_native, model_state_blend = -1, model_state_depth, model_state_cull;
-static int model_state_additive; /* the fog colour on the GE is black (additive model part) */
+static int model_state_additive; /* the fog colour on the GE: 1 black (additive model part), 2 white (multiply) */
+static int nr_sbake_off; /* sbakeoff.txt: blend 5 (shadowbake.py decals) leaves the picture as it is (A/B) */
 static void model_state_set_blend(int b)
 {
-    /* trans.cpp blend_mode -> GX type, src, dst */
-    static const signed char bl[5][3] = {{1, 4, 5}, {1, 4, 1}, {1, 1, 1}, {1, 2, 1}, {0, 1, 0}};
-    if (b < 0 || b > 4) {
+    /* trans.cpp blend_mode -> GX type, src, dst; 5 (port only): multiply, dst x src (shadowbake.py decals) */
+    static const signed char bl[6][3] = {{1, 4, 5}, {1, 4, 1}, {1, 1, 1}, {1, 2, 1}, {0, 1, 0}, {1, 2, 0}};
+    if (b < 0 || b > 5) {
         b = 0;
     }
     if (b == model_state_blend) {
@@ -290,6 +291,9 @@ static void model_state_set_blend(int b)
         blend_factor(bl[b][1], 1, &s, &fs);
         blend_factor(bl[b][2], 0, &d, &fd);
         sceGuEnable(GU_BLEND);
+        if (b == 5 && nr_sbake_off) {
+            s = d = GU_FIX, fs = 0, fd = 0xFFFFFF;
+        }
         sceGuBlendFunc(GU_ADD, s, d, fs, fd);
     } else {
         sceGuDisable(GU_BLEND);
@@ -362,11 +366,11 @@ void nr_model_state(int zmode, int cull, int blend)
 }
 void nr_model_blend(int blend)
 {
-    /* additive: fades to black in the fog, as under the PS2's picture filter */
-    int add = blend >= 1 && blend <= 3 && fog_on && projection_type == 0;
+    /* additive: fades to black in the fog, as under the PS2's picture filter; multiply (2): to white, no change */
+    int add = fog_on && projection_type == 0 ? (blend >= 1 && blend <= 3 ? 1 : blend == 5 ? 2 : 0) : 0;
     model_state_set_blend(blend);
     if (add != model_state_additive) {
-        sceGuSendCommandi(207, add ? 0 : fog_color);
+        sceGuSendCommandi(207, add == 1 ? 0 : add == 2 ? 0xFFFFFF : fog_color);
         model_state_additive = add;
         ge_ext_gen += add;
     }

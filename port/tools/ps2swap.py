@@ -458,7 +458,7 @@ def ps2_textures(d, linear=False, transpose=True):
             out.append((w, h, img, None, None))
         else:
             raise ValueError("PS2 texture psm %#x" % psm)
-        if d[o + 6] & 1 and transpose:
+        if d[o + 6] & 1 and (transpose is True or (transpose and i in transpose)):   # transpose: bool or a set of indices
             # 2026-12-18: only for lit models (characters). Baked room models (SMD) sample the texture as stored: transposed
             # back, r214's studded door drew as streaks and its ornate wall as another texture (ps2body.smd_be).
             # 2026-12-05: record byte 6 bit 0 = stored transposed (the PS2 swaps the model's s / t); the decoded UVs are in

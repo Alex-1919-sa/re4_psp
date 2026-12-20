@@ -205,6 +205,47 @@ static NR_COLD void nr_matrix_probe(const NrMesh *m, f32 depth)
         glue_log("\n");
     }
 }
+/* popl.txt: per frame the drawn instances (model key + position); an instance near the screen centre that is drawn
+ * now and not in the frame before (or the reverse) is logged with its depth: pop-in shows as numbers, also on the PSP */
+typedef struct {
+    u32 key, k2;
+    f32 depth;
+} NrPop;
+static NR_COLD void nr_pop_note(const f32 v[3][4], const f32 pm[3][4], u32 k2, f32 depth)
+{
+    static NrPop buf[2][1024];
+    static int n[2], cur;
+    static u32 frame;
+    if (frame != stat_frames) {
+        int p = cur ^ 1;
+        if (n[p] && frame == stat_frames - 1) { /* both frames complete and adjacent */
+            for (int s = 0; s < 2; s++) {
+                NrPop *a = buf[s ? p : cur], *b = buf[s ? cur : p];
+                int na = n[s ? p : cur], nb = n[s ? cur : p];
+                for (int i = 0; i < na; i++) {
+                    int j = 0;
+                    for (; j < nb && b[j].key != a[i].key; j++)
+                        ;
+                    if (j == nb && a[i].k2) {
+                        glue_log("popl f %u %s %08x depth %.0f\n", frame, s ? "out" : "in", a[i].k2, a[i].depth);
+                    }
+                }
+            }
+        }
+        cur ^= 1;
+        n[cur] = 0;
+        frame = stat_frames;
+    }
+    /* view-space centre of the model: near the middle of the picture only (edges = turning, not pop-in) */
+    f32 x = v[0][0] * pm[0][3] + v[0][1] * pm[1][3] + v[0][2] * pm[2][3] + v[0][3],
+        y = v[1][0] * pm[0][3] + v[1][1] * pm[1][3] + v[1][2] * pm[2][3] + v[1][3],
+        z = v[2][0] * pm[0][3] + v[2][1] * pm[1][3] + v[2][2] * pm[2][3] + v[2][3];
+    if (n[cur] < 1024) {
+        int mid = z < -1000.0f && x < -z * 0.4f && -x < -z * 0.4f && y < -z * 0.3f && -y < -z * 0.3f;
+        u32 key = k2 ^ (u32)(s32)pm[0][3] * 73856093u ^ (u32)(s32)pm[1][3] * 19349663u ^ (u32)(s32)pm[2][3] * 83492791u;
+        buf[cur][n[cur]++] = (NrPop){key, mid ? k2 : 0, depth};
+    }
+}
 static NR_COLD void nr_dump_tris_log(const f32 v[3][4], const f32 pm[3][4], const NrMesh *m, u32 idp, u32 tris,
                                      int skin, int bb_far, f32 depth, f32 k)
 {

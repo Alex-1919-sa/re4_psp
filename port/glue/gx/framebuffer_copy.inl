@@ -248,8 +248,34 @@ static int draw_contrast_filter(f32 k, int bias)
 void GXCopyTex(void *dst, u8 clear)
 {
     GX_ENTER();
-    (void)clear;
     int made = copy_make(dst);
+    /* GX clears the copied EFB rectangle. Without the copy, what the game drew there only for it stayed on screen:
+     * TexRender's 128 x 128 particle corner (the white wedge in r100's sky, 2026-12-20) */
+    if (clear && !made && frame_open && efb_copy_src[2] && efb_copy_src[3]) {
+        imm_batch_flush();
+        if (clear_pending) {
+            frame_clear();
+        }
+        int lb = (letterbox_now || letterbox_prev) && !(gx_dbg & 0x100000);
+        f32 sx = (f32)SCR_W / efb_width, sy = lb ? (f32)SCR_H / (efb_height - 111) : (f32)SCR_H / efb_height,
+            yo = lb ? 56.0f : 0.0f;
+        int x0 = (int)(efb_copy_src[0] * sx), x1 = (int)((efb_copy_src[0] + efb_copy_src[2]) * sx + 0.5f),
+            y0 = (int)((efb_copy_src[1] - yo) * sy), y1 = (int)((efb_copy_src[1] + efb_copy_src[3] - yo) * sy + 0.5f);
+        x0 = x0 < 0 ? 0 : x0;
+        y0 = y0 < 0 ? 0 : y0;
+        x1 = x1 > SCR_W ? SCR_W : x1;
+        y1 = y1 > SCR_H ? SCR_H : y1;
+        if (x1 > x0 && y1 > y0) {
+            ge_ext_gen++;
+            sceGuEnable(GU_SCISSOR_TEST);
+            sceGuScissor(x0, y0, x1, y1);
+            sceGuPixelMask(0);
+            sceGuClearColor(clear_color);
+            sceGuClearDepth(clear_depth);
+            sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_FAST_CLEAR_BIT);
+            vp_dirty = 1; /* the game's scissor back at the next draw */
+        }
+    }
     /* a copy not made (depth / intensity formats) overwrites the GameCube buffer: the colour copy is gone. The game's
      * effects share one temp buffer (TmpBuf.cpp): filter03's depth copy came after IdShimmerTrans' colour copy, and its
      * five blur passes drew the frame back over itself, shifted (the r102 ghost) */

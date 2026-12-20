@@ -368,7 +368,7 @@ void Draw_sphere(Vec* pos, f32 r, u32 rgb, int zmode, int zcheck)
             GXSetZMode(0, 3, 0);
         }
     }
-    *(u32*) &c = rgb;
+    *(u32*) &c = GXCOLOR_U32(rgb);
     GXSetChanMatColor(0, c);
     GXSetNumChans(1);
     GXSetChanCtrl(0, 0, 0, 0, 0, 0, 2);
@@ -396,7 +396,7 @@ void Draw_cylinder(Vec* pos, f32 r, f32 h, u32 rgba)
 
     CameraCurrentProjection();
     GXSetZMode(1, 3, 1);
-    *(u32*) &c = rgba;
+    *(u32*) &c = GXCOLOR_U32(rgba);
     GXSetChanMatColor(0, c);
     GXSetNumChans(1);
     GXSetChanCtrl(0, 0, 0, 0, 0, 0, 2);
@@ -425,7 +425,7 @@ void Draw_cylinderMtx(Mtx mtx, Vec* pos, f32 r, f32 h, u32 color)
 
     CameraCurrentProjection();
     GXSetZMode(1, 3, 1);
-    *(u32*) &c = color;
+    *(u32*) &c = GXCOLOR_U32(color);
     GXSetChanMatColor(0, c);
     GXSetNumChans(1);
     GXSetChanCtrl(0, 0, 0, 0, 0, 0, 2);
@@ -477,7 +477,7 @@ void Draw_corn(Vec* pos, Vec* ang, f32 l, f32 r, u32 rgb)
 
     CameraCurrentProjection();
     GXSetZMode(1, 3, 1);
-    *(u32*) &c = rgb;
+    *(u32*) &c = GXCOLOR_U32(rgb);
     GXSetChanMatColor(0, c);
     GXSetNumChans(1);
     GXSetChanCtrl(0, 0, 0, 0, 0, 0, 2);
