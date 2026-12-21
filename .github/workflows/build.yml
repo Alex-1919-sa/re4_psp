@@ -1,0 +1,60 @@
+# On every push to main: build the EBOOT (code only, no game data) and publish release.sh's zip as a GitHub release.
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-main
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: pspdev/pspdev:latest
+    steps:
+      - name: Tools
+        run: apk add --no-cache bash git make python3 py3-numpy py3-scipy zip
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          set -eo pipefail
+          python3 port/tools/build.py -j "$(nproc)"
+          python3 port/tools/link.py
+          make -C port/devtest/edram4
+          make -C port/devtest/mefw
+          cp port/devtest/edram4/edram4.prx port/devtest/mefw/mefw.prx build/
+      - name: Package
+        id: pkg
+        shell: bash
+        run: |
+          set -eo pipefail
+          V="$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
+          port/tools/release.sh "$V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: re4-psp-${{ steps.pkg.outputs.version }}
+          path: build/release/re4-psp-${{ steps.pkg.outputs.version }}.zip
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: re4-psp-${{ needs.build.outputs.version }}
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "v$V" "re4-psp-$V.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "re4-psp $V" --notes "Automatic build of ${GITHUB_SHA::7}. Code only: run build.sh with your own PS2 disc image."
