@@ -73,6 +73,9 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
     } else if (vcol) { /* prelit vertex colours */
         ge_lighting_off();
         set_double_color(dbl);
+        if (nr_light_probe == 3) {
+            dump_lights(pal ? "pvs" : "pv", 0, f, dbl, color, 0);
+        }
     } else {
         int nsel = m->nrm && channel_lighting_on[0] ? lights_select(&m->box) : 0;
         if (nsel && !pal && nr_old_rigid) { /* gxdbg 80000000: the old rigid shortcut (no GE per-vertex lights; device
@@ -87,7 +90,10 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
             /* skinned (characters): no doubling. With it Leon came out 2x the PS2 (r100 frame 1480, PSP and PPSSPP: coat
              * 101 / 54 against the PS2's 49 / 35, without 46 / 25): lit colours saturated, no shading (user 2026-12-20).
              * Rigid lit scenery keeps it: not compared yet */
-            set_double_color(!pal);
+            /* the codec / menu heads (f 2): PCSX2 GS dump of the codec (2026-12-17 snap): Leon's vertex colours floor
+             * 32 / 128 (ambient 15 x 2.1), median ~110, many 255 (2.0). Without the doubling: floor 0.12, cap 1.0 (dark
+             * hair and eyes, flat skin). With it: floor 0.24, cap 2.0. In-game characters (f <= 1) as measured 12-20 */
+            set_double_color(!pal || f > 1.0f);
             set_light_bound(&m->box, pal ? 1.5f : 1.0f); /* skinned: the bind-pose box, grown for the pose */
             {
                 int ar = ambient_colors[0].r + (int)selected_extra_ambient[0],
@@ -114,6 +120,9 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
         } else {
             ge_lighting_off();
             sceGuColor(color_scale(color_scale_ambient(color, ambient_colors[0]), s));
+            if (nr_light_probe == 3) {
+                dump_lights(pal ? "c0s" : "c0", 0, f, dbl, color, 0);
+            }
         }
     }
     if (nr_light_probe == 1) {

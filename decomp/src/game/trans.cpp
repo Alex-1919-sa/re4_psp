@@ -1168,8 +1168,9 @@ void Render()
     re4_bone_wb_flush();   // PSP port: palettes made outside objTrans (me.c) reach RAM before the GE reads them
     GXSetCurrentGXThread();
     // PSP port: the 18 m draw distance (gx/model_renderer.inl W1) was approved for the village. It hit every room with fog: r228's
-    // doorway ended in a fog wall (the game's fog ends at 207 m), r222's cutscene lost geometry. Stage 1 only, no cutscenes.
-    re4_w1_on = (pG->room_id >> 8) == 1 && !StaFlagChk(pG, STA_EVENT);
+    // doorway ended in a fog wall (the game's fog ends at 207 m), r222's cutscene lost geometry. Stage 1 only. Stage 1 cutscenes
+    // too since 2026-12-21: without W1 the opening shot had almost no fog and the unfogged sky drew black (big boss).
+    re4_w1_on = (pG->room_id >> 8) == 1;
     if (SysFlagChk(pG, SYS_SCISSOR_ON)) {
         StaFlagOn(pG, STA_SCISSOR);
         SetScissorState();

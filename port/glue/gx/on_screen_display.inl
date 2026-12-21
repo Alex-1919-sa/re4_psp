@@ -7,6 +7,44 @@ static void mesh_forget(void);
 extern unsigned char *pG; /* game state (global.h GLOBAL_WK) */
 /* the last camera view matrix (gx/screen_filter.inl nr_draw), for the OSD's yaw / pitch */
 static f32 osd_camera[12];
+/* Picture sharpness 0..SHARP_MAX for the output blur (glue_soften), set in the pause menu: Options, Screen Adjust (the
+ * game's brightness slider, option.cpp). 0 = the full half-pixel blur, SHARP_MAX = no blur. Kept in sharp.txt in the
+ * game folder. */
+#define SHARP_MAX 10
+static int sharp_level, sharp_loaded;
+static char menu_label[56]; /* a line for the pause menu (bottom centre); empty: none */
+static void sharp_file(int write)
+{
+    char p[192], c[4];
+    snprintf(p, sizeof p, "%ssharp.txt", glue_root);
+    SceUID f = sceIoOpen(p, write ? PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC : PSP_O_RDONLY, 0777);
+    if (f >= 0) {
+        if (write) {
+            sceIoWrite(f, c, (SceSize)snprintf(c, sizeof c, "%d", sharp_level));
+        } else {
+            int n = sceIoRead(f, c, sizeof c - 1);
+            c[n > 0 ? n : 0] = 0;
+            int v = atoi(c);
+            sharp_level = v < 0 ? 0 : v > SHARP_MAX ? SHARP_MAX : v;
+        }
+        sceIoClose(f);
+    }
+    sharp_loaded = 1;
+}
+/* option.cpp: the slider's value, and left / right on it (step -1 / +1; saved when it changes) */
+int glue_sharpness(int step)
+{
+    if (!sharp_loaded) {
+        sharp_file(0);
+    }
+    int v = sharp_level + step;
+    v = v < 0 ? 0 : v > SHARP_MAX ? SHARP_MAX : v;
+    if (v != sharp_level) {
+        sharp_level = v;
+        sharp_file(1);
+    }
+    return sharp_level;
+}
 static void osd_draw(void)
 {
     ge_ext_gen++; /* nr_model_state: depth / fog / blend no longer known */
@@ -59,14 +97,17 @@ static void osd_draw(void)
         ge0 = osd_ge_us;
         vs0 = glue_vsync_us;
     }
-    int len = (int)strlen(text);
-    if (!len) {
+    /* line 3: menu_label, bottom centre, also with the stats off */
+    const char *line[3] = {osd_on ? text : "", osd_on ? text2 : "", menu_label};
+    int len = (int)strlen(line[0]), len3 = (int)strlen(line[2]);
+    if (!len && !len3) {
         return;
     }
+    const s16 lx = (s16)((SCR_W - len3 * 8) / 2), ly = 226;
     struct V {
         u16 u, v;
         s16 x, y, z;
-    } *v = sceGuGetMemory((u32)(len + 56 + 1) * 2 * sizeof(struct V));
+    } *v = sceGuGetMemory((u32)(3 * 56 + 2) * 2 * sizeof(struct V));
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_ALPHA_TEST);
     sceGuDisable(GU_CULL_FACE);
@@ -79,11 +120,13 @@ static void osd_draw(void)
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     sceGuDisable(GU_TEXTURE_2D);
     sceGuColor(0xA0000000); /* dark band behind the text */
-    int len2 = (int)strlen(text2), lmax = len > len2 ? len : len2;
+    int len2 = (int)strlen(line[1]), lmax = len > len2 ? len : len2;
     v[0] = (struct V){0, 0, 0, 0, 0};
-    v[1] = (struct V){0, 0, (s16)(lmax * 8 + 4), len2 ? 22 : 12, 0};
-    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
-    v += 2;
+    v[1] = (struct V){0, 0, (s16)(len ? lmax * 8 + 4 : 0), len2 ? 22 : 12, 0};
+    v[2] = (struct V){0, 0, (s16)(lx - 4), (s16)(ly - 3), 0};
+    v[3] = (struct V){0, 0, (s16)(len3 ? lx + len3 * 8 + 4 : lx - 4), (s16)(ly + 11), 0};
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 4, 0, v);
+    v += 4;
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(GU_PSM_4444, 0, 0);
     sceGuTexImage(0, 128, 64, 128, font);
@@ -96,16 +139,18 @@ static void osd_draw(void)
     sceGuColor(0xFFFFFFFF);
     int nc = 0;
     /* line 1: fps, tris, CPU, GE, room; line 2: player position, camera yaw / pitch */
-    for (int l = 0; l < 2; l++) {
-        const char *t = l ? text2 : text;
-        for (int i = 0; t[i]; i++, nc++) {
+    for (int l = 0; l < 3; l++) {
+        const char *t = line[l];
+        const s16 x0 = l == 2 ? lx : 2, y0 = l == 2 ? ly : (s16)(2 + l * 10);
+        for (int i = 0; t[i] && i < 55; i++, nc++) {
             int c = (u8)t[i] < 32 || (u8)t[i] > 127 ? '?' : t[i];
             u16 u = (u16)((c - 32) % 16 * 8), w = (u16)((c - 32) / 16 * 8);
-            v[nc * 2] = (struct V){u, w, (s16)(2 + i * 8), (s16)(2 + l * 10), 0};
-            v[nc * 2 + 1] = (struct V){(u16)(u + 8), (u16)(w + 8), (s16)(10 + i * 8), (s16)(10 + l * 10), 0};
+            v[nc * 2] = (struct V){u, w, (s16)(x0 + i * 8), y0, 0};
+            v[nc * 2 + 1] = (struct V){(u16)(u + 8), (u16)(w + 8), (s16)(x0 + 8 + i * 8), (s16)(y0 + 8), 0};
         }
     }
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_TRANSFORM_2D, nc * 2, 0, v);
+    menu_label[0] = 0; /* the menu sets it again every frame it is open */
     shadows_reset();
     mesh_forget();
 }

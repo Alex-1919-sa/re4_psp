@@ -1398,10 +1398,23 @@ void SceDebugDisp(const char* mes, ...)
 }
 
 // Called from title.cpp with an argument (`DebugTrg(1)`): the parameter exists, the body ignores it.
+#ifdef __psp__
+extern "C" int glue_switch_present(const char* name);
+// PSP port test hook: bell.txt next to the EBOOT fires the debug trigger (r101: the church bell event s30 at once).
+int DebugTrg(int no)
+{
+    static int on = -1;
+    if (on < 0) {
+        on = glue_switch_present("bell.txt");
+    }
+    return no == 0 && on;
+}
+#else
 int DebugTrg(int)
 {
     return 0;
 }
+#endif
 
 template <class T>
 // beginEvent(mode) on every live unit of the manager.

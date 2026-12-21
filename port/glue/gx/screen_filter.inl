@@ -83,12 +83,14 @@ void glue_filter(int glow, int rate, int power, int level, int pow, int bias)
     shadows_reset();
     mesh_forget();
 }
+static void glue_warm_late(void); /* framebuffer_copy.inl */
 void GXCopyDisp(void *dst, u8 clear)
 {
     GX_ENTER();
     (void)dst;
     /* the game's GXDrawDone usually closed the frame already: a short list of its own */
-    if (osd_on && !nr_draw_id_on) {
+    glue_warm_late();
+    if ((osd_on || menu_label[0]) && !nr_draw_id_on) {
         frame_begin();
         imm_leave();
         osd_draw();

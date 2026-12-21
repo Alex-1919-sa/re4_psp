@@ -616,6 +616,9 @@ static int me_job_ok(const MeCtl *ctl, const MeJob *j)
     if (j->kind == ME_JOB_OCCL) {
         return me_addr_ok(j->o.dst, OCCL_PYR) && me_addr_ok(j->o.done, 4);
     }
+    if (j->kind == ME_JOB_POSE) {
+        return me_addr_ok(j->pose, sizeof *j->pose) && !((u32)j->pose & 63);
+    }
     if (j->kind == ME_JOB_BONE_PROBE || j->kind == ME_JOB_BLEND_PROBE) {
         return j->bones.count <= 4096 && me_addr_ok(j->bones.words, j->bones.count * sizeof *j->bones.words);
     }
@@ -741,6 +744,25 @@ static int run_pending_jobs(MeCtl *ctl, int max)
                 dcache_writeback(&batch->done, 64);
             } else {
                 ctl->bad++;
+            }
+        } else if (j->kind == ME_JOB_POSE) {
+            /* The one job that calls out of this file: the game's pose code (build.py me_pose: no VFPU, no calls
+             * to CPU code, checked at build time). It reads and writes game memory, so nothing stale may be in this
+             * cache before and nothing dirty after: the whole cache both times. */
+            MePoseBatch *b = j->pose;
+            meCoreDcacheWritebackInvalidateAll();
+            u32 n = b->count;
+            int ok = n <= ME_POSE_MAX;
+            for (u32 i = 0; ok && i < n; i++) {
+                ok = me_addr_ok(b->model[i], 0x400) && !((u32)b->model[i] & 3);
+            }
+            if (ok) {
+                me_MotionPoseBatch(b->model, (int)n);
+                meCoreDcacheWritebackInvalidateAll();
+                __asm__ volatile("sync" ::: "memory");
+                ((volatile MePoseBatch *)((u32)b | 0x40000000u))->done = b->ticket;
+            } else {
+                ctl->bad++; /* the CPU's join times out and poses them */
             }
         } else if (j->kind == ME_JOB_OCCL) {
             dcache_invalidate(j->o.src, OCCL_W * OCCL_H * 4);

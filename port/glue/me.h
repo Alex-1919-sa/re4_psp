@@ -128,8 +128,27 @@ enum {
     ME_JOB_BLEND_PROBE = 4,
     ME_JOB_ROUTE = 5,
     ME_JOB_OT = 6,
-    ME_JOB_SAT = 7
+    ME_JOB_SAT = 7,
+    ME_JOB_POSE = 8
 };
+
+/* enemy pose batch (mepose.txt; decomp motion.cpp MotionPoseFlush): the ME runs the game's own pose code on these models
+ * (me_MotionPoseBatch: build.py's VFPU-free copy, functions prefixed me_) while the CPU poses the others. The ME writes
+ * the models themselves, so the CPU writes its whole cache back before the kick, touches none of them until the job is
+ * done, then drops its lines of every range (model object, parts array). count / model / range: CPU; done: ME. */
+#define ME_POSE_MAX 64
+typedef struct {
+    void *model[ME_POSE_MAX];
+    struct {
+        void *p;
+        u32 n;
+    } range[ME_POSE_MAX * 2];
+    u32 count, ranges, ticket;
+    u32 pad0[13];
+    volatile u32 done; /* ME line */
+    u32 pad1[15];
+} __attribute__((aligned(64))) MePoseBatch;
+void me_MotionPoseBatch(void **model, int n); /* game_all.o: the ME copy of motion.cpp MotionPoseBatch */
 
 typedef struct {
     u32 kind, seq;
@@ -144,6 +163,7 @@ typedef struct {
         MeRouteBatch *route;
         MeOtBatch *ot;
         MeSatBatch *sat;
+        MePoseBatch *pose;
         struct {
             const f32 (*mat)[3][4];
             u32 (*words)[16];

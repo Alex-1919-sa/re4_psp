@@ -24,6 +24,12 @@
 
 #define KEY_START 0x2000
 
+#ifdef __psp__
+// PSP port: the Screen Adjust slider sets the picture sharpness (the output blur), not the brightness. Returns the
+// value 0..10 after `step` (port/glue/gx/on_screen_display.inl).
+extern "C" int glue_sharpness(int step);
+static void hideWideRow();
+#endif
 int top_menu(OptionScreen* o);
 void back_to_top_menu(OptionScreen* o);
 int retry_load_menu(OptionScreen* o);
@@ -706,6 +712,20 @@ int controller_menu(OptionScreen* pOpt)
     return 0;
 }
 
+#ifdef __psp__
+// PSP port: Screen Adjust's WIDESCREEN ON / OFF row (PS2 layout; the GC code never drives it, the PSP is always 16:9):
+// hidden. It is unit 0x0E of the layout (option.dat) and its children: the label, ON, OFF and their underlines.
+static void hideWideRow()
+{
+    ID_UNIT* u = IdSys.m_IdUnit;
+    for (int i = 0; i < IdSys.maxId(); i++, u++) {
+        if (u->be_flag != 0xFF && u->classNo == IDC_OPTION && (u->markNo == 0x0E || u->parentNo == 0x0E)) {
+            u->be_flag &= ~8;
+        }
+    }
+}
+#endif
+
 // Brightness sub menu: left/right change pSys->brightness (and pRK->base_brightness) around DEFAULT
 // within MIN_OFS..MAX_OFS, shows the signed level as digits and slides the marker; cursor 1 = back.
 int brightness_menu(OptionScreen* pOpt)
@@ -745,7 +765,17 @@ int brightness_menu(OptionScreen* pOpt)
             return 0;
         }
     } else {
+#ifdef __psp__
         if (old == 0) {
+            int was = glue_sharpness(0);
+            if (glue_sharpness((Key.rep2 & KEY_RIGHT ? 1 : 0) - (Key.rep2 & KEY_LEFT ? 1 : 0)) != was) {
+                SndCall(0, 0x3B, 0, 0, 0, 0);
+            }
+        }
+        if (0) {
+#else
+        if (old == 0) {
+#endif
             u8 bright = pSys->brightness;
             int n;
 
@@ -792,13 +822,22 @@ int brightness_menu(OptionScreen* pOpt)
             }
         }
     }
+#ifdef __psp__
+    level = glue_sharpness(0);
+    hideWideRow();
+#else
     level = pSys->brightness - DEFAULT;
+#endif
     base = IdSys.unitPtr(8, IDC_OPTION);
     if (old != pOpt->_rno2) {
         IdSys.setTime(base, 0);
     }
     digits = (int) fabsf((f32) level);
+#ifdef __psp__
+    if (1) {  // sharpness has no sign
+#else
     if (level == 0) {
+#endif
         IdSys.unitPtr(4, IDC_OPTION)->be_flag &= ~8;
         IdSys.unitPtr(5, IDC_OPTION)->be_flag &= ~8;
     } else if (level > 0) {
@@ -837,7 +876,11 @@ int brightness_menu(OptionScreen* pOpt)
     }
     a = IdSys.unitPtr(9, IDC_OPTION)->pos0;
     b = IdSys.unitPtr(0x10, IDC_OPTION)->pos0;
+#ifdef __psp__
+    rate = (f32) level / 10.0f;
+#else
     rate = (f32) (pSys->brightness - (DEFAULT + MIN_OFS)) / (f32) (MAX_OFS - MIN_OFS);
+#endif
     PSVECSubtract(&b, &a, &c);
     PSVECScale(&c, &c, rate);
     PSVECAdd(&a, &c, &IdSys.unitPtr(1, IDC_OPTION)->pos0);

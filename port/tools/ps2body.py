@@ -81,6 +81,27 @@ def emi_be(b):
     return bytes(out) + bytes(8)
 
 
+def sharpness_label(b, otpl, i):
+    """PSP port (big boss, 2026-12-21): option.dat's Screen Adjust slider sets the picture sharpness. Its label texture
+    (pack texture 4, "BRIGHTNESS ADJUST", 128 x 16) becomes "SHARPNESS", cut from the game's own letters: S H A R and
+    NESS of texture 4, P of "CONTROLLER SETUP" (texture 3), centred. None for every other texture and pack."""
+    if i != 4:
+        return None
+    u = lambda o: struct.unpack_from("<I", b, o)[0]
+    tex = {k: ps2swap.ps2_textures(bytes(b[otpl + u(otpl + 4 + 4 * k):]))[0] for k in (3, 4)}
+    w, h = tex[4][0], tex[4][1]
+    if (w, h) != (128, 16) or tex[3][:2] != (128, 16):
+        return None                              # the other pack (the background, 6 textures)
+    cuts = [(4, 68, 75), (4, 29, 37), (4, 80, 87), (4, 9, 16), (3, 115, 123), (4, 45, 75)]   # S H A R P NESS (columns)
+    cols = [[tex[k][2][y * w + x] for y in range(h)] for k, a, z in cuts for x in range(a, z)]
+    img = [[0, 0, 0, 0] for _ in range(w * h)]
+    left = (w - len(cols)) // 2
+    for x, c in enumerate(cols):
+        for y in range(h):
+            img[y * w + left + x] = list(c[y])
+    return [(w, h, img, None, None)]
+
+
 def eff_be(b):
     """PS2 EFF (IdTexData version 0xB, LE; conv.tex_pack / efm_tables layout) -> GC EFF (BE), 2026-12-04. The PS2 TPLs
     (TPL table at 0x18) and the EFM models / TPLs (EffEfmEnt at the 0x2C table) change size: each is converted
@@ -97,7 +118,8 @@ def eff_be(b):
             for i in range(k):
                 o = u(otpl + 4 + 4 * i)
                 if o:
-                    t = ps2swap.gc_tpl(bytes(b[otpl + o:]), soft_t4=True)
+                    texs = sharpness_label(b, otpl, i) if NAME[0] == "option.dat" else None
+                    t = ps2swap.gc_tpl(bytes(b[otpl + o:]), soft_t4=True, texs=texs)
                     a32()
                     struct.pack_into("<I", d, otpl + 4 + 4 * i, len(d) - otpl)
                     d += t

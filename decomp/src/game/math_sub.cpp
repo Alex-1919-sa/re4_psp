@@ -361,6 +361,10 @@ static __attribute__((noinline, cold)) void verifyRotMatrix(Mtx m, Vec* angle, V
 
 void TransformMatrix(Mtx m, Vec* angle, Vec* pos, Vec* scale)
 {
+#ifdef RE4_ME_POSE   // the ME copy (build.py me_pose): no VFPU
+    transformReference(m, angle, pos, scale);
+    return;
+#endif
     if (glue_rot_vfpu == 1) {
         rotMatrixVfpu(m, angle, pos, scale);
     } else if (glue_rot_vfpu == 2) {

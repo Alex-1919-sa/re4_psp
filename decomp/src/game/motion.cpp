@@ -482,6 +482,7 @@ static void motionPose(cModel* pEm, int advB)
 
     pEm->partsMatCalc();
     pEm->Motion.Mot_attr &= ~0x2000;
+#ifndef RE4_ME_POSE   // the ME copy (build.py me_pose): MotionPoseFlush keeps blend / hokan models on the CPU
     if (pEm->pMotionB != 0) {
         pEm->pMotionB->Mot_flag |= 0x08000000;
         rate = pEm->pMotionB->Brate;
@@ -544,6 +545,7 @@ static void motionPose(cModel* pEm, int advB)
             }
         }
     }
+#endif
     {
         Mtx tmp;
         Mtx save;
@@ -580,6 +582,10 @@ static void motionPose(cModel* pEm, int advB)
                 }
             }
         }
+#ifdef RE4_ME_POSE
+        pEm->partsWorldCalc();
+    }
+#else
         if (!glue_hokan_scale_only || !pEm->Motion.Hokan_cnt || !prepareHokanScales(pEm)) {
             pEm->partsWorldCalc();
         } else {
@@ -590,6 +596,7 @@ static void motionPose(cModel* pEm, int advB)
         MotionHokan(pEm, &pEm->Motion);
         pEm->partsWorldCalc();
     }
+#endif
     if (pEm->pDblJnt != 0) {
         int n = *(s32*) pEm->pDblJnt;
         u16* tbl = pEm->pDblJnt + 2;
@@ -662,7 +669,19 @@ static void motionPose(cModel* pEm, int advB)
             }
         }
     }
+#ifndef RE4_ME_POSE
     if (glue_hokan_verify) re4HashMotionPose(pEm);
+#endif
+}
+
+// PSP port: the pose batch the Media Engine runs (glue me_task.c ME_JOB_POSE). build.py compiles this file a second
+// time with RE4_ME_POSE and prefixes its functions with me_ (no VFPU, no calls into the CPU's code): me_MotionPoseBatch.
+extern "C" void MotionPoseBatch(cModel** m, int n)
+{
+    for (int i = 0; i < n; i++) {
+        m[i]->Motion.Mot_flag = (m[i]->Motion.Mot_flag & ~0x00100000) | 0x00800000;
+        motionPose(m[i], 0);
+    }
 }
 
 // PSP port: a model whose pose was skipped this frame (Mot_flag 0x00100000) is needed after all (now on
@@ -688,19 +707,135 @@ int motion_defer_open;   // set by EmMgr.move around its enemy loop: only those 
 
 // PSP port: the deferred enemy poses (MotionMove, r2off 0x10000000), one batch after EmMgr.move. A model
 // posed late in between (MotionPoseNow: shadow, came on screen) has the skip flag cleared and is not posed twice.
+// mepose.txt (glue me.c): the Media Engine poses about half of them at the same time. The two processors share no
+// cache, so the ME only gets models that are plain (no blend motion, no hokan, parts in one array, root on the model)
+// and whose memory shares no 64-byte cache line with a model the CPU poses meanwhile. A model whose root hangs on
+// another model waits until the ME is done (its parent may be an ME model).
+#ifndef RE4_ME_POSE
+extern "C" {
+int me_pose_open(void);                                            // 1: the ME takes poses this frame
+void me_pose_add(void* model, u32 modelBytes, void* parts, u32 partsBytes);
+int me_pose_kick(void);                                            // 1: the ME runs them
+int me_pose_join(void);                                            // 1: posed; 0: the ME is dead, pose them here
+void me_pose_count(int me, int cpu, int blend, int hokan, int layout, int line);
+}
+bool re4ParentFirstPose(cModel* model);   // model.cpp
+
+static void poseDeferred(cModel* m)
+{
+    if (m->Motion.Mot_flag & 0x00100000) {
+        m->Motion.Mot_flag = (m->Motion.Mot_flag & ~0x00100000) | 0x00800000;
+        ++glue_pose_full;
+        motionPose(m, 0);
+    }
+}
+
+// 1 when a's and b's memory (model object, parts array) touch the same cache line
+static int poseLinesMeet(cModel* a, cModel* b)
+{
+    u32 lo[2][2], hi[2][2];
+    cModel* m[2] = {a, b};
+    for (int k = 0; k < 2; k++) {
+        lo[k][0] = (u32) m[k] >> 6;
+        hi[k][0] = ((u32) m[k] + sizeof(cModel) - 1) >> 6;
+        lo[k][1] = (u32) m[k]->pList >> 6;
+        hi[k][1] = ((u32) m[k]->pList + m[k]->nParts * sizeof(cParts) - 1) >> 6;
+    }
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 2; j++) {
+            if (lo[0][i] <= hi[1][j] && lo[1][j] <= hi[0][i]) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 void MotionPoseFlush()
 {
-    for (int i = 0; i < motion_defer_n; i++) {
-        cModel* m = motion_defer[i];
-        if (m->Motion.Mot_flag & 0x00100000) {
-            m->Motion.Mot_flag = (m->Motion.Mot_flag & ~0x00100000) | 0x00800000;
-            ++glue_pose_full;
-            motionPose(m, 0);
+    // 0 CPU now, 1 ME, 2 CPU after the ME
+    u8 who[MOTION_DEFER_MAX];
+    int n = motion_defer_n, nme = 0, i, j;
+    int cnt[6] = {0, 0, 0, 0, 0, 0};
+
+    for (i = 0; i < n; i++) {
+        who[i] = 0;
+    }
+    if (n >= 2 && !(re4_r2off & 0x40000000) && me_pose_open()) {
+        u32 meParts = 0, cpuParts = 0;
+        for (i = 0; i < n; i++) {
+            cModel* m = motion_defer[i];
+            if (!(m->Motion.Mot_flag & 0x00100000)) {
+                continue;
+            }
+            if (!VALID_PTR(m->pList) || m->pList->pParent != m) {
+                who[i] = 2;
+            } else if (m->pMotionB != 0) {
+                cnt[2]++;
+            } else if (m->Motion.Hokan_cnt != 0) {
+                cnt[3]++;
+            } else if (m->nParts > 64 || !re4ParentFirstPose(m)) {
+                cnt[4]++;
+            } else if (meParts * 3 <= cpuParts) {   // the ME is the slower one (no VFPU, cold cache): a quarter (dev_mp_me: half made the CPU wait 0.2 ms)
+                who[i] = 1;
+                meParts += m->nParts;
+                continue;
+            }
+            cpuParts += m->nParts;
         }
+        for (i = 0; i < n; i++) {
+            for (j = 0; who[i] == 1 && j < n; j++) {
+                if (who[j] != 1 && j != i && poseLinesMeet(motion_defer[i], motion_defer[j])) {
+                    who[i] = 0;
+                    cnt[5]++;
+                }
+            }
+        }
+        for (i = 0; i < n; i++) {
+            if (who[i] == 1) {
+                cModel* m = motion_defer[i];
+                me_pose_add(m, sizeof(cModel), m->pList, m->nParts * sizeof(cParts));
+                nme++;
+            }
+        }
+        if (nme && !me_pose_kick()) {
+            nme = 0;
+            for (i = 0; i < n; i++) {
+                who[i] = 0;
+            }
+        }
+    }
+    for (i = 0; i < n; i++) {
+        if (who[i] == 0) {
+            poseDeferred(motion_defer[i]);
+            cnt[1]++;
+        }
+    }
+    if (nme) {
+        if (me_pose_join()) {
+            glue_pose_full += nme;
+            cnt[0] = nme;
+        } else {
+            for (i = 0; i < n; i++) {
+                if (who[i] == 1) {
+                    poseDeferred(motion_defer[i]);
+                }
+            }
+        }
+    }
+    for (i = 0; i < n; i++) {
+        if (who[i] == 2) {
+            poseDeferred(motion_defer[i]);
+            cnt[1]++;
+        }
+    }
+    if (n) {
+        me_pose_count(cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5]);
     }
     motion_defer_n = 0;
     motion_defer_open = 0;
 }
+#endif
 
 // PSP port (frame plan A4, enemy bone LOD): a village Ganado (em15) more than 8 m from the camera skips the
 // key decode of its 10 face / spur bones (head children 27-33, 6, 12, 26). They keep their last local pose; their world

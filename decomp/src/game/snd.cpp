@@ -24,6 +24,9 @@
 #include "esp.h"
 
 extern "C" void ADXT_SetOutputMono(int sw);   // lib/adx_tlk.c (the CRI headers are not in include/)
+#ifdef __psp__
+extern "C" int glue_switch_present(const char* name);   // port/glue: 1 when the switch file exists
+#endif
 void* GetDataExt(void* arc, const char* tag, int no);
 
 
@@ -739,6 +742,18 @@ u32 SndCall(u16 blk, u16 no, Vec* pos, int id, int vol, cUnit* obj)
     int ok = 1;
     int i;
 
+#ifdef __psp__
+    {   // PSP port: selog.txt next to the EBOOT logs every SE request (block, number, caller) to find stray sounds
+        static int on = -1;
+        if (on < 0) {
+            on = glue_switch_present("selog.txt");
+        }
+        if (on) {
+            OSReport("se: blk %d no %d id %d vol %x obj %p from %p room r%03x\n", blk, no, id, vol, obj,
+                     __builtin_return_address(0), pG->room_id);
+        }
+    }
+#endif
     if (DbgFlagChk(pG, DBG_SE_STOP)) {
         return 0;
     }

@@ -370,7 +370,7 @@ void EmListWaitDelete()
 // rebalancer parks the extras: a parked Ganado is alive (scripts, kill counts, SceCountEmAlive unchanged) but
 // skips emMove, is not drawn (be_flag 0x2) and has no body / hit volume (atari 0x200). Park only off-screen,
 // farther than 10 m, not attacking / damaged, never event (0x400 / 0x800) enemies; unpark when a slot frees,
-// off-screen first (fallback after 5 s). Events unpark everyone. enemyoff.txt bit0: off (old path).
+// off-screen first (fallback after 5 s). Events unpark everyone. Off by default (EMCAP_OFF below).
 #include "main_sub.h"
 #include "math_sub_decl.h"
 #include "flag_rsf.h"
@@ -379,6 +379,9 @@ extern "C" u32 re4_enemyoff;
 extern "C" void glue_log(const char*, ...);
 
 #define EMCAP_N 6       // active Ganados
+// The cap is off since 2026-12-21 (big boss: every enemy of the room is active; enemies hidden behind scenery are
+// culled at draw time instead, glue occl.c). enemyoff.txt bit 0x10: the cap again (A/B).
+#define EMCAP_OFF (!(re4_enemyoff & 0x10))
 #define EMCAP_SLOTS 256
 static u32 emcap_guid[EMCAP_SLOTS];   // guid + 1 of the parked work in that pool slot, 0 = not parked
 static u8 emcap_save[EMCAP_SLOTS];    // bit0: be_flag 0x2 was set, bit1: atari 0x200 was set
@@ -513,7 +516,7 @@ void EmCapMove()
 
             em->l_pl = dx * dx + dz * dz;   // emMove does not run for it
             emcap_parked++;
-            if (event || (re4_enemyoff & 1)) {
+            if (event || EMCAP_OFF) {
                 EmCapUnpark(em, i);
                 active++;
             }
@@ -535,7 +538,7 @@ void EmCapMove()
     emcap_frames++;
     if (emcap_frames >= 120) {
         glue_log("em: cap %d active %u parked %u /120f, attacks %u hits %u deaths %u parks %u unparks %u life lost %u rsf %08x\n",
-                 (re4_enemyoff & 1) ? 0 : EMCAP_N, emcap_active, emcap_parked, emcap_attacks, emcap_hits, emcap_deaths,
+                 EMCAP_OFF ? 0 : EMCAP_N, emcap_active, emcap_parked, emcap_attacks, emcap_hits, emcap_deaths,
                  emcap_parks, emcap_unparks, emcap_lost,
                  // r120 has no save record (crash on the PSP)
                  RoomData.getRoomSavePtr(G_ROOM_ID) ? RsfFlags(G_ROOM_ID)[0] : 0);
@@ -563,7 +566,7 @@ void EmCapMove()
             }
         }
     }
-    if (event || (re4_enemyoff & 1) || pG->Frame_cnt % 15 != 0) {
+    if (event || EMCAP_OFF || pG->Frame_cnt % 15 != 0) {
         return;
     }
     if (active > EMCAP_N) {

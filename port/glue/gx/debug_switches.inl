@@ -248,7 +248,7 @@ int glue_dbg_flags(void)
         if (glue_switch_text("enemyoff.txt", v, sizeof v)) {
             re4_enemyoff = strtoul(v, 0, 16);
         }
-        glue_log("gx: enemyoff %08x (E1 Ganado cap: bit0 = cap off, bit1 = test kills)\n", re4_enemyoff);
+        glue_log("gx: enemyoff %08x (E1 Ganado cap: off by default, bit4 = cap on; bit1 = test kills)\n", re4_enemyoff);
     }
     {
         char v[16] = {0};

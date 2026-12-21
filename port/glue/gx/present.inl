@@ -74,6 +74,11 @@ void glue_gx_present(void)
             }
         }
     }
+    extern int glue_fog_probe;
+    if (glue_fog_probe && stat_frames % 10 == 0 && stat_frames < 900) { /* fogprobe.txt: early frames, finer */
+        glue_log("fogf: frame %u ", stat_frames);
+        { void glue_fog_report(void); glue_fog_report(); }
+    }
     if (stat_frames % 120 == 0) {
         static u32 t_last;
         if (ge_cycle) {

@@ -686,6 +686,31 @@ def mdt(d, base, size):
         text = 8 + 4 * cnt
         sw16(d, o + text, (e - b - text) // 2)
     sw32(d, base, 1 + n)
+    if O == "<":                                # little-endian now (the PSP's order): the port's text changes
+        mes_replace(d, base, size)
+
+
+def mes_codes(text):
+    """English message codes (core font): a-z = ASCII + 0x60, A-Z = ASCII + 0x66, space 0x80, '.' 0x95, newline 3"""
+    sp = {" ": 0x80, ".": 0x95, "\n": 3}
+    return [sp[c] if c in sp else ord(c) + (0x60 if c.islower() else 0x66) for c in text]
+
+
+# PSP port (big boss, 2026-12-21): Screen Adjust's slider sets the picture sharpness; its help line says so. The new
+# text is written over the old (it is shorter), ending with the same 8 1.
+MES_REPLACE = [("Adjust the brightness of your monitor by \nmoving the left analog stick left or right.",
+                "Adjust the sharpness of the picture by \nmoving the left analog stick left or right.")]
+
+
+def mes_replace(d, base, size):
+    """MES_REPLACE in a little-endian MDT (after mdt): each old text found once is overwritten in place"""
+    for old, new in MES_REPLACE:
+        o, n = mes_codes(old), mes_codes(new)
+        assert len(n) <= len(o)
+        pat = struct.pack("<%dH" % len(o), *o)
+        at = d.find(pat, base, base + size)
+        if at >= 0:
+            d[at:at + 2 * (len(n) + 2)] = struct.pack("<%dH" % (len(n) + 2), *n, 8, 1)
 
 
 def smd(d, base, size):
@@ -1660,43 +1685,97 @@ def ps2_run(disc, out, only):
     print("conv: --ps2: %d files written -> %s; ps2swap %s" % (done, out, ps2swap.STATS))
 
 
-def run_jobs(disc, a):
-    """-j N (2026-12-04): the selected files, largest first, dealt to N child conv.py runs (-j 1, exact --only lists).
-    Files are independent here (sidecars per file, gedup.py merges); --snd / --ps2 / --bgm stay one process."""
-    import glob, subprocess, tempfile, time
-    paths = [p for p in disc.files if (not a.only or any(fnmatch.fnmatch(p, o) for o in a.only.split(",")))
-             and (not a.ge_only or os.path.exists(os.path.join(ROOT, "build", "disc", p) + ".ge"))]
-    paths.sort(key=lambda p: -disc.files[p][1])
-    n = max(1, min(a.jobs, len(paths)))
-    load, shards = [0] * n, [[] for _ in range(n)]
-    for p in paths:                              # greedy: next file to the least loaded job
-        k = load.index(min(load))
-        shards[k].append(p)
-        load[k] += disc.files[p][1] + (1 << 22 if p.endswith((".das", ".drs")) else 0)   # rooms cost more than their bytes
-    base = [sys.executable, os.path.abspath(__file__), a.image, "--out", a.out, "-j", "1"]
-    base += ["--strip"] * a.strip + ["--keep-snd"] * a.keep_snd + (["--snd-map", a.snd_map] if a.snd_map else [])
-    t0, logs, procs = time.time(), [], []
-    for sh in shards:
-        if sh:
-            logs.append(tempfile.TemporaryFile("w+"))
-            procs.append(subprocess.Popen(base + ["--only", ",".join(glob.escape(p) for p in sh)], stdout=logs[-1], stderr=subprocess.STDOUT))
-    print("conv: %d files over %d jobs" % (len(paths), len(procs)), flush=True)
-    while any(pr.poll() is None for pr in procs):  # progress every 30 s: the files written since the start
+_STAT_DICTS = ("STATS", "STATS_GATE", "BAKE_STATS")   # gemodel counters a worker hands back per file
+
+
+def open_disc(image):
+    if image == "ps2":                           # the PS2 disc alone (ps2body.Ps2Disc; maintainer 2026-12-04)
+        import ps2body
+        PS2_T4[0] = True
+        return ps2body.Ps2Disc()
+    return Disc(image)
+
+
+def convert_one(disc, path, out, image, MAP):
+    """One file as main() converts it (sound nest hooks per file); returns the files written."""
+    global CUR_PATH
+    CUR_PATH = path
+    keep = any(p == path for p, _, _ in MAP)
+    KEEP_SND[0] = keep
+    if keep:
+        import sndconv
+        NEST_HOOK[0] = lambda buf, nofs, n, path=path: sndconv.nest_in_place(buf, nofs, n, path, MAP)
+    else:
+        NEST_HOOK[0] = None
+    if image == "ps2":                           # PS2 sound banks come as final nests (ps2snd.py): header to LE only
+        import ps2snd
+        KEEP_SND[0], NEST_HOOK[0] = True, lambda buf, nofs, n: ps2snd.nest_hook(buf, nofs, n)
+    try:
+        return convert_path(disc, path, out)
+    finally:
+        KEEP_SND[0] = False
+        NEST_HOOK[0] = None
+
+
+_W = {}
+
+
+def _job_init(image, out, strip, MAP):
+    _W.update(disc=open_disc(image), out=out, image=image, MAP=MAP)
+    STRIP[0] = strip
+
+
+def _job(path):
+    """worker: one file; its log lines and the gemodel counters it added go back to the parent"""
+    import contextlib, io
+    before = {n: dict(getattr(gemodel, n)) for n in _STAT_DICTS}
+    strip0, zones0 = dict(STRIP_STATS), set(gemodel.ZONES)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
         try:
-            next(pr for pr in procs if pr.poll() is None).wait(30)
-        except subprocess.TimeoutExpired:
-            outs = [os.path.join(a.out, p) for p in paths]
-            print("conv: %d of %d files, %d min" % (sum(os.path.exists(o) and os.path.getmtime(o) >= t0 for o in outs), len(paths), (time.time() - t0) / 60), flush=True)
-    rc = 0
-    for k, (pr, log) in enumerate(zip(procs, logs)):
-        log.seek(0)
-        sys.stdout.write("".join("[%d] %s\n" % (k, ln) for ln in log.read().splitlines()))
-        rc |= pr.returncode
-    return rc
+            done = convert_one(_W["disc"], path, _W["out"], _W["image"], _W["MAP"])
+        except Exception as e:                   # one bad file must not take the pool down; the parent fails the run
+            print("conv: %s: FAILED %r" % (path, e))
+            done = -1
+    delta = {n: {k: v - before[n].get(k, 0) for k, v in getattr(gemodel, n).items()} for n in _STAT_DICTS}
+    delta["STRIP_STATS"] = {k: v - strip0[k] for k, v in STRIP_STATS.items()}
+    return path, done, buf.getvalue(), delta, {z: gemodel.ZONES[z] for z in set(gemodel.ZONES) - zones0}
+
+
+def run_jobs(disc, a, MAP):
+    """-j N: every selected file is one task in a pool of N worker processes, largest first, each worker taking the next
+    file when it is free (2026-12-21, big boss: faster conversion; the fixed per-process lists of 2026-12-04 left cores
+    idle while the last list ran). Files are independent (sidecars per file, gedup.py merges). Returns the files written."""
+    from concurrent.futures import ProcessPoolExecutor
+    import time
+    paths = [p for p in disc.files if (not a.only or any(fnmatch.fnmatch(p, o) for o in a.only.split(",")))
+             and (not a.ge_only or os.path.exists(os.path.join(a.out, p) + ".ge"))]
+    # rooms cost more than their bytes
+    paths.sort(key=lambda p: -(disc.files[p][1] + (1 << 22 if p.endswith((".das", ".drs")) else 0)))
+    n = max(1, min(a.jobs, len(paths)))
+    t0, done, failed, last = time.time(), 0, [], 0.0
+    print("conv: %d files over %d workers" % (len(paths), n), flush=True)
+    with ProcessPoolExecutor(n, initializer=_job_init, initargs=(a.image, a.out, a.strip, MAP)) as pool:
+        for k, (path, d, log, delta, zones) in enumerate(pool.map(_job, paths)):
+            sys.stdout.write(log)
+            if d < 0:
+                failed.append(path)
+                continue
+            done += d
+            for name, dd in delta.items():
+                tgt = STRIP_STATS if name == "STRIP_STATS" else getattr(gemodel, name)
+                for key, v in dd.items():
+                    tgt[key] = tgt.get(key, 0) + v
+            gemodel.ZONES.update(zones)
+            if time.time() - last > 30:          # progress every 30 s
+                last = time.time()
+                print("conv: %d of %d files, %d min" % (k + 1, len(paths), (last - t0) / 60), flush=True)
+    if failed:
+        raise SystemExit("conv: %d files failed: %s" % (len(failed), " ".join(failed)))
+    return done
 
 
 def main():
-    global CUR_PATH
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
     ap.add_argument("extra", nargs="*", help="--snd only: more disc images (dedupe across all of them)")
@@ -1712,12 +1791,7 @@ def main():
     ap.add_argument("--ps2", action="store_true", help="models and textures of every .das / .drs from the PS2 BIO4DAT.AFS (ps2swap.py); default --out build/disc_ps2")
     ap.add_argument("--bgm", action="store_true", help="only the music streams: bgm/bio4bgm.sbb + bio4evt.sbb -> bgm/NAME_sNNN.at3 + bgm/index.tsv (sndconv.py; needs cc, ffmpeg, atracdenc)")
     a = ap.parse_args()
-    if a.image == "ps2":                         # the PS2 disc alone (ps2body.Ps2Disc; maintainer 2026-12-04)
-        import ps2body
-        disc = ps2body.Ps2Disc()
-        PS2_T4[0] = True
-    else:
-        disc = Disc(a.image)
+    disc = open_disc(a.image)
     STRIP[0] = a.strip
     if a.bgm:
         import sndconv
@@ -1729,29 +1803,20 @@ def main():
     if a.snd:
         snd_run([disc] + [Disc(x) for x in a.extra], a.out)
         return
-    if a.jobs > 1 and not a.tags:
-        return run_jobs(disc, a)
-    done, MAP = 0, {}
+    MAP = {}
     if a.keep_snd:                               # sound nests as the --snd run left them in --out (like ps2_run)
         import sndconv
         sndconv.load_map([Disc(x) for x in a.snd_map.split(",")] if a.snd_map else [disc], a.out, MAP)   # the nests as --out has them
-    for path in sorted(disc.files):
-        if a.only and not any(fnmatch.fnmatch(path, o) for o in a.only.split(",")):   # comma-separated globs
-            continue
-        if a.ge_only and not os.path.exists(os.path.join(a.out, path) + ".ge"):
-            continue
-        CUR_PATH = path
-        keep = any(p == path for p, _, _ in MAP)
-        KEEP_SND[0] = keep
-        NEST_HOOK[0] = (lambda buf, nofs, n, path=path: sndconv.nest_in_place(buf, nofs, n, path, MAP)) if keep else None
-        if a.image == "ps2":                     # PS2 sound banks come as final nests (ps2snd.py): header to LE only
-            import ps2snd
-            KEEP_SND[0], NEST_HOOK[0] = True, lambda buf, nofs, n: ps2snd.nest_hook(buf, nofs, n)
-        try:
-            done += convert_path(disc, path, a.out)
-        finally:
-            KEEP_SND[0] = False
-            NEST_HOOK[0] = None
+    if a.jobs > 1 and not a.tags:
+        done = run_jobs(disc, a, MAP)
+    else:
+        done = 0
+        for path in sorted(disc.files):
+            if a.only and not any(fnmatch.fnmatch(path, o) for o in a.only.split(",")):   # comma-separated globs
+                continue
+            if a.ge_only and not os.path.exists(os.path.join(a.out, path) + ".ge"):
+                continue
+            done += convert_one(disc, path, a.out, a.image, MAP)
     print("conv: %s, %d files converted -> %s" % (disc.id, done, a.out))
     if STRIP[0]:
         print("conv: strip: %(models)d models, %(bytes)d bytes cut; models by reason kept:" % STRIP_STATS, gemodel.STRIP_WHY)

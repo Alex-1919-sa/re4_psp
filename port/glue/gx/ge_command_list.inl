@@ -285,6 +285,15 @@ void glue_ge_hang_dump(void)
     const volatile u32 *glue_ge_hw(void), *h = glue_ge_hw();
     if (h) {
         glue_log("hang: GE pc %08x stall %08x ret %08x %08x ctrl %08x\n", h[0], h[1], h[2], h[3], h[4]);
+        /* the commands before each return address and at the pc (uncached: what the GE read) */
+        for (int k = 0; k < 4; k++) {
+            u32 a = (k == 3 ? h[0] : h[k == 0 ? 2 : k == 1 ? 3 : 0] - (k == 2 ? 0x40 : 0x20)) & 0x0FFFFFFCu;
+            if (a >= 0x08800000u && a < 0x0BFFFF00u) {
+                const volatile u32 *w = (const volatile u32 *)(a | 0x40000000u);
+                glue_log("hang: list at %08x: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x\n", (unsigned)a, w[0], w[1],
+                         w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
+            }
+        }
     }
     PspGeStack sk;
     int nsk = sceGeGetStack(-1, 0);

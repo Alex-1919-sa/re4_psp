@@ -1,18 +1,22 @@
 /* Runtime occlusion culling: GE depth pass from the predicted next camera, ME depth pyramid, CPU box test.
  *
- * Frame N, at the head of its GE list (occl_pass, gx.c frame_begin, before the clear): the room's occluders
+ * Frame N, at the END of its GE list (occl_pass, gx frame_end; the next frame's clear wipes the target): on the PSP
+ * the GE runs past the released stall address after a block transfer (the map freeze, devlog 2026-12-19), and at the
+ * list head it then executed commands the CPU had not written yet: garbage triangles, GE hang at the first village
+ * frame (dev_e_new, 2026-12-21). At the end everything behind the two copies is final. The room's occluders
  * (disc/occl/rNNN.occ, port/tools/occl.py: big opaque triangles, cutout parts left out) drawn into a 128 x 64 8888
  * target inside the main depth buffer (the frame's clear wipes it afterwards), from the camera predicted for frame N+1
  * (eye extrapolated from the last two frames, a 30 % wider field of view), with fog-encoded depth: vertex colour black,
  * fog white from 0 to `far`, so red = 255 x view depth / far (device probe: exact). The GE copies the target
- * to main RAM, then a stamp word. At the end of frame N (occl_frame_end, gx.c kick_end) the ME builds a max pyramid of
- * the map when the stamp is there. Frame N+1's ModelTrans (trans.cpp) asks re4_occl_hidden with the character's exact
+ * to main RAM, then a stamp word. At the start of frame N+1 (occl_frame_end, gx frame_begin, after the wait for the
+ * GE) the ME builds a max pyramid of the map when the stamp is there. Frame N+1's ModelTrans (trans.cpp) asks re4_occl_hidden with the character's exact
  * position: hidden when, inside the screen rectangle of its box (+ 1 pixel) in the predicted view, every occluder pixel
  * is at least 2 steps nearer than the box's nearest point.
  * Conservative: no map, a room change, a box not wholly inside the map, near the camera or past `far`, or an eye error
  * over OCCL_EYE_MAX -> visible. The eye error also grows the box (2 x error + 50 mm): a heuristic, checked in dry runs.
  * View rotation does not change what is occluded (only what is in the map), so only the eye is predicted.
- * Off by default (the village hides <= 2 of 50 characters, ceiling test). occl.txt in the game folder: on.
+ * Off by default (big boss, 2026-12-21: with the Ganado cap off it cost 3-4 ms on the PSP and hid 1-3 characters a
+ * frame, docs/performance.md). occl.txt in the game folder: on.
  * occldry.txt: computed, everything drawn (trisdump logs `pvs 1` on hidden draws). */
 #include <pspgu.h>
 #include <pspgum.h>
@@ -97,8 +101,8 @@ static void occl_load(int room)
         occluder_file = b;
         occluder_header = (OcclHead *)b;
         sceKernelDcacheWritebackRange(b, n);
-        glue_log("occl: r%03x %u tris, %u verts, far %.0f m, %d KB\n", room & 0xFFF, occluder_header->ni / 3,
-                 occluder_header->nv, occluder_header->far / 1000.0f, n >> 10);
+        glue_log("occl: r%03x %u tris, %u verts, far %.0f m, %d KB at %p\n", room & 0xFFF, occluder_header->ni / 3,
+                 occluder_header->nv, occluder_header->far / 1000.0f, n >> 10, (void *)occluder_file);
     } else {
         glue_log("occl: r%03x: %s\n", room & 0xFFF, b ? "bad file" : "out of memory");
         if (occluder_block >= 0) {
@@ -114,7 +118,7 @@ static int occl_on(void)
     if (occ_mode < 0) {
         char p[192];
         SceUID f;
-        /* opt-in: the village hides <= 2 of 50 characters; the pass costs GE time every frame */
+        /* opt-in: the pass costs GE time every frame */
         snprintf(p, sizeof p, "%soccl.txt", glue_root);
         occ_mode = (f = sceIoOpen(p, PSP_O_RDONLY, 0)) >= 0 ? 1 : 0;
         if (f >= 0) {

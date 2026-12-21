@@ -28,6 +28,110 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-21 (night): faster conversion (conv.py -j work queue)
+
+ps2build.sh 2026-12-17: conv 63 of 69 min; the other steps are short or already parallel (bgm, movies, lod_export pools; pvsrast
+threads; pvs 41 s, gedup 3 s, cliptab / roominfo / index under 20 s; prep.py 3.6 s). conv -j split the files into 8 fixed lists by
+size up front, so cores idled while the longest list ran. Now every file is a task in a ProcessPoolExecutor (largest first, the
+next free worker takes the next file; per-file gemodel counters summed in the parent; a failing file fails the run at the end).
+Subset st1/r10[0-2]*, em/em1[0-3]*, ss/eng/*, etc/*, font/* (144 files): -j 1 948 s, pool 401 s, outputs byte-identical (180 files).
+Not measured: a full run, and the old fixed lists on the same subset.
+
+### 2026-12-21 (night): opening shot without fog, black sky; warm lights
+
+- Opening shot of r101 (event r101s00, before the codec): almost no fog, black sky, pale Leon (big boss). The game's fog is on
+  (type 2, -8..178 m; `fogcall` probe: three type-2 calls, one type 0 at the frame end). Cause: W1 (the stage-1 18 m cut that ramps
+  the fog to full at the cut and fogs the no-depth-write sky) was off in events (trans.cpp `!STA_EVENT`), so the sky dome drew
+  unfogged (black on the PSP) and the scene got the game's thin fog. Fix: W1 in stage-1 events too. PSP dev_open4: fog-coloured
+  sky and fogged trees in the opening shot. Risk: stage-1 cutscenes with views past 18 m now end in fog. Why the unfogged sky
+  draws black is not known (the PS2 shows the sky texture there).
+- `fogprobe.txt` also logs `fogf: frame N` with the fog state every 10 frames up to frame 900.
+- Warm model lights: glue_lights_native multiplies the game's light colours by 276 256 226 / 256 (`lwarm.txt` "R G B", 256 = x1).
+  PSP codec Leon: lights only reads warm without tinting the UI. Default chosen by big boss: warm lights on, screen tint off
+  (`warm.txt` still turns the tint on; no tint pass at sharpness 10).
+
+### 2026-12-21 (night): warm output tint
+
+The PS2 picture reads pale and cold on the PSP LCD (big boss). The output pass (`glue_soften`, framebuffer_copy.inl) now modulates
+the frame by a tint with colour doubling: default R 140 G 126 B 112 (128 = x1; first 134 127 120, big boss: warmer); `warm.txt` "R G B" in the game folder overrides it,
+"128 128 128" turns it off. In gameplay it rides the existing blur pass (no extra GE pass while sharpness < 10). Frames filter00
+skips (codec, menus) get a tint-only pass at GXCopyDisp (`glue_warm_late`, nearest sampling, HUD included). PSP dev_warm3, codec:
+whole frame 43 39 36 -> 44 39 33. Not measured: GE cost of the tint-only pass at sharpness 10; the pause-menu background may be
+tinted twice if it is a copy of a tinted frame.
+
+### 2026-12-21 (late): codec copy pass vs PS2, warp, gsdump ST fix
+
+- gsdump.py read ST/UV only in PACKED mode: A+D (reg 0xE) writes of ST (0x02), UV (0x03) and Q (RGBAQ high word) were
+  dropped, so every A+D-fed vertex had the last packed ST. Fixed in setreg.
+- PS2 codec (2026-12-17 snap): the portrait pass is a half-size 32-bit copy (fbp 0x188 = tbp 0x3100, 256x224) drawn as an
+  11x10 strip grid. UVs are a plain linear map of XY (max deviation 0.2 texel over both portraits, two frames): **no
+  refraction warp in the codec**. Passes: lerp (127,127,127,3) and add (Cs-0)*As+Cd (22,22,22,127). PS2 IdShimmerTrans
+  (ELF 0x21f5e0, names table at file 0x293560) halves the unit's float col[] to the vertex colour.
+- PSP probe (idq log, removed): units 02/03 blend 1 col 45/255 alpha 255 = the PS2 add pass (22/128); unit 1b blend 0
+  col 255 alpha 0/255 and unit 2d col 14 alpha fading are the fade-in (the PS2 frame is after it: lerp alpha 3 only).
+- Measurements before frame ~400 are mid-fade (same build, same patch: 119 vs 87). Measure after the fade.
+- Cause of the pale codec Leon (fixed, id_sys.cpp IdShimmerTrans): the PS2 clears the copy's alpha (draw 1034, FBMSK
+  00ffffff) and paints the unit's own texture alpha into it (1035, tex 3f60, DECAL), then the add/lerp passes use that
+  alpha (TCC 1). The PSP's 5650 copy has no alpha, so the +17.6 % glow covered the whole portrait (halo, flat pale
+  face). Now: the unit texture's alpha x material alpha goes into the frame's alpha (GE_NOCOL | GE_AW), the copy blends
+  by DST_ALPHA (blend types 0/1). PSP dev_play13 after the fade, bright half of Leon's skin: 127 109 97 sat 0.246
+  (before 141 121 106 / 0.253; PS2 129 110 99 / 0.234). Hunnigan 160 129 111 (PS2 171 142 127).
+- PS2 shimmer warp (ELF 0x21f5e0..0x220220): 11x11 grid over the unit quad, corners clamped to +-301 x +-224, strength
+  f21 = (1 + pow/32) x alpha/255 x 0.04 x 1000 / max(depth, 1500); class 0x11 sine rows, class 14 a shift alternating
+  by frame, other classes random jitter. Codec ~0.2 texel. Not ported yet.
+
+### 2026-12-21 (evening): codec Leon pale (fixed, PSP), bell-event freeze (not reproduced), test hooks
+
+- Codec / inventory Leon unlit (pale flat skin, dark hair, black eyes; user). NOT the colour-factor rule, the screen filter or
+  the light directions (all tested on the PSP, no change). Data: ss_cmmn LIT entry 17 (codec, SS_ARC_PTR 0x15) = 2 type-5
+  lights, front 0x50 x 0.5 and top-back 0x64 x 0.7, flag 0; the GE got exactly these. Cause: the brightness scale. PCSX2 GS dump
+  of the codec (snap 20261217233229): Leon's vertex colours floor 32 / 128 (= ambient 15 x 2.1), median ~110, many at 255 (2.0).
+  The port drew the sub-screen heads (TEV scale 4, f 2) without the GE doubling: floor 0.12, cap 1.0. Now skinned models with
+  f > 1 draw with the doubling (mesh_draw.inl): floor 0.24, cap 2.0. PSP dev_play8 frame 360: hair, fur collar, coat and eyes as
+  the PS2 frame. In-game characters (f <= 1) unchanged. Inventory not compared with a PS2 frame yet.
+  Side finding: ss_cmmn LIT entry 14's type-5 lights read Flag = 0x3F800000 (a float where the flag word should be): the PS2
+  type-5 block may be repacked one word off for that table (PS2 0x27f420 reads the flag at +0x10 of its block). Not checked.
+- `litprobe.txt` 3 now also logs prelit ("pv") and constant-colour ("c0") meshes.
+- Freeze after r101s30 (the church bell, "bingo"): the user's dump shows re4_game suspended in TaskSleep and one re4_task
+  READY at prio 39 for 8 s while ScePowerBattery (prio 64) was READY too: something at prio <= 39 held the CPU (likely that
+  task spinning). Not reproduced: dev_play4 with `bell.txt` (sce_com.cpp DebugTrg(0) = 1: r101 rings the bell as soon as
+  the village fight runs), movie to frame 1329, codec call, no hang. The hang dump now lists the game's task table
+  (status, function, current task) to name the spinning task next time.
+- `selog.txt`: snd.cpp SndCall logs every SE request (block, number, caller, room), for the r106 looping sounds.
+- User after the bell run: fog gone and sky broken right after the cutscene (back by the time of the next shot). Open.
+
+### 2026-12-21: Screen Adjust = picture sharpness, widescreen row hidden
+
+Big boss: brightness out of the options, the soft-picture strength in. Screen Adjust's slider (option.cpp
+brightness_menu, PSP only) now sets `glue_sharpness` 0..10 (gx/on_screen_display.inl, saved in `sharp.txt`; 0 = the full
+half-pixel output blur of glue_soften, 10 = no blur; the old blur.txt / "Up changes" label are gone). Brightness stays at
+the saved value. The label "BRIGHTNESS ADJUST" (option.dat pack 4 texture 4) is rebuilt offline as "SHARPNESS" from the
+label's own letters (ps2body.sharpness_label, P from "CONTROLLER SETUP"); the help line (core MDT, English) is rewritten
+offline (conv.MES_REPLACE; codes: a-z ASCII + 0x60, A-Z + 0x66, space 0x80, '.' 0x95, newline 3, end 8 1). The PS2's
+WIDESCREEN ON / OFF row (layout unit 0x0E and its children; the GC code never read it, CFG_WIDE_MODE only moves debug
+bars) is hidden (option.cpp hideWideRow). disc_r2: etc/core.das and ss/eng/option.dat reconverted and installed (old ones
+in build/disc_r2_bak_1221), gedup + cliptab rerun. PPSSPP: label, help text, slider 0 -> 3 -> 6, row gone (build/run/opt9s).
+Leon's textures: PS2 pl00 is at most 256 x 256 and PL_CAP is 256 (2026-12-19), so Leon is already at full PS2 resolution.
+
+### 2026-12-21: Ganado cap off, occlusion culling on (big boss's order)
+
+Defaults: the 6-Ganado cap is off (`enemyoff.txt` 10 = on). Character occlusion culling was switched on, measured, and
+switched off again the same day (big boss; `occl.txt` = on, its hang fix stays).
+Occlusion on first hung the PSP's GE with garbage triangles at the first village frame; fixed by moving its pass
+(two block transfers) to the end of the frame's list. PSP-2000 fast village route: 12 Ganados active instead of 6,
+EmMgr.move 5.4 -> 8.9 ms, about 27 fps with the cap off alone and about 25 fps with occlusion on (it costs 3-4 ms and
+hides 1-3 characters a frame). PSP screenshot build/run/psp_occ3.jpg: picture whole. Table and the hang analysis:
+docs/performance.md "Ganado cap off, occlusion culling on".
+
+### 2026-12-21: enemy poses on the Media Engine (`mepose.txt`, off by default)
+
+The ME runs a second, VFPU-free compile of the game's pose code (build.py `me_pose`, functions renamed `me_X`,
+src/psp/me_pose_math.cpp for the math) on part of the deferred enemies (r2off 0x10000000) while the CPU poses the rest
+(motion.cpp MotionPoseFlush, me.c me_pose_*, me_task.c ME_JOB_POSE). PSP-2000, fast village route: 6 runs clean, 0 bad
+jobs, no gain (EmMgr.move 5.33 -> 5.43-5.57 ms): only ~5.5 deferred poses a frame, the ME is slower at this code, and
+the cache hand-over costs more than the poses given away. Numbers and protocol: docs/performance.md "Enemy poses on the
+Media Engine". Also corrected docs/me.md: VAG music is decoded by the ME mixer, not on the CPU thread.
+
 ### 2026-12-21: dynamic sun shadows (prototype), characters too bright, soft screen filter
 
 1. Dynamic sun shadows (port/glue/gx/sun_shadows.inl, `sunshadow.txt`, r100 only, sun from shadowbake.wall_sun). nr_draw

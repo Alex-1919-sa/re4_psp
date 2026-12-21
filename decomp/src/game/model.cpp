@@ -401,6 +401,9 @@ extern "C" int glue_scope_profile;
 extern "C" int glue_scope_begin(int id);
 extern "C" void glue_bone_caller(const void*);
 extern "C" void glue_scope_end(int id);
+#ifdef RE4_ME_POSE   // the ME copy (build.py me_pose): no profiler hooks
+#define glue_scope_profile 0
+#endif
 
 bool re4ParentFirstPose(cModel* model)
 {
@@ -422,6 +425,9 @@ bool re4ParentFirstPose(cModel* model)
 
 extern "C" int glue_pose_nonuniform;
 extern "C" u32 glue_pose_nonuniform_checks, glue_pose_nonuniform_bad;
+#ifdef RE4_ME_POSE   // the ME has no VFPU: the C path, no counters
+#define glue_pose_nonuniform 0
+#endif
 
 static inline Vec inversePartScale(const Vec& scale)
 {

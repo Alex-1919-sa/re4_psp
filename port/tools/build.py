@@ -16,6 +16,7 @@ import concurrent.futures as cf
 from fnmatch import fnmatchcase
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -97,6 +98,70 @@ def run(cmd, **kw):
     if r.returncode:
         sys.exit("failed: %s\n%s" % (" ".join(cmd), r.stderr[-3000:]))
     return r.stdout
+
+
+# The enemy pose code a second time, for the Media Engine (motion.cpp MotionPoseBatch, glue ME_JOB_POSE). The ME has no
+# VFPU, no syscalls and no cache in common with the CPU, so it gets its own copy: these units compiled with
+# RE4_ME_POSE, cut down to what the entry reaches, every function renamed me_X. Data symbols keep their names (the copy
+# reads the game's own variables; its duplicate definitions are weak and lose). A call the copy makes to a function
+# outside it becomes me_X too and must be written for the ME (src/psp/me_pose_math.cpp, part of the copy), or the build stops.
+ME_POSE_UNITS = ["game/motion.cpp", "game/model.cpp", "game/ik.cpp", "game/math_sub.cpp", "psp/me_pose_math.cpp"]
+ME_POSE_ENTRY = "MotionPoseBatch"
+VFPU_RE = re.compile(r"\t(lv|sv|ulv|usv|mtv|mfv|mtvc|mfvc|vpfx[std]|v[a-z0-9]+\.[sptq])\b")
+
+
+def me_pose():
+    d = os.path.join(OBJ, "me")
+    objs = []
+    for u in ME_POSE_UNITS:
+        o = os.path.join(d, u.replace("/", "__").rsplit(".", 1)[0] + ".o")
+        e = compile_one((u, o, ["-DRE4_ME_POSE=1", "-fno-jump-tables", "-fno-tree-loop-distribute-patterns"]))
+        if e:
+            sys.exit("build: me_pose: " + e)
+        s = o[:-2] + ".s.o"     # no static constructors: the copy must not construct the game's globals again
+        run([tool("objcopy"), "-R", ".ctors", "-R", ".init_array", "-R", ".eh_frame", "-R", ".rel.ctors", "-R", ".rel.init_array",
+             "-R", ".rel.eh_frame", o, s])
+        objs.append(s)
+    raw, out = os.path.join(d, "me_raw.o"), os.path.join(d, "me_pose.o")
+    run([tool("ld"), "-r", "--gc-sections", "--force-group-allocation", "-u", ME_POSE_ENTRY, "-o", raw] + objs)
+    rel = run([tool("objdump"), "-r", raw])
+    calls = set(re.findall(r"R_MIPS_26\s+(\S+)", rel))
+    used = set(re.findall(r"R_MIPS_\w+\s+(\S+)", rel))     # ld -r leaves the symbols of dropped sections behind
+    funcs, data, local_data, und_data = set(), set(), set(), set()
+    for l in run([tool("objdump"), "-t", raw]).splitlines():
+        if not re.match(r"[0-9a-f]{8} ", l):
+            continue
+        flags, rest = l[9:16], l[17:].split()
+        sec, name, glob = rest[0], rest[-1], flags[0] == "g" or flags[1] == "w"
+        if name.startswith(".") or "d" in flags or "f" in flags:      # section and file symbols
+            continue
+        if sec == "*UND*":
+            (funcs if name in calls else und_data).add(name)
+        elif sec.startswith(".text"):
+            if glob:
+                funcs.add(name)
+        elif glob:
+            data.add(name)
+        elif sec.startswith((".data", ".bss", ".sdata", ".sbss")):
+            local_data.add(name)
+    with open(os.path.join(d, "rename.txt"), "w") as f:
+        f.write("".join("%s me_%s\n" % (n, n) for n in sorted(funcs)))
+    with open(os.path.join(d, "weak.txt"), "w") as f:
+        f.write("".join(n + "\n" for n in sorted(data)))
+    run([tool("objcopy"), "--redefine-syms=" + os.path.join(d, "rename.txt")] +
+        (["--weaken-symbols=" + os.path.join(d, "weak.txt")] if data else []) + [raw, out])    # objcopy rejects an empty list
+    dis = run([tool("objdump"), "-d", out])
+    bad = sorted({m.group(1) for m in VFPU_RE.finditer(dis)} | ({"syscall"} if re.search(r"\tsyscall", dis) else set()))
+    defined = {l.split()[-1] for l in run([tool("nm"), "--defined-only", out]).splitlines() if l.strip()}
+    need = sorted("me_" + n for n in funcs if "me_" + n not in defined)
+    with open(os.path.join(ROOT, "build", "me_pose.txt"), "w") as f:
+        f.write("functions the ME copy calls from outside (must be written for the ME: src/psp/me_pose_math.cpp):\n  %s\n" % "\n  ".join(need))
+        f.write("game variables it reads / writes (the CPU's own):\n  %s\n" % "\n  ".join(sorted((und_data | data) & used)))
+        f.write("its own static variables (separate from the CPU's copies):\n  %s\n" % "\n  ".join(sorted(local_data)))
+        f.write("indirect calls (jalr): %d\n" % len(re.findall(r"\tjalr\t", dis)))
+    if bad:
+        sys.exit("build: me_pose: instructions the ME cannot run: %s (psp-objdump -d %s)" % (" ".join(bad), out))
+    return out, need
 
 
 def main():
@@ -199,9 +264,14 @@ def main():
     allobj = list(main_objs)
     allobj += [os.path.join(OBJ, "mod", mod + ".o") for mod in mods]
     allobj.append(os.path.join(GEN, "rel_table.o"))
+    me_obj, me_need = me_pose()
+    allobj.append(me_obj)
     big = os.path.join(OBJ, "game_all.o")
     run([tool("ld"), "-r", "-o", big] + allobj)
     und = sorted({l.split()[-1] for l in run([tool("nm"), "-u", big]).splitlines() if l.strip()})
+    missing = sorted(set(me_need) & set(und))
+    if missing:                     # link.py would give them a printing stub: a syscall on the ME is a hard freeze
+        sys.exit("build: me_pose: %d functions are not written for the ME (build/me_pose.txt):\n  %s" % (len(missing), "\n  ".join(missing)))
     with open(os.path.join(ROOT, "build", "undefined.txt"), "w") as f:
         f.write("\n".join(und) + "\n")
     with open(os.path.join(ROOT, "build", "objects.txt"), "w") as f:

@@ -159,7 +159,7 @@ static void frame_begin(void)
     list_qid[current_list] = ge_list_executed[0];
     ge_mark_count = 0; /* gesig markers index this buffer's labels */
     kick_begin();
-    occl_pass(gx_draw_fb);
+    occl_frame_end(); /* the map the last list ended with (swap_now waited for the GE): the ME builds its pyramid now */
     ge_mark_current_kind = 0;
     ge_mark_emit(0xFF000001u); /* frame start: clears */
     proj_dirty = vp_dirty = 1;
@@ -234,10 +234,10 @@ static void frame_end(void)
     }
     frame_open = 0;
     u32 t0 = sceKernelGetSystemTimeLow();
+    occl_pass(gx_draw_fb); /* last in the list, see occl.c */
     sceKernelDcacheWritebackAll();
     ge_mark_emit(0xFF000003u); /* frame end */
     kick_end();
-    occl_frame_end();
     frame_close();
     ge_wait(-1, __func__);
     ge_marks_collect();
@@ -274,10 +274,10 @@ static void frame_end_nowait(void)
         frame_clear();
     }
     frame_open = 0;
+    occl_pass(gx_draw_fb);         /* last in the list, see occl.c */
     sceKernelDcacheWritebackAll(); /* vertex pool and texture copies' sources */
     ge_mark_emit(0xFF000003u);     /* frame end */
     kick_end();
-    occl_frame_end();
     SYNC_MARK("closing list");
     frame_close();
     /* gesync.txt: the GE runs alone (CPU waits here): CPU phases without GE bus contention; ge wait = GE busy */

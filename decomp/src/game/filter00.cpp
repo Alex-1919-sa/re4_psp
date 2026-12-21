@@ -88,6 +88,7 @@ void Filter00Trans()
 // frame. Disp_flg 0x100000 disables it.
 #ifdef __psp__
 extern "C" void glue_filter(int glow, int rate, int power, int level, int pow, int bias);   // PSP port: port/glue/gx.c
+extern "C" void glue_soften(void);   // PSP port: the TV output's blur, every frame (gx/framebuffer_copy.inl)
 #endif
 void Filter00Render()
 {
@@ -103,6 +104,9 @@ void Filter00Render()
 
     if (DpfFlagChk(pG, DPF_FILTER) || (blur_rate == 0 && is_eff_spread_on == 0 && g_cont_level == 0)) {
         StaFlagOff(pG, STA_BLUR);
+#ifdef __psp__
+        if (!DpfFlagChk(pG, DPF_FILTER)) glue_soften();
+#endif
         return;
     }
 #ifdef __psp__
@@ -110,6 +114,7 @@ void Filter00Render()
     {
         int glow = StaFlagChk(pG, STA_BLUR) && blur_rate ? (blur_type == 2 ? 1 : blur_type == 3 ? -1 : 0) : 0;
         glue_filter(glow, blur_rate, blur_power, g_cont_level, g_cont_pow, g_cont_bias);
+        glue_soften();
         is_eff_spread_on = 0;
         eff_spread_pri = 0;
         StaFlagOn(pG, STA_BLUR);

@@ -787,6 +787,19 @@ void glue_thread_dump(void)
                  g->op, g->op_ra, r >= 0 ? ti.status : -1, r >= 0 ? ti.waitType : -1, r >= 0 ? ti.waitId : 0,
                  r >= 0 ? ti.currentPriority : -1, rs >= 0 ? si.currentCount : -1, rs >= 0 ? si.numWaitThreads : -1);
     }
+    { /* the game's task table (scheduler.h TASK, 0x348 bytes: Status +4, Task_no +6, pFunc +0x33C, arg +0x10): which task
+       * ran last (pCTask) and what each slot runs; a task spinning without TaskSleep starves the main thread */
+        extern u8 Task[];
+        extern u8 *pCTask;
+        glue_log("hang: current task %p\n", pCTask);
+        for (int i = 0; i < 18; i++) { /* TASK_NUM */
+            u8 *t = Task + 0x348 * i;
+            if (t[4]) {
+                glue_log("hang: task %d status %02x func %p arg %p%s\n", i, t[4], *(void **)(t + 0x33C),
+                         *(void **)(t + 0x10), t == pCTask ? " (current)" : "");
+            }
+        }
+    }
     { /* every kernel thread (device-only title hang): who waits on what */
         SceUID ids[64];
         int cnt = 0;

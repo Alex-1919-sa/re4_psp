@@ -969,6 +969,124 @@ int me_sat_ready(const MeSatBatch *batch)
     return 1;
 }
 
+/* ---- enemy pose batch (mepose.txt; decomp motion.cpp MotionPoseFlush, me.h MePoseBatch) ---- */
+static MePoseBatch pose_batch;
+static int pose_enabled = -1;
+static u32 pose_n[6], pose_calls, pose_wait_us, pose_wait_max;
+
+int me_pose_open(void)
+{
+    if (pose_enabled < 0) {
+        SceUID fd = glue_switch_open("mepose.txt");
+        pose_enabled = fd >= 0;
+        if (fd >= 0) {
+            sceIoClose(fd);
+            glue_log("mepose: enemy poses on the ME (mode %d)\n", me_mode);
+        }
+    }
+    pose_batch.count = pose_batch.ranges = 0;
+    return pose_enabled && me_mode;
+}
+
+void me_pose_add(void *model, u32 model_bytes, void *parts, u32 parts_bytes)
+{
+    MePoseBatch *b = &pose_batch;
+    if (b->count >= ME_POSE_MAX) {
+        return;
+    }
+    b->model[b->count++] = model;
+    void *p[2] = {model, parts};
+    u32 n[2] = {model_bytes, parts_bytes};
+    for (int i = 0; i < 2; i++) { /* whole cache lines */
+        u32 a = (u32)p[i] & ~63u;
+        b->range[b->ranges].p = (void *)a;
+        b->range[b->ranges++].n = (((u32)p[i] + n[i] + 63u) & ~63u) - a;
+    }
+}
+
+static void pose_drop_lines(void)
+{
+    for (u32 i = 0; i < pose_batch.ranges; i++) {
+        sceKernelDcacheInvalidateRange(pose_batch.range[i].p, pose_batch.range[i].n);
+    }
+}
+
+int me_pose_kick(void)
+{
+    MePoseBatch *b = &pose_batch;
+    if (!b->count) {
+        return 0;
+    }
+    if (!++b->ticket) {
+        ++b->ticket;
+    }
+    if (me_mode == 2) { /* inline: the ME's copy of the code on the CPU */
+        me_MotionPoseBatch(b->model, (int)b->count);
+        b->done = b->ticket;
+        return 1;
+    }
+    if (ctl.wr - harvested_jobs >= ME_RING) {
+        harvest_results();
+    }
+    if (ctl.wr - harvested_jobs >= ME_RING) {
+        return 0;
+    }
+    /* everything the CPU wrote must be in memory for the ME (the models, their parents, the game's variables) */
+    sceKernelDcacheWritebackAll();
+    int slot = (int)(ctl.wr % ME_RING);
+    MeJob *job = &jobs[slot];
+    job->kind = ME_JOB_POSE;
+    job->seq = ctl.wr;
+    job->pose = b;
+    job->sub = NULL;
+    job_fences[slot] = NULL;
+    publish_job(job);
+    return 1;
+}
+
+/* 1: the ME posed them (the CPU's stale lines of the models are dropped); 0: pose them on the CPU */
+int me_pose_join(void)
+{
+    MePoseBatch *b = &pose_batch;
+    if (me_mode == 2) {
+        return b->done == b->ticket;
+    }
+    const volatile u32 *done = (const volatile u32 *)((u32)&b->done | 0x40000000u);
+    u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+    while (me_mode == 1 && *done != b->ticket) {
+        dt = sceKernelGetSystemTimeLow() - t0;
+        if (dt > 100000) {
+            me_dead("pose timeout (100 ms)"); /* stops the worker: nothing writes the models any more */
+            break;
+        }
+    }
+    pose_wait_us += dt;
+    if (dt > pose_wait_max) {
+        pose_wait_max = dt;
+    }
+    int ok = *done == b->ticket;
+    sync_mem();
+    pose_drop_lines();
+    return ok;
+}
+
+void me_pose_count(int me, int cpu, int blend, int hokan, int layout, int line)
+{
+    int v[6] = {me, cpu, blend, hokan, layout, line};
+    for (int i = 0; i < 6; i++) {
+        pose_n[i] += (u32)v[i];
+    }
+    if (++pose_calls == 600) {
+        glue_log("mepose: 600 frames: %u on the ME, %u on the CPU (blend %u, hokan %u, layout %u, shared line %u), wait %u us "
+                 "a frame, max %u\n",
+                 pose_n[0], pose_n[1], pose_n[2], pose_n[3], pose_n[4], pose_n[5], pose_wait_us / 600, pose_wait_max);
+        pose_calls = pose_wait_us = pose_wait_max = 0;
+        for (int i = 0; i < 6; i++) {
+            pose_n[i] = 0;
+        }
+    }
+}
+
 u32 *me_stall_limit(u32 *cur)
 {
     if (me_mode != 1) {

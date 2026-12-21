@@ -293,6 +293,113 @@ static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
     ge_mode_valid = 0;
     return 1;
 }
+/* Output blur (big boss, 2026-12-21): the PS2 blends its two fields and the GC runs a vertical filter on the way to the
+ * TV; the PSP's LCD shows every pixel. One pass: the frame drawn over itself half a pixel up and left with bilinear
+ * filtering (a 2 x 2 box). It reads only texels at or after the pixel it writes, in 16-pixel strips (texture cache).
+ * The last row and column are drawn apart: half a pixel further lies the stride padding and the next buffer.
+ * Called from filter00 (before the HUD, which stays sharp). Strength: the pause menu's sharpness 0..SHARP_MAX (0 = the
+ * full half pixel). r2off 0x01000000: off. */
+/* Warm tint in the same pass (big boss, 2026-12-21: the PS2 picture reads pale and cold on the PSP's LCD). The copy is
+ * modulated by this colour with colour doubling on: 128 = x1, so red can rise a little; whites clamp and stay white.
+ * warm.txt "R G B" in the game folder overrides it for tuning (read once). */
+static u32 warm_rgb = 0x808080u; /* off (big boss: warm lights only); warm.txt turns it on */
+static int warm_loaded;
+static void warm_file(void)
+{
+    char p[160], c[32];
+    snprintf(p, sizeof p, "%swarm.txt", glue_root);
+    SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
+    if (f >= 0) {
+        int n = sceIoRead(f, c, sizeof c - 1), r, g, b;
+        sceIoClose(f);
+        c[n > 0 ? n : 0] = 0;
+        if (sscanf(c, "%d %d %d", &r, &g, &b) == 3) {
+            warm_rgb = (u32)(b & 255) << 16 | (u32)(g & 255) << 8 | (u32)(r & 255);
+        }
+    }
+    warm_loaded = 1;
+}
+static int soften_done; /* this frame's picture got the pass (GXCopyDisp tints the frames filter00 skips: menus, codec) */
+static void soften_pass(f32 d);
+void glue_soften(void)
+{
+    if (!sharp_loaded) {
+        sharp_file(0);
+    }
+    if (!warm_loaded) {
+        warm_file();
+    }
+    if ((sharp_level >= SHARP_MAX && warm_rgb == 0x808080u) || (re4_r2off & 0x01000000u) || nr_light_probe == 4 ||
+        nr_draw_id_on) {
+        return;
+    }
+    soften_pass((f32)(SHARP_MAX - sharp_level) * (0.5f / SHARP_MAX)); /* the neighbour's weight per axis */
+}
+/* frame end: the warm tint alone for a frame filter00 did not process (HUD included there; it is drawn already) */
+static void glue_warm_late(void)
+{
+    if (!warm_loaded) {
+        warm_file();
+    }
+    if (!soften_done && warm_rgb != 0x808080u && !(re4_r2off & 0x01000000u) && nr_light_probe != 4 && !nr_draw_id_on) {
+        soften_pass(0.0f);
+    }
+    soften_done = 0;
+}
+static void soften_pass(f32 d)
+{
+    soften_done = 1;
+    ge_ext_gen++;
+    frame_begin();
+    imm_leave();
+    imm_batch_flush();
+    sceGuDisable(GU_DEPTH_TEST);
+    sceGuDisable(GU_BLEND);
+    sceGuDisable(GU_ALPHA_TEST);
+    sceGuDisable(GU_FOG);
+    sceGuDisable(GU_CULL_FACE);
+    sceGuDisable(GU_LIGHTING);
+    sceGuDisable(GU_COLOR_LOGIC_OP);
+    sceGuDisable(GU_DITHER);
+    sceGuDepthMask(GU_TRUE);
+    sceGuPixelMask(0xFF000000u);
+    sceGuScissor(0, 0, SCR_W, SCR_H);
+    sceGuEnable(GU_TEXTURE_2D);
+    ge_tex_mode(RE4_FB_PSM, 0, 0);
+    sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
+    sceGuColor(0xFF000000u | warm_rgb);
+    sceGuEnable(GU_FRAGMENT_2X);
+    ge_double_color = 1;
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGB);
+    sceGuTexFilter(d > 0.0f ? GU_LINEAR : GU_NEAREST, d > 0.0f ? GU_LINEAR : GU_NEAREST); /* d 0: the tint alone */
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+    sceGuTexSync();
+    sceGuTexFlush();
+    struct F {
+        f32 u, v, x, y, z;
+    };
+    enum { NS = SCR_W / 16, NV = 4 * NS + 2 };
+    struct F *q = sceGuGetMemory(NV * sizeof(struct F)), *o = q;
+    const f32 yb = (f32)(SCR_H - 1);
+    for (int i = 0; i < NS; i++) {
+        f32 x0 = (f32)(i * 16), x1 = i == NS - 1 ? (f32)(SCR_W - 1) : x0 + 16.0f;
+        *o++ = (struct F){x0 + d, d, x0, 0.0f, 0.0f};
+        *o++ = (struct F){x1 + d, yb + d, x1, yb, 0.0f};
+        *o++ = (struct F){x0 + d, yb, x0, yb, 0.0f}; /* last row: across only */
+        *o++ = (struct F){x1 + d, yb + 1.0f, x1, yb + 1.0f, 0.0f};
+    }
+    *o++ = (struct F){(f32)(SCR_W - 1), d, (f32)(SCR_W - 1), 0.0f, 0.0f}; /* last column: down only */
+    *o++ = (struct F){(f32)SCR_W, yb + d, (f32)SCR_W, yb, 0.0f};
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, NV, 0, q);
+    sceGuPixelMask(0);
+    sceGuTexFlush();
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuEnable(GU_DITHER);
+    vp_dirty = proj_dirty = 1;
+    shadows_reset();
+    mesh_forget();
+    ge_mode_valid = 0;
+}
 void GXCopyTex(void *dst, u8 clear)
 {
     GX_ENTER();

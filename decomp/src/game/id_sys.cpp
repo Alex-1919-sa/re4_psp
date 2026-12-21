@@ -1346,6 +1346,31 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
         pLog->err(0, 0, "IdShimmerTrans:[%02x,%02x] BLUR_TYPE[%x] invalid", u->classNo, u->unitNo, Refract_type);
     }
     GXTexObj mobj;
+    GXTexObj* own = IdGeTex(u->texId, u->texNo);
+    if (own != NULL && u->blend_type <= 1) {
+        // PSP: the PS2 (GS dump of the codec, draws 1034/1035, 1045) clears the copy's alpha and paints the unit's own
+        // texture alpha into it, then blends the copy by that alpha: the glow only where the texture says. The PSP copy
+        // has no alpha, so the same mask goes to the frame's alpha (colour writes off) and the copy blends by DST_ALPHA.
+        static const GeMode m_mask = { GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NOCOL | GE_AW };
+        Mtx mv;
+        PSMTXConcat(IDSystem::m_scrn_mat, u->mat, mv);
+        GeVtx* v = ge_imm(&m_mask, GE_QUADS, 4, own, NULL);
+        const f32 uv[4][2] = { { u->u0, u->v0 }, { u->u1, u->v0 }, { u->u1, u->v1 }, { u->u0, u->v1 } };
+        u32 ma = ge_rgba(255, 255, 255, (u8) u->col[3]);
+        for (int i = 0; i < 4; i++) {
+            ge_xf(&v[i], mv, u->ver[i].x, u->ver[i].y, u->ver[i].z);
+            v[i].u = uv[i][0];
+            v[i].v = uv[i][1];
+            v[i].c = ma;
+        }
+        GeMode m = s_id_mode[u->blend_type];
+        m.src = GE_F_DA;
+        if (u->blend_type == 0) {
+            m.dst = GE_F_IDA;
+        }
+        IdGeCopyQuad(u, &m, ge_rgba((u8) u->col[0], (u8) u->col[1], (u8) u->col[2], 255), tm2, &obj, NULL);
+        return;
+    }
     IdGeCopyQuad(u, &s_id_mode[u->blend_type], IdGeCol(u), tm2, &obj, IdGeMask(u, &mobj));
 }
 

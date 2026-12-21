@@ -881,3 +881,63 @@ Old discs still load (both forms are read). Test disc: `build/disc_s2` = disc_am
 Offline form on the PSP (dev_s2, disc_s2): r208 benchmark 33.5 / 33.6 ms. Room sweep with enemies (dev_s2w, build/run/sweep_s2, 10 rooms, 0 hangs; r209
 hung or crashed in the old sweep), same camera at the spawn, old -> new CPU ms: r201 39.3 -> 33.3 (cap), r205 42.0 -> 37.2. r219 holds 30 fps with 49,700
 triangles. Still over: r208 with enemies 49-57, r205 37-44, r209 39-44, r10d 41-44 in places, r224 35-38, r31c 35-45, r101 34-41.
+
+
+## Enemy poses on the Media Engine, December 21
+
+`mepose.txt` + `r2off.txt` 10000091 (STATE.md split plan step 3). The ME runs the game's own pose code, not a rewrite:
+build.py `me_pose` compiles motion.cpp, model.cpp, ik.cpp, math_sub.cpp and src/psp/me_pose_math.cpp a second time with
+`RE4_ME_POSE`, keeps what `MotionPoseBatch` reaches (15 KB) and renames every function `me_X`. The build stops on a VFPU
+instruction, a syscall or a call out of the copy; report in build/me_pose.txt (reads 7 game variables, writes none, no
+statics, no indirect calls). me_pose_math.cpp: the SDK's C matrix / quaternion code and Cephes sin / cos / acos.
+
+Protocol (motion.cpp MotionPoseFlush, me.c me_pose_*, me_task.c ME_JOB_POSE): the ME gets deferred enemies with no
+blend motion, no hokan, parts in one parent-first array, root on the model, and no 64-byte line in common with a model
+the CPU poses meanwhile. CPU: sceKernelDcacheWritebackAll, kick, pose its own, spin until done (100 ms bound, then
+me_dead and CPU pose), sceKernelDcacheInvalidateRange over the ME models. ME: WritebackInvalidateAll before and after.
+The CPU cannot run other game code while it waits: the next phases read and write the same enemies.
+
+PSP-2000, fast village route, frames 1440-1800, PROFMOD=none, prof EmMgr.move (mean of 3 lines), each run twice or more:
+
+| Run | EmMgr.move | ME / CPU poses per 600 frames | CPU wait at the join |
+|---|---|---|---|
+| control (mp_ctl1-3) | 5.33 ms | - | - |
+| deferral only (mp_def1) | 5.40 | - | - |
+| ME takes half the parts (dev_mp_me, mp_me2, mp_me3) | 5.53-5.57 | 1293 / 2017 | 210 us a frame |
+| ME takes a quarter (mp_q1, mp_q2) | 5.43-5.47 | 807 / 2503 | 50 us a frame |
+
+No gain: +0.1 to +0.2 ms. 0 ME bad jobs, 0 timeouts, no freeze in 6 runs; one PSP screenshot (build/run/psp_mepose1.jpg)
+shows whole enemies. Why: the route defers only ~5.5 poses a frame (223 of 3310 kept back for hokan, ~300 for a shared
+line), the ME is the slower processor for this code (no VFPU, software sin / cos, every model line a miss), and the
+cache hand-over costs the CPU more than the 1.3-2.2 poses it gives away. Off by default. It would need a scene with
+many more on-screen enemies, or the key decode (MotionMoveCore, the D-miss part) in the batch, to pay.
+
+
+## Ganado cap off, occlusion culling on, December 21
+
+Big boss's order. Defaults changed: the 6-Ganado cap (em_set.cpp EmCap*) is off (`enemyoff.txt` 10 = cap again), runtime
+occlusion culling of characters (occl.c) was on for these runs (`nooccl.txt` = off; only r101 has an occluder file).
+Later the same day big boss turned it off again after the numbers below: default off, `occl.txt` = on, the hang fix stays.
+
+Occlusion had rotted: with it on the PSP drew garbage triangles and the GE hung at the first village frame (dev_e_new,
+`GE wait timeout` at frame 277; hang dump: the GE inside frame_clear's vertex block, executing data). The pass sat at
+the list head and does two block transfers; after a transfer the PSP's GE runs past the released stall address (the
+map-freeze fault of 2026-12-19, still unexplained) into commands the CPU had not written. Fix: occl_pass is the last
+thing in the frame's list (frame_end / frame_end_nowait), occl_frame_end runs at the next frame_begin after the wait
+for the GE. The hang dump now also prints the commands before each GE return address and at the pc.
+
+PSP-2000, fast village route, frames 1440-1800, PROFMOD=none (prof = mean of 3 lines, ms; swap = the first three
+120-frame windows, ms):
+
+| Run | Active Ganados | EmMgr.move | RENDER SETUP | ge wait | swap interval |
+|---|---|---|---|---|---|
+| old default: cap, no occlusion (e_old1) | 6 (6 parked) | 5.40 | 14.27 | 0.0 | 35.1 / 33.4 / 34.2 |
+| cap off, no occlusion (e_noocc1, 2) | 12 | 8.87-8.90 | 14.27 | 0.0 | 37.0 / 37.0 / 36.1 |
+| new default: cap off, occlusion (e_new1, 2) | 12 | 8.90 | 16.20 | 1.8 | 40.0 / 40.7 / 38.2 |
+| new default + mepose.txt (e_me1, 2) | 12 | 8.97-9.00 | 15.83-15.93 | 1.7-1.8 | 40.0 / 40.0 / 37.6 |
+
+- Cap off: +3.5 ms in EmMgr.move, the route drops from 30 fps to about 27.
+- Occlusion: +1.9 ms RENDER SETUP, +0.3 objTrans, +1.8 GE wait (the 5338 occluder triangles now run at the list end,
+  where the CPU waits for the GE) and it hides 1-3 of 17-25 tested characters a frame: about 3-4 ms lost, 25 fps.
+- ME poses with 12 Ganados: still ~5.7 deferred poses a frame (the others are off screen and skipped), 902 of 3418 on
+  the ME, wait 100 us. EmMgr.move +0.1, RENDER SETUP -0.3, swap -0.0 to -0.6: no clear gain. Off by default.

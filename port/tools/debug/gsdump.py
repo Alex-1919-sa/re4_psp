@@ -40,6 +40,7 @@ def parse(b):
     prim, rgba, draws, cur, nv = 0, (128, 128, 128, 128), [], None, 0
     st = (0.0, 0.0, 1.0)   # per-vertex S, T, Q (packed ST) or U, V (UV, texels x 16)
     vsyncs = 0
+    q_reg = 1.0
     need = {0: 1, 1: 2, 2: 2, 3: 3, 4: 3, 5: 3, 6: 2}
 
     def kick():
@@ -60,6 +61,12 @@ def parse(b):
             cur = None
         elif r == 0x01:
             rgba = (v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF)
+            if v >> 32:   # A+D RGBAQ: Q in the high word
+                st = (st[0], st[1], struct.unpack("<f", struct.pack("<I", v >> 32))[0])
+        elif r == 0x02:   # A+D ST (floats); Q from RGBAQ
+            st = (struct.unpack("<f", struct.pack("<I", v & 0xFFFFFFFF))[0], struct.unpack("<f", struct.pack("<I", v >> 32))[0], st[2])
+        elif r == 0x03:   # A+D UV (texels x 16)
+            st = ((v & 0x3FFF) / 16.0, ((v >> 16) & 0x3FFF) / 16.0, 0.0)
         elif r in (0x04, 0x05, 0x0C, 0x0D):
             x, y = (v & 0xFFFF) / 16.0, ((v >> 16) & 0xFFFF) / 16.0
             kick()
@@ -112,7 +119,16 @@ def parse(b):
                     for k in range(n):
                         v = struct.unpack_from("<Q", b, q + 8 * k)[0]
                         r = rl[k % nreg]
-                        if r != 0xE and r != 0xF:
+                        if r == 0x2:   # reglist ST: S low 32, T high 32 (floats); Q comes with RGBAQ
+                            st = (struct.unpack("<f", struct.pack("<I", v & 0xFFFFFFFF))[0],
+                                  struct.unpack("<f", struct.pack("<I", v >> 32))[0], q_reg)
+                        elif r == 0x1:   # reglist RGBAQ: RGBA low 32, Q high 32
+                            q_reg = struct.unpack("<f", struct.pack("<I", v >> 32))[0]
+                            st = (st[0], st[1], q_reg)
+                            setreg(0x01, v & 0xFFFFFFFF)
+                        elif r == 0x3:
+                            st = ((v & 0x3FFF) / 16.0, ((v >> 16) & 0x3FFF) / 16.0, 0.0)
+                        elif r != 0xE and r != 0xF:
                             setreg(r, v)
                     q += 8 * n + (8 if n & 1 else 0)
                 else:

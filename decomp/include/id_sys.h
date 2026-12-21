@@ -200,6 +200,8 @@ private:
 public:
     ID_UNIT* m_IdUnit;    // 0x4C
 
+    s32 maxId() const { return m_maxId; }   // PSP port (option.cpp hideWideRow)
+
     static Mtx m_scrn_mat;
 
     void gameInit(int maxId);
