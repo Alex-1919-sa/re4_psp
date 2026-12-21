@@ -219,7 +219,32 @@ static NR_COLD void nr_load_switches(void)
     nr_popl = glue_switch_present("popl.txt");
     nr_sbake_off = glue_switch_present("sbakeoff.txt");
     extern int sun_shadow_on;
-    sun_shadow_on = glue_switch_present("sunshadow.txt"); /* sun_shadows.inl */
+    { /* sun_shadows.inl. "2": casters only (cost split); "3": on in even seconds only (quickshot.py on / off pairs) */
+        char v[4] = {0};
+        sun_shadow_on = glue_switch_text("sunshadow.txt", v, sizeof v) ? (v[0] == '2' ? 2 : v[0] == '3' ? 3 : 1) : 0;
+    }
+    {
+        extern f32 sun_dir[3];
+        extern int sun_any_room;
+        char v[64] = {0};
+        if (glue_switch_text("sundir.txt", v, sizeof v)) {
+            f32 x, y, z;
+            if (sscanf(v, "%f %f %f", &x, &y, &z) == 3) {
+                f32 n = sqrtf(x * x + y * y + z * z);
+                sun_dir[0] = x / n, sun_dir[1] = y / n, sun_dir[2] = z / n;
+                sun_any_room = 1;
+            }
+        }
+    }
+    extern int glue_fog_probe;
+    glue_fog_probe = glue_switch_present("fogprobe.txt");
+    {
+        extern int glue_fog_var;
+        char v[8] = {0};
+        glue_fog_var = glue_switch_text("fogvar.txt", v, sizeof v) ? atoi(v) : 0;
+    }
+    extern int glue_shd_probe;
+    glue_shd_probe = glue_switch_present("shdprobe.txt");
     extern int sun_shadow_dbg;
     sun_shadow_dbg = glue_switch_present("sundbg1.txt") | glue_switch_present("sundbg2.txt") << 1;
     {

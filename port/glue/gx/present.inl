@@ -128,6 +128,7 @@ void glue_gx_present(void)
                  fps10 / 10, fps10 % 10, stat_draws / 120, (u32)mi.uordblks >> 10, (u32)mi.arena >> 10,
                  (u32)sceKernelMaxFreeMemSize() >> 10);
         stat_draws = 0;
+        { void glue_fog_report(void); glue_fog_report(); }
         imm_report();
         if (ge_cycle && !ge_probe_fixed) {
             ge_probe_mode = stat_frames / 120 % 6;

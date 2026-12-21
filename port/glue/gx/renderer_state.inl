@@ -134,6 +134,7 @@ static int ge_cycle, ge_probe_mode, ge_probe_fixed, ge_busy, ge_sync_probe, fram
                  (ge_probe_mode == 6 || ge_probe_mode == 3) && ge_probe_fixed ? (b_) + 1 : (d_))
 /* enemyoff.txt (hex), docs/devlog.md: bit0 = no Ganado cap (old path), bit1 = test: kill a Ganado every 5 s */
 u32 re4_enemyoff;
+int glue_shd_probe; /* shdprobe.txt: shadow.cpp logs the Id 4 (shadow) lights */
 /* trans.cpp Render: this room and moment may use the W1 cut */
 int re4_w1_on;
 /* trans.cpp / trans_lit.cpp: 1 = all scenery (kindid 2) takes the room ambient only. Never defined until 2026-12-20:

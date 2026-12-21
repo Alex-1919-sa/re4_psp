@@ -972,6 +972,10 @@ f32 cLightMgr::getFogEnd()
     return LightEnv.Fog.End;
 }
 
+#ifdef __psp__
+extern "C" int glue_fog_probe;   // PSP port probe (fogprobe.txt)
+extern "C" void glue_log(const char*, ...);
+#endif
 // Programs GX fog from LightEnv.Fog (black when Disp_flg 0x4000 or thermal) and the view far plane.
 void cLightMgr::setFog()
 {
@@ -1071,6 +1075,21 @@ int cLightMgr::setEnv(cLightEnv* pLe, int hokan)
     }
 #endif
     fogNew = pLe->Fog;
+#ifdef __psp__
+    {   // PSP port probe (fogprobe.txt): the cut's environment block as the PS2 data has it
+        if (glue_fog_probe) {
+            const u8* e = (const u8*)pLe;
+            char hx[0x64 * 2 + 1];
+            for (int i = 0; i < 0x64; i++) {
+                const char* d = "0123456789abcdef";
+                hx[2 * i] = d[e[i] >> 4], hx[2 * i + 1] = d[e[i] & 15];
+            }
+            hx[0xC8] = 0;
+            glue_log("fogenv: type %d %.0f..%.0f col %02x%02x%02x env %s\n", pLe->Fog.Type, pLe->Fog.Start, pLe->Fog.End,
+                     pLe->Fog.Color.r, pLe->Fog.Color.g, pLe->Fog.Color.b, hx);
+        }
+    }
+#endif
     if (hokan < 0) {
         m_Hokan = pLe->Hokan;
     } else {

@@ -15,7 +15,8 @@
 #define SUN_REC 512
 #define SUN_SHADE 0x8C /* shadow brightness (x0.55) */
 int sun_shadow_on, sun_shadow_dbg; /* sundbg.txt: 1 receivers red, 2 the map on screen */
-static f32 sun_dir[3] = {-0.304f, 0.819f, 0.486f}; /* to the sun, r100 (shadowbake.wall_sun) */
+f32 sun_dir[3] = {-0.304f, 0.819f, 0.486f}; /* to the sun, r100 (shadowbake.wall_sun); sundir.txt "x y z": any room */
+int sun_any_room;
 static struct {
     NrMesh *m;
     f32 w[3][4]; /* world matrix */
@@ -24,9 +25,10 @@ static struct {
 static int sun_rec_n, sun_done_frame = -1;
 static u32 sun_frames, sun_casters, sun_receivers;
 
+static inline int sun_now(void) { return sun_shadow_on == 3 ? !((stat_frames / 30) & 1) : sun_shadow_on; }
 static void sun_shadow_record(NrMesh *m, const f32 pm[3][4], const f32 mv[3][4])
 {
-    if (!sun_shadow_on || !m || m->skin || sun_rec_n >= SUN_REC || projection_type != 0) {
+    if (!sun_now() || !m || m->skin || sun_rec_n >= SUN_REC || projection_type != 0) {
         return;
     }
     if (sun_done_frame == (int)stat_frames) {
@@ -46,6 +48,36 @@ static int sun_flat(const struct NrPBox *b, f32 k)
     return w >= 2000.0f && wy <= w * 0.25f;
 }
 
+/* the mesh's receiver and caster parts, once (the per-frame test over every part cost ~0.7 ms, device cpusamp) */
+static int sun_parts(NrMesh *m)
+{
+    if (m->sunp) {
+        return 1;
+    }
+    if (!m->pbox) {
+        return 0;
+    }
+    u16 *p = malloc((m->np ? m->np : 1) * sizeof *p);
+    if (!p) {
+        return 0;
+    }
+    f32 k = power_of_two(-m->frac);
+    u32 nr = 0, nc = 0;
+    for (u32 i = 0; i < m->np; i++) {
+        if (m->ent[i] && !m->pbox[i].skip && sun_flat(&m->pbox[i], k)) {
+            p[nr++] = i;
+        }
+    }
+    for (u32 i = 0; i < m->np; i++) {
+        if (m->ent[i] && m->frag[NR_LEVELS * i + 1] && !sun_flat(&m->pbox[i], k)) {
+            p[nr + nc++] = i;
+        }
+    }
+    m->sun_nr = nr, m->sun_nc = nc;
+    m->sunp = p;
+    return 1;
+}
+
 /* rows: s = (U.p - u0) / ext, t = 1 - (V.p - v0) / ext (the target's rows go down) */
 static void sun_basis(f32 U[3], f32 V[3], f32 *u0, f32 *v0)
 {
@@ -63,11 +95,11 @@ static void sun_basis(f32 U[3], f32 V[3], f32 *u0, f32 *v0)
 
 static void sun_shadow_pass(void)
 {
-    if (!sun_shadow_on || !sun_rec_n || !frame_open || sun_done_frame == (int)stat_frames || projection_type != 0) {
+    if (!sun_now() || !sun_rec_n || !frame_open || sun_done_frame == (int)stat_frames || projection_type != 0) {
         return;
     }
     extern unsigned char *pG;
-    if (!pG || *(u16 *)(pG + 0x4F9C) != 0x100) {
+    if (!pG || (*(u16 *)(pG + 0x4F9C) != 0x100 && !sun_any_room)) {
         sun_rec_n = 0;
         return;
     }
@@ -116,17 +148,19 @@ static void sun_shadow_pass(void)
     sceGuStencilOp(GU_KEEP, GU_KEEP, GU_REPLACE);
     for (int r = 0; r < sun_rec_n; r++) {
         NrMesh *m = sun_rec[r].m;
+        if (!sun_parts(m) || !m->sun_nc) {
+            continue;
+        }
         ScePspFMatrix4 g;
         dl_model_matrix(&g, sun_rec[r].w, power_of_two(15 - m->frac));
         sceGuSetMatrix(GU_MODEL, &g);
         sceGuEnable(GU_ALPHA_TEST);
         sceGuAlphaFunc(GU_GREATER, 0x40, 0xFF);
-        f32 k = power_of_two(-m->frac);
-        for (u32 i = 0; i < m->np; i++) {
-            if (!m->ent[i] || !m->frag[NR_LEVELS * i + 1] || (m->pbox && sun_flat(&m->pbox[i], k))) {
-                continue;
-            }
-            sceGuCallList(m->frag[NR_LEVELS * i + 1]);
+        if (!sun_parts(m)) {
+            continue;
+        }
+        for (u32 j = 0; j < m->sun_nc; j++) {
+            sceGuCallList(m->frag[NR_LEVELS * m->sunp[m->sun_nr + j] + 1]);
         }
         sun_casters++;
     }
@@ -144,6 +178,10 @@ static void sun_shadow_pass(void)
     ge_mode_valid = 0;
     apply_view_slow(); /* the frame's viewport, scissor and projection */
 
+    if (sun_shadow_on == 2) { /* cost split: casters only */
+        sun_rec_n = 0;
+        return;
+    }
     /* 2. receivers: the flat parts again, the target projected on them */
     static u32 __attribute__((aligned(64))) pal[256];
     if (!pal[0]) {
@@ -200,18 +238,16 @@ static void sun_shadow_pass(void)
         f32 k = power_of_two(-m->frac), kk = power_of_two(15 - m->frac);
         const f32(*w)[4] = sun_rec[r].w, (*mv)[4] = sun_rec[r].mv;
         int any = 0;
-        for (u32 i = 0; i < m->np; i++) {
-            if (!m->ent[i] || !m->pbox || m->pbox[i].skip) {
-                continue;
-            }
+        if (!sun_parts(m)) {
+            continue;
+        }
+        for (u32 j = 0; j < m->sun_nr; j++) {
+            u32 i = m->sunp[j];
             const struct NrPBox *b = &m->pbox[i];
             f32 lo[3], hi[3];
             for (int a = 0; a < 3; a++) {
                 lo[a] = b->bmin[a] * k;
                 hi[a] = b->bmax[a] * k;
-            }
-            if (!sun_flat(b, k)) {
-                continue;
             }
             /* the main pass's level: nearest corner's view depth (model_culling.inl box_test) */
             f32 zmax = mv[2][3];

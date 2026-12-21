@@ -52,6 +52,8 @@ typedef struct NrMesh {
         u8 small, skip;
         u16 pad;
     } *pbox;
+    /* sun shadows (sun_shadows.inl): part indices, receivers (flat) first then casters, built on first use */
+    u16 *sunp, sun_nr, sun_nc;
 } NrMesh;
 
 /* (r50d candle glow in wrong colours, PSP only): the DXT -> CLUT reset (gx.c ge_clut_pre) was recorded into a fragment
@@ -143,6 +145,7 @@ static void nr_flush(void)
             free(m->draw);
             free(m->state_id);
             free(m->pbox);
+            free(m->sunp);
             free(m);
             m = n;
         }

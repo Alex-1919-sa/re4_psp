@@ -3,7 +3,9 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
                                                                    const void *pal, f32 depth)
 {
     /* lit: always with the GE's doubling (the PS2's sum reaches 255 = 2.0) */
-    f32 f = s * 0.5f;
+    /* characters: the PS2's colour factor below 1 (PS2_FACTOR 0.5 / 0.75) is not applied to them: Leon at the PS2
+     * spawns r103 / r100 / r102 (factor 0.5 / 0.75 / 1.5) PS2 48 / 53 / 42, PSP with it 21 / 43 / 42 (2026-12-21) */
+    f32 f = (pal && s < 1.0f ? 1.0f : s) * 0.5f;
     /* vertex colours only when the game's channel takes them (as material()): most scenery carries colours but is lit
      * with the material colour; with lighting on the GE ignores the stored colours (sceGuColorMaterial(0)) */
     if (__builtin_expect(!m->vc, 0)) {

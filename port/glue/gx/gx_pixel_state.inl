@@ -102,6 +102,9 @@ static f32 fog_original_start; /* the start that decides the W1 ramp (fog_fit) *
 extern f32 glue_dl_far;
 /* Fog hides the draw-distance cut (re4dc idea): the game's linear fog keeps its value 5000 units before the
  * cull distance and reaches 100 % at it. The GE fog is one linear ramp, so the faint fog nearer than that is lost. */
+int glue_fog_probe;
+int glue_fog_var; /* fogvar.txt test: 2 no ramp in every room; 9 the type-4 ramp as before 2026-12-21 */
+static int fog_curve;
 static void fog_fit(void)
 {
     f32 s = fog_start, e = fog_end, far = glue_dl_far;
@@ -117,7 +120,10 @@ static void fog_fit(void)
     }
     /* the game's fog start kept, full fog at the cull distance (moving the start out to meet the cull
      * distance took the haze off everything nearer: r101 3161 -> 16870, distant trees black, scenes far too dark) */
-    if (e > far && fog_ramp && far > s) {
+    /* the PS2 fog curve (type 4, fitted to the cut distance in GXSetFog) is not ramped to full fog at the cut: the ramp
+     * left r100 without haze nearer than 25 m (PSP vs PS2 at the spawn: mean 34 / 48, p10 7 / 20; without: 46 / 48,
+     * 21 / 20). Distant objects appear about 60 % fogged at the cut. */
+    if (e > far && fog_ramp && far > s && !fog_curve && glue_fog_var != 2) {
         e = far;
         /* W1: a short cut distance makes the game's ramp (village start -7 m) nearly solid near the camera:
          * the start moves out to 30 % of the distance (closer fog wall, a deliberate concession) */
@@ -132,6 +138,13 @@ static u32 fog_color;
 static int fog_ramp_on(void) { return fog_on && fog_ramp && fog_ge_end < fog_end; }
 static u32 fog_color_now(void) { return fog_color; }
 /* the cull distance comes before the game's fog end */
+void glue_fog_report(void)
+{
+    if (glue_fog_probe) {
+        glue_log("fog: on %d start %.0f end %.0f ge %.0f..%.0f orig %.0f col %06x far %.0f\n", fog_on, fog_start, fog_end,
+                 fog_ge_start, fog_ge_end, fog_original_start, fog_color, glue_dl_far);
+    }
+}
 static int fog_cut_on(void) { return fog_on && fog_end > glue_dl_far; }
 void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
 {
@@ -149,6 +162,7 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
      * through the curve at 400 and at the W1 draw distance. It was linear over 10..80 % of s..e: r40b's haze
      * (-8010..572615) started at 50 m, blacks stayed black (PS2 p5 19 15 13). Rooms whose old start is inside the draw
      * distance keep the W1 ramp */
+    fog_curve = 0;
     if ((type & 7) == 4 && fog_on) {
         f32 z0 = 400.0f, z1 = re4_w1_far, x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
         f32 f0 = x0 > 0.0f ? 1.1f - 0.11f / (x0 + 0.1f) : 0.0f, f1 = x1 > 0.0f ? 1.1f - 0.11f / (x1 + 0.1f) : 0.0f;
@@ -159,7 +173,13 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
             f32 k = (z1 - z0) / (f1 - f0);
             fog_start = z0 - f0 * k;
             fog_end = fog_start + k;
+            fog_original_start = fog_start;
+            fog_curve = glue_fog_var != 9;
         }
     }
     fog_fit();
+    if (glue_fog_probe && type && (glue_fog_probe++ % 30) == 1) { /* fogprobe.txt: the game's fog (type 0 = off, the filters' own passes) */
+        glue_log("fogset: type %d game %.0f..%.0f col %06x -> %.0f..%.0f ge %.0f..%.0f far %.0f\n", type, s, e, fog_color,
+                 fog_start, fog_end, fog_ge_start, fog_ge_end, glue_dl_far);
+    }
 }

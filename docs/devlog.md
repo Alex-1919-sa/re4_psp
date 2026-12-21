@@ -1771,3 +1771,27 @@ Suggested changes (only suggested; snd.c and the music player belong to others):
 - `walkpaths.py`: sweep routes from the spawn point; viewpaths.json had no doors for 136 of 164 rooms.
 - `port/tools/device/stick.py PACKAGE`: copies a package over psplink to the PSP's memory card and checks every file's CRC
   (4.6 GB in 37 min; unchanged files are kept). `package.sh` SKIPMOV leaves movies out when the card is too small.
+
+### 2026-12-21: r100 fog missing nearer than 25 m; characters too dark where the PS2 colour factor is below 1
+
+Checked with `port/tools/device/quickshot.py SNAPSHOT rNNN.. [--sw name.txt=value]` (new): one PSP boot per room, debug-menu
+spawn at the PS2 sweep pose, shots with the sun shadows off and on, `build/run/qs_ROOM.jpg` = PS2 | off | on, 37 s a room.
+- Fog: r100's fog is the PS2 curve (type 4). GXSetFog fits it to a line, but `fog_original_start` kept the old 10 % rule
+  (25.3 m), and `fog_fit` then ramped from there to full fog at the 30 m cut: no haze nearer than 25 m. Now the fitted line
+  is kept for type 4, without the ramp to the cut. r100 spawn, PSP vs PS2: mean 34.5 -> 46.4 (PS2 47.6), std 24.4 -> 20.6
+  (21.2), p10 7 -> 21 (20). Distant objects now appear about 60 % fogged at the cut (r100 30 m, r102 18 m). `fogprobe.txt`
+  logs the game's fog and the GE's; `fogvar.txt` 9 = the old ramp, 2 = no ramp in every room (test only).
+- Characters: the PS2 colour factor (PS2_FACTOR 0.5 / 0.75) is not applied to them on the PS2. Leon's back at the spawns
+  r103 / r100 / r102 (factor 0.5 / 0.75 / 1.5): PS2 48 / 53 / 42, PSP before 21 / 43 / 42, now 38 / 48 / 42.
+- Open: r103 draws no houses beyond the 18 m cut where the PS2 shows them: bright fog wall, frame std 30 vs 22.
+- The r100 shadow light (Id 4) has kind 5 = the foot-blob light; no shadow light for the Ganado behind the blinds there.
+- Sun shadows (sunshadow.txt, still off by default): no flicker with them held on (two consecutive PSP frames differ only
+  on Leon; the flicker seen during quickshot runs was its test mode "3", on in even seconds). Cost at the r100 spawn (PSP,
+  frames 840-1200, each twice): render setup +1.1 ms -> +0.4 ms after the per-mesh caster / receiver part lists
+  (`sun_parts`; the per-frame flat test over every part was ~0.7 ms). What is left (~0.26 ms command building) was not
+  moved to the ME (user: stop there).
+- Village (r103) fog wall, measured: the PS2 fog there is linear -7.7..113 m (about 20 % at the 18 m cut); the port's
+  ramp to the cut makes a wall. A 40 m cut with the PS2 line (`worldoff.txt` "0 40000", `fogvar.txt` 2) matches the PS2
+  frame (mean 55.8 / 55.4, p10 31 / 32), but costs village combat (rapid route) render setup +1.2..+3.2 ms (heaviest
+  window 17.4 -> 20.6 ms, 28.8 -> 27.0 fps): not taken. Open, as is the user's report of sky and fog breaking apart when
+  a Ganado grabs Leon and the camera looks at the sky (not reproduced yet).

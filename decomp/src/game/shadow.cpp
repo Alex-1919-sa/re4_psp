@@ -46,6 +46,10 @@ static void drawTexture2(GXTexObj* tex, s16 x, s16 y, s16 z, s16 w, s16 h)
 // game/trans.cpp; uninitialised there, so not in trans.h (a header extern reorders trans.cpp's .bss)
 extern GXTexObj IndTex[2];
 
+#ifdef __psp__
+extern "C" void glue_log(const char*, ...);   // PSP port probe (shdprobe.txt)
+extern "C" int glue_shd_probe;
+#endif
 static int SHADOW_NUM_MAX = 0;
 static int g_Shd_render_size = 0x100;
 static int g_Shd_tex_size = 0x80;
@@ -173,6 +177,11 @@ int ShdInit(ShdHeader* data)
         obj->matUpdate();
         obj->LightInfo.updateMatrix(obj);
         g_objTbl[i] = obj;
+#ifdef __psp__
+        {   // PSP port probe: the room's shadow receivers
+            if (glue_shd_probe) glue_log("shd: receiver %d of %d at %.0f %.0f %.0f\n", i, (int) data->num, obj->pos.x, obj->pos.y, obj->pos.z);
+        }
+#endif
     }
     return data->num;
 }
@@ -326,6 +335,13 @@ void ShadowTrans()
             }
         }
         w = (LIT04_MOVE_FREE*) l->work;
+#ifdef __psp__
+        {   // PSP port probe (2026-12-21, the r100 blinds): shadow lights the room has
+            if (glue_shd_probe && (glue_shd_probe++ % 300) == 1) {
+                glue_log("shd: Id4 light kind %d type %d be %x lkind %x receivers %d\n", w->Kind, l->Type, l->be_flag, l->Kind, g_objNum);
+            }
+        }
+#endif
         if (w->Kind == 5) {
             continue;
         }
@@ -476,6 +492,13 @@ int Fit_ParallelShadowModelSet(cModel* m, int self)
             }
         }
         w = (LIT04_MOVE_FREE*) l->work;
+#ifdef __psp__
+        {   // PSP port probe (2026-12-21, the r100 blinds): shadow lights the room has
+            if (glue_shd_probe && (glue_shd_probe++ % 300) == 1) {
+                glue_log("shd: Id4 light kind %d type %d be %x lkind %x receivers %d\n", w->Kind, l->Type, l->be_flag, l->Kind, g_objNum);
+            }
+        }
+#endif
         if (w->Kind == 5) {
             continue;
         }
@@ -1680,6 +1703,13 @@ ShadowMng* GetCastShadowMngPtr(cModel* m)
             continue;
         }
         w = (LIT04_MOVE_FREE*) l->work;
+#ifdef __psp__
+        {   // PSP port probe (2026-12-21, the r100 blinds): shadow lights the room has
+            if (glue_shd_probe && (glue_shd_probe++ % 300) == 1) {
+                glue_log("shd: Id4 light kind %d type %d be %x lkind %x receivers %d\n", w->Kind, l->Type, l->be_flag, l->Kind, g_objNum);
+            }
+        }
+#endif
         if (w->Kind == 5) {
             continue;
         }
