@@ -10,7 +10,7 @@ mkdir -p $R/prebuilt/link/stub $R/prebuilt/gen $R/port/tools $R/decomp/tools/mot
 cp build/link/stub/{EBOOT.PBP,re4.prx} $R/prebuilt/link/stub/
 cp build/{edram4,mefw}.prx build/manifest.json $R/prebuilt/
 cp build/gen/rel_table.c $R/prebuilt/gen/                    # module ids for asset_index.py
-cp port/tools/{sndconv,pvsrast}.c port/tools/{ps2build,package}.sh $R/port/tools/
+cp port/tools/{sndconv,pvsrast,decim}.c port/tools/{ps2build,package}.sh $R/port/tools/
 python3 - $R <<'PY'
 # the converters: the scripts the .sh files name and every module of ours they import, at any depth
 import os, re, shutil, sys

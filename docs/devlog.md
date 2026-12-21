@@ -28,6 +28,16 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-21 (night): CI release, player README, docs check
+
+- `.github/workflows/build.yml`: every push to main builds in the `pspdev/pspdev` image (build.py, link.py, edram4 + mefw prx),
+  runs `release.sh` and publishes the zip as GitHub release `vYYYYMMDD-<sha>`. A fresh clone built the same way locally (35 s).
+- README: the player part is now five numbered steps (tools, download, convert, copy, play) with a Python venv for numpy/scipy;
+  the developer part sits under "For developers", which `release.sh` strips from the zip's README.
+- Docs check: me.md opening said MIST was the default (it is the worker; `mist.txt` = MIST). ps2_assets.md: the staged r100
+  importer and placement matcher were removed with the GC disc; marked superseded. Historical docs got a pointer to the
+  gx.c rename map. bugs.md: today's open bugs and the PSP-checked fixes.
+
 ### 2026-12-21 (night): faster conversion (conv.py -j work queue)
 
 ps2build.sh 2026-12-17: conv 63 of 69 min; the other steps are short or already parallel (bgm, movies, lod_export pools; pvsrast

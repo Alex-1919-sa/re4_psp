@@ -11,7 +11,7 @@ Every script explains its arguments in the comment at its top. Run them from the
 | `build.py`, `manifest.py` | compile the game code; `manifest.py` decides which files |
 | `link.py` | compiles `port/glue`, links everything into `build/link/EBOOT.PBP` and `re4.prx` |
 | `hotorder.py`, `hot_order.txt` | order of the most used functions in memory |
-| `package.sh`, `release.sh` | the folder for the memory stick; the zip for a release |
+| `package.sh`, `release.sh` | the folder for the memory stick; the zip for a release (GitHub Actions runs `release.sh` on every push to main: `.github/workflows/build.yml`) |
 | `format.sh` | code layout, run it before a commit |
 
 ## Convert the game data

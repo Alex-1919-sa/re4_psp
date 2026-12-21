@@ -15,6 +15,12 @@ The single list of open defects. A line goes away only after a check on a real P
 - Rooms whose base light changes with the camera use one value (31 rooms, `ps2body.py` lit_amb).
 - Lights that flicker, move or belong to effects do not light rooms and characters (a speed decision).
 - Textures are 128 pixels at most in rooms and on enemies, 256 on Leon, Ashley and in menus.
+- Item pickup screen: the 4:3 picture is stretched to 16:9 (the screen turns the game's 16:9 band off).
+- r106: tree leaves have white outlines (not the texture data: blend order or the screen filter).
+- r101: the water at x -30964 z 10393 shows through the fog. Where the port's fog does not cover the sky, the sky draws black.
+- Codec and inventory portraits: sharper and less zoomed than on the PS2; the PS2's refraction warp of the screen copy (heat
+  shimmer, codec static) is not ported.
+- Mercenaries characters: HUNK shows a model with sunglasses and slicked hair (wrong player model file for the bonus characters).
 
 ## Speed (target: 33.3 ms of CPU per frame, 30 fps)
 
@@ -35,9 +41,23 @@ Measured on a PSP-2000, 2026-12-19:
   happened outside a load and may be another one.
 - About 1 MB of the PSP's memory is free in the worst rooms (r101, r201, r227, r31c).
 - r206: one object is missing (obm5500, `Event::GetMod : mod failed`).
+- Freeze after the r101 bell cutscene (once, 2026-12-21): the game thread stayed suspended. Not reproduced since; the freeze
+  dump now names the stuck task.
+- Ganados never grab Leon (the grab check is not reached within 1.1 m).
+- r103: shooting a medallion shows no popup.
+- r106: sound effects keep looping (one short effect about every 0.7 s; `selog.txt` logs the requests).
+- r101 house at x -5878 z -13142: 24 fps, 42 ms CPU in a simple view.
 - r10d: the boat's sound after getting off has a fix that nobody has listened to yet.
 - Partner prompts, quick-time prompts and the merchant's buy list need a check.
 - One undrawn display list of 2,048 bytes (key f77c3bc3), source file unknown.
+
+## Fixed 2026-12-21, checked on the PSP
+
+- Codec and menu Leon pale with dark eyes: the codec glow was added over the whole portrait (the PS2 limits it by a mask in the
+  copy's alpha). Menu characters also needed the GE's 2x colour.
+- Opening shot of r101: no fog and a black sky (the port's 18 m fog was off in stage-1 cutscenes).
+- Options: Screen Adjust has a sharpness slider (0 soft, 10 filter off) instead of brightness; the widescreen row is gone.
+- Warmer light colours on characters and scenery (`lwarm.txt` sets them; `warm.txt` tints the whole screen, off by default).
 
 ## Fixed 2026-12-20, checked in PPSSPP only
 

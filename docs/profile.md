@@ -1,6 +1,7 @@
 # CPU profile: stalls and cache misses (2026-11-21)
 
 > Historical (2026-11-21). Current numbers and plan: [bugs.md](bugs.md).
+> File names before 2026-12-20 are the old ones (`nr.h`, `gx_dl.h`, `gx_tex.h` ...): the map is in devlog.md, "gx.c split, clear names".
 
 Device: PSP-2000, 333 MHz. Scene: the village with enemies (input_village.txt), presented frames 2400-2520.
 Tool: fnprof (README 2026-11-21: `RE4_FNPROF=1` build, `FNPROF=1 devrun.sh`, `port/tools/debug/fnprof.py`).

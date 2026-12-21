@@ -188,7 +188,7 @@ Offline converter PS2 -> existing PSP sidecar: workable for rigid models (items,
 5. Skinned characters: synthesise the full GC ModelData (vtxOrig, nrmOrig, weights, blend/flip) from PS2 batches. Evaluate LOD/poly counts (Leon, Ganado) before committing.
 6. Rooms (SAT, EAT, ETM, EFF): only after models are consistent with the PS2 versions; swap whole files per room, not per tag.
 
-## 6. Probe scripts (build/ps2/tools/)
+## 6. Probe scripts (build/ps2/tools/, local only, not in git)
 
 - `afs.py` AFS reader (`Afs.get(name|index)`, list in `build/ps2/afs_list.txt`).
 - `cont.py` container parser (LE/BE).
@@ -218,7 +218,7 @@ The three vectors occupy 16 bytes each, with model/texture/motion/work IDs at +0
 The r100_01 container is little-endian but its embedded SMD uses the big-endian GC
 layout. Its BIN table starts at 0x1CE0, exactly 0x10 + 102 × 0x48.
 
-Run `port/tools/room_work_matches.py IMAGE r100 r101 r102 r103` to count numbered
+`room_work_matches.py` (removed, see below) counted numbered
 placements with a non-null model entry, texture ID and no motion ID, including room blocks. One-to-one
 exact transform matches are candidates for a mesh and material comparison. Counts
 include all eligible records regardless of whether their group is currently visible.
@@ -230,73 +230,8 @@ include all eligible records regardless of whether their group is currently visi
 | r102 | 46 | 43 | 2 | 20 | 24 |
 | r103 | 286 | 134 | 4 | 31 | 251 |
 
-### Read-only r100 mesh check and staged import
+### Superseded (2026-12-11)
 
-The pilot diagnostic can be run against the pinned GC image and extracted PS2 AFS:
-
-```sh
-python3 port/tools/r100_ps2_pilot.py ~/Downloads/re4_g4be08/disc1.gcm
-```
-
-The SMD TPL directory contains relative offsets, not a count prefix. For matched
-`SMD4/work2`, GC texture-table id 0 points to offset `0x20`, whose embedded TPL
-has zero entries. PS2 texture-table id 0 points to offset `0x10`, whose embedded
-TPL has 55 entries. The PS2 mesh uses texture slot 52, present as a 128×128
-PSMT4 image. Its local bounds match the GC mesh exactly (`-20775..15053`,
-`-482..3896`, `-10332..6633`); it has 164 triangles vs GC's 340, with the same
-part count, flags, and non-texture material fields. The differing numeric texture
-ids and UV ranges are platform-local: the importer keeps PS2 geometry, UVs, and
-slot 52 together, so it needs no GC-to-PS2 UV remap. The measured GC UV box is
-`(-1.398..2.402, -2.234..3.234)` and PS2's is `(0.492..0.836, 0.492..0.828)`.
-The diagnostic reports the GC non-white vertex colour as an appearance caveat.
-It is read-only and emits no asset files.
-
-To stage the room pilot, start with a complete converted-disc clone, including
-the sound `.vag`/`.idx` files and GE sidecars. A v4 GE sidecar also requires its
-matching `ge.pak`. The importer reads the original GameCube GCM and the PS2
-`BIO4DAT.AFS`, then uses `build/disc_snd` as the immutable converted-room
-scaffold and writes into a separate clone, `build/disc_ps2room` (copy disc_snd there first). It fails
-closed if the stage, baseline room/sidecar, or r100 nested sound entries are
-missing. Use the converter Python environment with NumPy/SciPy available:
-
-```sh
-PYTHONPATH=port/tools /path/to/converter-python port/tools/r100_ps2_import.py \
-  ~/Downloads/re4_g4be08/disc1.gcm
-```
-
-The selected placement is isolated in unused SMD4 BIN13/TPL1 slots; BIN0 and
-TPL0 are shared by other works and remain unchanged. The importer converts the
-PS2 geometry and embedded PS2 texture through the normal converter, remaps its
-single material from texture 52 to slot 0, then transplants only the new mesh,
-texture and work IDs into the converted baseline room. Other room entries and
-the other SMD4 work records stay byte-identical. Keeping the baseline's
-converted model records also preserves the existing GE display-list stamps and
-GE-skin flags; regenerating unrelated models with a partial converter would
-remove those fields and changes the hardware result. The baseline sidecar is
-merged with the two new GE entries and written as a valid inline v3 sidecar,
-without repacking or changing unrelated entries in `ge.pak`.
-
-Reruns are repeatable: they always rebuild from the original GCM/PS2 assets and
-the configured `--baseline`, never from the previously modified staged room.
-The default baseline must remain a complete compatible converted disc. Set
-`--stage` only to a separate cloned disc; the importer refuses to use the
-baseline directory as its output.
-
-Validate placement/sound preservation and the slot-52 T4 payload/CLUT with:
-
-```sh
-PYTHONPATH=port/tools /path/to/converter-python build/run/verify_ps2room30.py
-```
-
-For a PS2 character conversion, audit the model first, then convert only the
-selected GC container using the model and texture replacements in the default
-`build/ps2/iso/DATA/BIO4DAT.AFS`:
-
-```sh
-python3 port/tools/ps2swap.py check pl00
-python3 port/tools/conv.py ~/Downloads/re4_g4be08/disc1.gcm --ps2 --only 'em/pl00.drs' --out build/disc_ps2_chars
-```
-
-This produces a selected DRS and GE sidecar in the staging directory; pl00's
-known hair entries remain GC. Ensure the PS2 AFS exists at the default path.
-This subset is not a complete release tree.
+The staged r100 importer, its pilot and the GC/PS2 placement matcher were removed when the port dropped the GameCube disc. Every
+asset now comes from the PS2 disc alone, whole files at a time: `port/tools/ps2build.sh` (run by `build.sh`), converters
+`ps2body.py`, `ps2swap.py`, `conv.py ps2`. The counts above are kept as a record.

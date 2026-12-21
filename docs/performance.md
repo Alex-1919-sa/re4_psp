@@ -1,6 +1,7 @@
 # Performance handoff (rewritten 2026-11-19; measurements from 2026-11-14)
 
 > Historical (rewritten 2026-11-19, later rounds appended). Current numbers and plan: [bugs.md](bugs.md).
+> File names before 2026-12-20 are the old ones (`nr.h`, `gx_dl.h`, `gx_tex.h` ...): the map is in devlog.md, "gx.c split, clear names".
 
 **Target: locked 30 fps on the real PSP. Not achieved.** Best builds: dev_90 23.1 fps (old renderer), dev_93 21.1 fps (native
 subset), dev_97 18.9 fps (more native draws). Moving to native draws raised both CPU and GE cost so far.

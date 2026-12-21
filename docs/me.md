@@ -1,8 +1,10 @@
 # Media Engine notes
 
-The game runs ME jobs through MIST by default (port/glue/me.c, me_task.c). The old standalone reset-vector worker (port/me) was
-deleted 2026-11-20. Since 2026-11-27 the default is a reset-vector worker (`mist.txt` = the old firmware ME + MIST path) built on psp-media-engine-custom-core
-(see "ME worker" below).
+The default is our own worker loop on the ME (`port/glue/me_worker.cpp`, started by `port/glue/me.c`; jobs in `me_task.c`),
+built on psp-media-engine-custom-core (see "ME worker" below). `mist.txt` in the game folder switches to the firmware ME + MIST
+path instead. The first standalone reset-vector worker (`port/me`) was deleted 2026-11-20.
+
+> File names before 2026-12-20 are the old ones (`nr.h` ...): the map is in devlog.md, "gx.c split, clear names".
 
 ## ME and GE safety rules — 2026-11-28 (read before touching ME or GE wait code)
 
