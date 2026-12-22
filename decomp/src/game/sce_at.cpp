@@ -592,6 +592,11 @@ int sceAtCheck_main(cEm* em, int target_type)
                 }
                 break;
             }
+#ifdef RE4_PSP
+            if (ft > 0x14) {
+                continue;  // PS2 data has type 21 (Ada's grapple points, Separate Ways): no handler in this code
+            }
+#endif
             ActBtn.set(kind, w->priority, (void*) sceAtFunc_tbl[ft].func, w, c, DISP_A_NORMAL, ACT_FUNC_SCE_AT, (void*) em);
             continue;
         }

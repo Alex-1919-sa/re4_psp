@@ -133,6 +133,32 @@ extern "C" void re4_test_save()
         TaskExec(2, (TaskFunc)re4_save_task, 0);
     }
 }
+// "<read no> ARM id" in input.txt (test): get 10 of a weapon item and equip it, as closing the inventory does (sscrn.cpp)
+#include "item.h"
+static unsigned s_arm;
+static void re4_arm_task()
+{
+    if (ItemMgr.search(s_arm) == 0) {
+        ItemMgr.get((ITEM_ID)s_arm, 10);
+    }
+    cItem *item = ItemMgr.search(s_arm);
+    int armed = item && ItemMgr.arm(item);
+    int no = WeaponId2WeaponNo(ItemMgr.weaponId()), type = WeaponId2WeaponType(ItemMgr.weaponId());
+    glue_log("pad: arm item %02x: %d, weapon %d type %d\n", s_arm, armed, no, type);
+    if (armed) {
+        pPL->weaponRelease();
+        pPL->weaponLoad(no, type);
+        pPL->weaponInit();
+    }
+    TaskExit();
+}
+extern "C" void re4_test_arm(unsigned item)
+{
+    s_arm = item;
+    if (pPL != 0 && TaskStatus(2) == 0) {
+        TaskExec(2, (TaskFunc)re4_arm_task, 0);
+    }
+}
 // G3.4 log: kills, pesetas
 extern "C" void re4_test_counts(unsigned *out)
 {

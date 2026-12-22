@@ -29,6 +29,9 @@ import meshbin
 AFS_PATH = os.path.join(ROOT, "build/ps2/iso/DATA/BIO4DAT.AFS")
 BAKE_AMB = (0.0, 0.0, 0.0)   # added before BAKE_GAIN (ps2body.lit_amb), not to models with the PS2 flag 0x40000000
 BAKE_GAIN = 1.0              # baked room colours x this (ps2body.room_file: the room LIT's largest PS2 colour factor, 2026-12-18)
+# warmer baked room colours (2026-12-22, closer to the GameCube version): x R G B / 256, the same as the model lights
+# (gx/gx_lights.inl lwarm); "256 256 256" = the PS2's own colours
+BAKE_WARM = tuple(int(x) / 256 for x in os.environ.get("PS2_BAKE_WARM", "276 256 226").split())
 T4 = {}                      # valid CMPR bytes -> (GE palette, T4 texels, width, height)
 T4_BAD = set()               # payloads ambiguous across palettes/dimensions; keep these as ordinary CMPR
 T4_FX = set()                # effect-pack payloads (gc_tpl soft_t4): T4 on any path (conv.tpl gives etc/ files no T4 otherwise)
@@ -285,7 +288,7 @@ def ps2_mesh(b, g=None):
                 v0, v1, v2 = vv[:3]
                 ci = 0
                 if baked:
-                    r, g_, b_ = (max(0, min(255, int((q + (0 if flags & 0x40000000 else BAKE_AMB[k])) * BAKE_GAIN + 0.5))) for k, q in enumerate(vv[3][:3]))
+                    r, g_, b_ = (max(0, min(255, int((q + (0 if flags & 0x40000000 else BAKE_AMB[k])) * BAKE_GAIN * BAKE_WARM[k] + 0.5))) for k, q in enumerate(vv[3][:3]))
                     a = max(0, min(255, vv[3][3]))
                     ci = clr.setdefault(r << 24 | g_ << 16 | b_ << 8 | min(255, a * 2), len(clr))
                 wi = bones[0] if rigid and g is None and bones else 0    # rigid: one matrix per head, the part's bone
@@ -510,6 +513,10 @@ def quantize_rgba(img, k=16):
     return pal, [where[tuple(q)] for q in img]
 
 
+KEEP_T8 = [False]        # ss_term.dat (the codec screen), core.dat (soft glows: the codec's backdrop, lamp halos): 256-colour
+                         # pictures also go into T8 (16 colours or DXT1 drew their gradients as rings)
+T8 = {}                  # valid CMPR bytes -> (256 x 8888 palette, swizzled T8 texels): for the sidecar
+KEEP_STRIPS = [False]    # core.dat: 8-texel strips keep their length (the codec's 8 x 256 stripe mask averaged to grey at 128)
 DEFAULT_CAP = [int(os.environ.get("TEX_CAP", "128"))]      # 3D models; ps2body sets GE_MAX for the menu files (ss/)
 
 
@@ -545,7 +552,7 @@ def gc_tpl(d, gc=None, masks=frozenset(), texs=None, soft_t4=False, cap=None, tr
             ws, wt = struct.unpack_from(">II", gc, th + 0x10)
         if cap is None:                                 # menus / HUD pass texconv.GE_MAX (as conv.tpl keeps them at 512)
             cap = DEFAULT_CAP[0]                        # conv.TEX_CAP: conv.tpl would resample the slot as CMPR
-        if w > cap or h > cap:
+        if (w > cap or h > cap) and not (KEEP_STRIPS[0] and min(w, h) <= 8):
             nw, nh = w, h
             while nw > cap or nh > cap:
                 nw, nh = max(1, nw // 2), max(1, nh // 2)
@@ -572,6 +579,11 @@ def gc_tpl(d, gc=None, masks=frozenset(), texs=None, soft_t4=False, cap=None, tr
                          for half in ((3, 0), (1, 2)) for t in range(16)
                          for c in (img[(ty + (t >> 2)) * w + tx + (t & 3)][half[0]], img[(ty + (t >> 2)) * w + tx + (t & 3)][half[1]]))
             STATS["soft"] = STATS.get("soft", 0) + 1
+        elif t4shape and KEEP_T8[0] and pal is None and len({tuple(q) for q in img}) > 16:
+            import numpy as np
+            p8, i8 = texconv.quant_rgba(np.array(img, np.uint8))
+            blob = texconv._cmpr_encode(img, w, h)
+            T8[blob] = (p8.tobytes(), bytes(texconv._swizzle(i8.tobytes(), w, h)))
         elif t4shape:
             if pal is None:
                 pal, idx = (quantize_rgba if soft else quantize)([list(p) for p in img], 16)

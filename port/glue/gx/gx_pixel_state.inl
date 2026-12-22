@@ -123,7 +123,7 @@ static void fog_fit(void)
     /* the PS2 fog curve (type 4, fitted to the cut distance in GXSetFog) is not ramped to full fog at the cut: the ramp
      * left r100 without haze nearer than 25 m (PSP vs PS2 at the spawn: mean 34 / 48, p10 7 / 20; without: 46 / 48,
      * 21 / 20). Distant objects appear about 60 % fogged at the cut. */
-    if (e > far && fog_ramp && far > s && !fog_curve && glue_fog_var != 2) {
+    if (e > far && fog_ramp && far > s && !fog_curve && !re4_look_view && glue_fog_var != 2) {
         e = far;
         /* W1: a short cut distance makes the game's ramp (village start -7 m) nearly solid near the camera:
          * the start moves out to 30 % of the distance (closer fog wall, a deliberate concession) */

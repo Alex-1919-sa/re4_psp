@@ -1292,6 +1292,7 @@ void IdNegativeTrans(ID_UNIT* u, u32 pow)
 
 
 extern "C" int glue_codec_copy;
+extern "C" void glue_copy_mask(const void* tex, f32 u0, f32 v0, f32 u1, f32 v1, f32 rows);
 // Heat-shimmer quad: the screen copy is drawn through an indirect stage warped by the unit's
 // texture with strength alpha * (1 + sub/32) scaled by depth; type selects signed/replace warp.
 void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
@@ -1306,6 +1307,9 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
     int nGen = 0;
     f32 dot;
 
+    if ((u8) u->col[3] == 0) {
+        return;   // PSP port: invisible (4 of the codec's 8 units after its fade-in): no copy
+    }
     scale = (f32) u_pow * (1.0f / 32.0f) + 1.0f;
     // PSP: the indirect warp has no GE equivalent: drawn as the unwarped copy x material colour (+ mask alpha)
     CameraCurrentProjection();
@@ -1318,8 +1322,6 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
     GXSetTexCopyDst((u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 1);
     // PSP port: screen copies are off, except over the codec's portraits (gx.c copy_make)
     glue_codec_copy = StaFlagChk(pG, STA_SUB_SCRN) && SubScreenWk.open_flag == SS_OPEN_TERM;
-    GXCopyTex(buf, 0);
-    glue_codec_copy = 0;
     GXInitTexObj(&obj, buf, (u32) Screen.width >> 1, (u32) Screen.height >> 1, 6, 0, 0, 0);
     GXInitTexObjLOD(&obj, 1, 1, 0.0f, 0.0f, 0.0f, 0, 0, 0);
     g_Get_tex_obj = obj;
@@ -1329,6 +1331,22 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
     C_MTXLightPerspective(pm, pG->Camera.param.Fovy, 1.3333334f, 0.5f, -0.5f, 0.5f, 0.5f);
     PSMTXConcat(IDSystem::m_scrn_mat, u->mat, tm);
     PSMTXConcat(pm, tm, tm2);
+    // PSP port: the PS2 (GS dump of the codec) shows the added glow only where the unit's own texture has alpha: 13
+    // periods of its stripes, the video lines (0.4: the PS2's fixed tiling). gx.c multiplies the copy by it.
+    GXTexObj* own = u->blend_type == 1 ? IdGeTex(u->texId, u->texNo) : NULL;
+    if (own != NULL) {
+        f32 uv[2][2];
+        for (int i = 0; i < 2; i++) {
+            Vec p;
+            PSMTXMultVec(tm2, &u->ver[i * 2], &p);
+            uv[i][0] = p.x / p.z;
+            uv[i][1] = p.y / p.z;
+        }
+        glue_copy_mask(own, uv[0][0], uv[0][1], uv[1][0], uv[1][1], 0.4f);
+    }
+    GXCopyTex(buf, 0);
+    glue_copy_mask(NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    glue_codec_copy = 0;
     {
         f32 indMtx[2][3];
         Vec d3;
@@ -1346,31 +1364,6 @@ void IdShimmerTrans(ID_UNIT* u, int u_pow, int Refract_type)
         pLog->err(0, 0, "IdShimmerTrans:[%02x,%02x] BLUR_TYPE[%x] invalid", u->classNo, u->unitNo, Refract_type);
     }
     GXTexObj mobj;
-    GXTexObj* own = IdGeTex(u->texId, u->texNo);
-    if (own != NULL && u->blend_type <= 1) {
-        // PSP: the PS2 (GS dump of the codec, draws 1034/1035, 1045) clears the copy's alpha and paints the unit's own
-        // texture alpha into it, then blends the copy by that alpha: the glow only where the texture says. The PSP copy
-        // has no alpha, so the same mask goes to the frame's alpha (colour writes off) and the copy blends by DST_ALPHA.
-        static const GeMode m_mask = { GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NOCOL | GE_AW };
-        Mtx mv;
-        PSMTXConcat(IDSystem::m_scrn_mat, u->mat, mv);
-        GeVtx* v = ge_imm(&m_mask, GE_QUADS, 4, own, NULL);
-        const f32 uv[4][2] = { { u->u0, u->v0 }, { u->u1, u->v0 }, { u->u1, u->v1 }, { u->u0, u->v1 } };
-        u32 ma = ge_rgba(255, 255, 255, (u8) u->col[3]);
-        for (int i = 0; i < 4; i++) {
-            ge_xf(&v[i], mv, u->ver[i].x, u->ver[i].y, u->ver[i].z);
-            v[i].u = uv[i][0];
-            v[i].v = uv[i][1];
-            v[i].c = ma;
-        }
-        GeMode m = s_id_mode[u->blend_type];
-        m.src = GE_F_DA;
-        if (u->blend_type == 0) {
-            m.dst = GE_F_IDA;
-        }
-        IdGeCopyQuad(u, &m, ge_rgba((u8) u->col[0], (u8) u->col[1], (u8) u->col[2], 255), tm2, &obj, NULL);
-        return;
-    }
     IdGeCopyQuad(u, &s_id_mode[u->blend_type], IdGeCol(u), tm2, &obj, IdGeMask(u, &mobj));
 }
 

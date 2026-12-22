@@ -31,6 +31,13 @@ static void gu_init(void)
         if (vram_textures_on) {
             efb_copy_vram_offset = RE4_FB_END;
         }
+        /* 2 MB eDRAM (PSP-1000, PPSSPP) with the 8888 framebuffers: less is left than the immediate path's ring alone
+         * (VI_SIZE), the arena size wrapped below zero and textures overwrote each other (codec faces, 2026-12-22).
+         * shortcut: textures stay in RAM there, a smaller ring when the PSP-1000 needs the speed */
+        if (vram_tex_arena_size <= 448u * 1024u) {
+            vram_textures_on = 0;
+            glue_log("gx: no room for VRAM textures (%u KB)\n", vram_tex_arena_size >> 10);
+        }
     }
     sceGuInit();
     sceGuSetCallback(GU_CALLBACK_FINISH, ge_finish_callback);

@@ -81,21 +81,28 @@ def emi_be(b):
     return bytes(out) + bytes(8)
 
 
-def sharpness_label(b, otpl, i):
-    """PSP port (big boss, 2026-12-21): option.dat's Screen Adjust slider sets the picture sharpness. Its label texture
-    (pack texture 4, "BRIGHTNESS ADJUST", 128 x 16) becomes "SHARPNESS", cut from the game's own letters: S H A R and
-    NESS of texture 4, P of "CONTROLLER SETUP" (texture 3), centred. None for every other texture and pack."""
-    if i != 4:
+def option_label(b, otpl, i):
+    """PSP port: option.dat labels of the Screen Adjust menu, cut from the game's own letters and written over textures of
+    the 33-texture pack (big boss, 2026-12-21 / 22): 4 "BRIGHTNESS ADJUST" -> "SHARPNESS" (the slider sets the picture
+    sharpness): S H A R and NESS of texture 4, P of "CONTROLLER SETUP" (3), centred; 15 "WIDESCREEN" -> "SCREEN INFO" (the
+    numbers on the screen): SCREEN of texture 15, I N F O of "BUTTON CONFIG" (16). None for every other texture and pack."""
+    labels = {4: ((128, 16), None, [(4, 68, 75), (4, 29, 37), (4, 80, 87), (4, 9, 16), (3, 115, 123), (4, 45, 75)]),
+              15: ((256, 32), 1, [(15, 57, 140), None, (16, 143, 154), (16, 114, 129), (16, 129, 143), (16, 100, 115)])}
+    if i not in labels:
         return None
     u = lambda o: struct.unpack_from("<I", b, o)[0]
-    tex = {k: ps2swap.ps2_textures(bytes(b[otpl + u(otpl + 4 + 4 * k):]))[0] for k in (3, 4)}
-    w, h = tex[4][0], tex[4][1]
-    if (w, h) != (128, 16) or tex[3][:2] != (128, 16):
+    if u(otpl) != 33:
         return None                              # the other pack (the background, 6 textures)
-    cuts = [(4, 68, 75), (4, 29, 37), (4, 80, 87), (4, 9, 16), (3, 115, 123), (4, 45, 75)]   # S H A R P NESS (columns)
-    cols = [[tex[k][2][y * w + x] for y in range(h)] for k, a, z in cuts for x in range(a, z)]
+    size, left, cuts = labels[i]                 # cuts: (texture, first column, end), None: a word space
+    tex = {k: ps2swap.ps2_textures(bytes(b[otpl + u(otpl + 4 + 4 * k):]))[0] for k in {c[0] for c in cuts if c}}
+    w, h = size
+    if any(t[:2] != size for t in tex.values()):
+        return None
+    cols = []
+    for c in cuts:
+        cols += [[tex[c[0]][2][y * w + x] for y in range(h)] for x in range(c[1], c[2])] if c else [[[0, 0, 0, 0]] * h] * 9
     img = [[0, 0, 0, 0] for _ in range(w * h)]
-    left = (w - len(cols)) // 2
+    left = (w - len(cols)) // 2 if left is None else left
     for x, c in enumerate(cols):
         for y in range(h):
             img[y * w + left + x] = list(c[y])
@@ -118,7 +125,7 @@ def eff_be(b):
             for i in range(k):
                 o = u(otpl + 4 + 4 * i)
                 if o:
-                    texs = sharpness_label(b, otpl, i) if NAME[0] == "option.dat" else None
+                    texs = option_label(b, otpl, i) if NAME[0] == "option.dat" else None
                     t = ps2swap.gc_tpl(bytes(b[otpl + o:]), soft_t4=True, texs=texs)
                     a32()
                     struct.pack_into("<I", d, otpl + 4 + 4 * i, len(d) - otpl)
@@ -221,7 +228,26 @@ def cam_vec3(b):
 def bin_be(b):
     if len(b) >= 0x40 and struct.unpack_from("<I", b, 4)[0] == 0x40:
         return meshbin.serialise(idx_mesh(b))    # the indexed (morph head) layout
-    return meshbin.serialise(ps2swap.ps2_mesh(b))
+    return meshbin.serialise(headset_cut(ps2swap.ps2_mesh(b)))
+
+
+def headset_cut(m):
+    """Hunnigan's headset (codec, 15 calls, the same part in each) without the arch over her head: it lies 1-4 mm under the
+    edge of the hair. The PS2 shows a few white pixels of it too (GS dump), lost in the TV's softness; at 480 x 272 they
+    were a white outline around the hair (2026-12-22)."""
+    k = 2.0 ** -m.shift
+    for p in m.parts:
+        used = {v[0] for q in p.prims for v in q.verts}
+        if len(used) != 170 or p.tex_id != 9 or abs(max(m.vtx[i][1] for i in used) * k - 1718.4) > 0.5:
+            continue
+        for q in p.prims:
+            if q.op & 0xF8 != 0x90:              # triangles
+                raise ValueError("headset: opcode %#x" % q.op)
+            t = [q.verts[i:i + 3] for i in range(0, len(q.verts), 3)]
+            q.verts = [v for tri in t if min(m.vtx[v[0]][1] for v in tri) * k < 1632.0 for v in tri]
+        p.size = meshbin.align(p.stream_len())
+        p.n_poly = len(p.triangles())
+    return m
 
 
 def idx_mesh(b):
@@ -1020,7 +1046,12 @@ def core_file(name):
     """AFS core.dat -> etc/core.das (conv.hakase path, as GC): 1 KB header (body at 0x400, EOF) + BE body + core.snd as a nest"""
     NAME[0] = name
     ps2swap.T4.clear(); ps2swap.T4_BAD.clear(); ps2swap.T4_FX.clear()
-    body = body_be(bytes(ps2swap.afs().get(name)))
+    ps2swap.T8.clear()
+    ps2swap.KEEP_STRIPS[0] = ps2swap.KEEP_T8[0] = True
+    try:
+        body = body_be(bytes(ps2swap.afs().get(name)))
+    finally:
+        ps2swap.KEEP_STRIPS[0] = ps2swap.KEEP_T8[0] = False
     out = bytearray(b"\xca\xb6\xbe\x20" * 8) + bytearray(0x3E0)
     struct.pack_into(">4I", out, 0x20, 0, len(body), 0, 0x400)
     struct.pack_into(">I", out, 0x40, 0xFFFFFFFF)
@@ -1114,10 +1145,12 @@ class Ps2Disc:
                 return bytearray(raw)            # already a GC (big-endian) body: PS2 ss_tel01.dat is the GC file byte for byte
             # 2026-12-19: menu art keeps its size (GE limit 512) like conv.tpl; the 3D cap of 128 blurred every menu (codec 512x256 -> 128x64)
             old, ps2swap.DEFAULT_CAP[0] = ps2swap.DEFAULT_CAP[0], 512
+            ps2swap.T8.clear()
+            ps2swap.KEEP_T8[0] = path == "ss/eng/ss_term.dat"
             try:
                 return bytearray(body_be(raw))
             finally:
-                ps2swap.DEFAULT_CAP[0] = old
+                ps2swap.DEFAULT_CAP[0], ps2swap.KEEP_T8[0] = old, False
         if path.startswith("em/pl"):             # Leon, Ashley: conv.PL_CAP
             import conv
             old, ps2swap.DEFAULT_CAP[0] = ps2swap.DEFAULT_CAP[0], max(ps2swap.DEFAULT_CAP[0], conv.PL_CAP)

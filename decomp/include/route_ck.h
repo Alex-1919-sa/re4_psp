@@ -8,12 +8,21 @@
 
 class cEm;
 
-// One way point (16 bytes).
+// One way point: 16 bytes in the GameCube files, 32 in the PS2 files (the port's data), whose vectors have a w.
 struct RTP_POINT {
     Vec pos;       // 0x00
-    u16 offLine;   // 0x0C  first entry in the link table
-    u16 nLine;     // 0x0E  linked points
+#ifdef RE4_PSP
+    f32 w;
+#endif
+    u16 offLine;   // 0x0C (PS2 0x10)  first entry in the link table
+    u16 nLine;     // 0x0E (PS2 0x12)  linked points
+#ifdef RE4_PSP
+    u32 pad[3];
+#endif
 };
+#ifdef RE4_PSP
+typedef char RtpPointSize[sizeof(RTP_POINT) == 32 ? 1 : -1];
+#endif
 
 // Link table entry (4 bytes).
 struct RTP_LINE {

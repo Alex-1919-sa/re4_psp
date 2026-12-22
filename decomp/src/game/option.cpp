@@ -28,7 +28,8 @@
 // PSP port: the Screen Adjust slider sets the picture sharpness (the output blur), not the brightness. Returns the
 // value 0..10 after `step` (port/glue/gx/on_screen_display.inl).
 extern "C" int glue_sharpness(int step);
-static void hideWideRow();
+// The numbers on the screen (fps, room, position): on? toggle 1: switch first.
+extern "C" int glue_osd_on(int toggle);
 #endif
 int top_menu(OptionScreen* o);
 void back_to_top_menu(OptionScreen* o);
@@ -713,16 +714,23 @@ int controller_menu(OptionScreen* pOpt)
 }
 
 #ifdef __psp__
-// PSP port: Screen Adjust's WIDESCREEN ON / OFF row (PS2 layout; the GC code never drives it, the PSP is always 16:9):
-// hidden. It is unit 0x0E of the layout (option.dat) and its children: the label, ON, OFF and their underlines.
-static void hideWideRow()
+// PSP port: Screen Adjust's ON / OFF row (PS2 layout: WIDESCREEN; the GC code never drives it) switches the numbers on the
+// screen. Its label reads SCREEN INFO (port/tools/ps2body.py option_label). Colours and underlines as in controller_menu.
+static void screenInfoRow(int on, int selected, ID_UNIT* base)
 {
-    ID_UNIT* u = IdSys.m_IdUnit;
-    for (int i = 0; i < IdSys.maxId(); i++, u++) {
-        if (u->be_flag != 0xFF && u->classNo == IDC_OPTION && (u->markNo == 0x0E || u->parentNo == 0x0E)) {
-            u->be_flag &= ~8;
-        }
+    enum { LABEL = 0xF1, VALUE_ON = 0xF2, VALUE_OFF = 0xF3, LINE_ON = 0xF4, LINE_OFF = 0xF5 };
+    ID_UNIT* sel = IdSys.unitPtr(on ? VALUE_ON : VALUE_OFF, IDC_OPTION);
+    ID_UNIT* uns = IdSys.unitPtr(on ? VALUE_OFF : VALUE_ON, IDC_OPTION);
+
+    IdSys.unitPtr(LABEL, IDC_OPTION)->pos0.x = -31.0f;   // -11 for WIDESCREEN, which is shorter
+    if (selected) {
+        setColor(sel, base);
+    } else {
+        sel->col0[0] = sel->col0[1] = sel->col0[2] = 0xFF;
     }
+    uns->col0[0] = uns->col0[1] = uns->col0[2] = 0x7D;
+    IdSys.unitPtr(on ? LINE_ON : LINE_OFF, IDC_OPTION)->be_flag |= 8;
+    IdSys.unitPtr(on ? LINE_OFF : LINE_ON, IDC_OPTION)->be_flag &= ~8;
 }
 #endif
 
@@ -735,6 +743,11 @@ int brightness_menu(OptionScreen* pOpt)
     static int MAX_OFS = 50;
     static int x0 = 100;
     static int y0 = 245;
+#ifdef __psp__
+    enum { BACK = 2 };   // 0 sharpness, 1 screen info, 2 back
+#else
+    enum { BACK = 1 };
+#endif
     s8 old = pOpt->_rno2;
     ID_UNIT* base;
     ID_UNIT* u;
@@ -748,18 +761,18 @@ int brightness_menu(OptionScreen* pOpt)
     f32 rate;
 
     if (Key.trg & KEY_B) {
-        if (old == 1) {
+        if (old == BACK) {
             back_to_top_menu(pOpt);
             IdSys.unitPtr(0, IDC_OPTION_BG)->rev_flag &= ~0xF;
             return 0;
         }
-        pOpt->_rno2 = 1;
+        pOpt->_rno2 = BACK;
         SndCall(0, 0x39, 0, 0, 0, 0);
     } else if (Key.trg & KEY_A) {
         switch (old) {
         case 0:
             break;
-        case 1:
+        case BACK:
             back_to_top_menu(pOpt);
             IdSys.unitPtr(0, IDC_OPTION_BG)->rev_flag &= ~0xF;
             return 0;
@@ -771,6 +784,10 @@ int brightness_menu(OptionScreen* pOpt)
             if (glue_sharpness((Key.rep2 & KEY_RIGHT ? 1 : 0) - (Key.rep2 & KEY_LEFT ? 1 : 0)) != was) {
                 SndCall(0, 0x3B, 0, 0, 0, 0);
             }
+        }
+        if (old == 1 && (Key.trg & (KEY_LEFT | KEY_RIGHT))) {
+            glue_osd_on(1);
+            SndCall(0, 0x3B, 0, 0, 0, 0);
         }
         if (0) {
 #else
@@ -816,7 +833,7 @@ int brightness_menu(OptionScreen* pOpt)
             if (Key.trg & KEY_DOWN) {
                 pOpt->_rno2++;
             }
-            pOpt->_rno2 = pOpt->_rno2 < 0 ? 0 : (pOpt->_rno2 > 1 ? 1 : pOpt->_rno2);
+            pOpt->_rno2 = pOpt->_rno2 < 0 ? 0 : (pOpt->_rno2 > BACK ? BACK : pOpt->_rno2);
             if (old != pOpt->_rno2) {
                 SndCall(0, 0x34, 0, 0, 0, 0);
             }
@@ -824,7 +841,6 @@ int brightness_menu(OptionScreen* pOpt)
     }
 #ifdef __psp__
     level = glue_sharpness(0);
-    hideWideRow();
 #else
     level = pSys->brightness - DEFAULT;
 #endif
@@ -832,6 +848,9 @@ int brightness_menu(OptionScreen* pOpt)
     if (old != pOpt->_rno2) {
         IdSys.setTime(base, 0);
     }
+#ifdef __psp__
+    screenInfoRow(glue_osd_on(0), pOpt->_rno2 == 1, base);
+#endif
     digits = (int) fabsf((f32) level);
 #ifdef __psp__
     if (1) {  // sharpness has no sign
@@ -885,7 +904,7 @@ int brightness_menu(OptionScreen* pOpt)
     PSVECScale(&c, &c, rate);
     PSVECAdd(&a, &c, &IdSys.unitPtr(1, IDC_OPTION)->pos0);
     u = IdSys.unitPtr(6, IDC_OPTION);
-    if (pOpt->_rno2 == 1) {
+    if (pOpt->_rno2 == BACK) {
         setColor(u, base);
     } else {
         u->col0[0] = 0xFF;
@@ -896,7 +915,10 @@ int brightness_menu(OptionScreen* pOpt)
     {
         u8 mes[2] = {MES_CORE(0x8D), MES_CORE(0x86)};
 
-        cMes.MesSet(mes[pOpt->_rno2], x0, y0, pOpt->_msg_attr, 0, 0, 4);
+#ifdef __psp__
+        if (pOpt->_rno2 != 1)   // no text on the disc for the port's own entry
+#endif
+        cMes.MesSet(mes[pOpt->_rno2 == BACK], x0, y0, pOpt->_msg_attr, 0, 0, 4);
     }
     return 0;
 }

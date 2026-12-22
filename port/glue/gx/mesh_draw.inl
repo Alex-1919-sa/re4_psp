@@ -1,4 +1,27 @@
 /* mesh_draw.inl: draws a mesh: lights, distance version, skinned or rigid submission. Part of gx.c. */
+/* PS2 baked room colours (128 = 1.0): the PS2 draws them unlit */
+static void nr_baked_lighting(u32 color)
+{
+    /* x the model colour (SMX MaterialColor, scroll.cpp SmdInit). r208's light overlays (white 2.0, alpha
+     * band 0 / 128 over the arches) carry 0x11..0x3c there; without it they drew as hard white arcs. The GE:
+     * lighting with no lights, the ambient light = the colour, the vertex colour as ambient material */
+    /* data x the LIT's largest PS2 factor (ps2body PS2_FACTOR); here x 2 (the GS's 128 = 1.0) x this cut's
+     * factor / that one (re4_bake_l, 0: old data, as before) */
+    f32 bl = re4_bake_l;
+    u32 bc = bl > 0.0f && bl < 0.999f ? color_scale(color, bl) : color;
+    if ((bc & 0xFFFFFFu) != 0xFFFFFFu) {
+        sceGuColorMaterial(GU_AMBIENT);
+        nr_color_material_on = 1;
+        ge_set_lights(0, 0xFF000000u | bc, 1.0f);
+    } else {
+        ge_lighting_off();
+    }
+    /* not doubled. With x2 r101's ground drew 151 (PCSX2 64, Dolphin 79); without 78. Textures and stored
+     * colours match the PS2 (GS dump: vertex colours median 63, stored 54): the doubling the GS modulate implies is
+     * already in the converted data (cause not found: found, the PS2 colour factor, see bl above) */
+    set_double_color(bl > 0.0f);
+}
+
 static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u32 color, f32 s, int dbl,
                                                                    const void *pal, f32 depth)
 {
@@ -26,24 +49,7 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
     ge_diff_bad = 1;
     /* PS2 baked room colours (128 = 1.0): the PS2 draws them unlit */
     if (m->col & 2) {
-        /* x the model colour (SMX MaterialColor, scroll.cpp SmdInit). r208's light overlays (white 2.0, alpha
-         * band 0 / 128 over the arches) carry 0x11..0x3c there; without it they drew as hard white arcs. The GE:
-         * lighting with no lights, the ambient light = the colour, the vertex colour as ambient material */
-        /* data x the LIT's largest PS2 factor (ps2body PS2_FACTOR); here x 2 (the GS's 128 = 1.0) x this cut's
-         * factor / that one (re4_bake_l, 0: old data, as before) */
-        f32 bl = re4_bake_l;
-        u32 bc = bl > 0.0f && bl < 0.999f ? color_scale(color, bl) : color;
-        if ((bc & 0xFFFFFFu) != 0xFFFFFFu) {
-            sceGuColorMaterial(GU_AMBIENT);
-            nr_color_material_on = 1;
-            ge_set_lights(0, 0xFF000000u | bc, 1.0f);
-        } else {
-            ge_lighting_off();
-        }
-        /* not doubled. With x2 r101's ground drew 151 (PCSX2 64, Dolphin 79); without 78. Textures and stored
-         * colours match the PS2 (GS dump: vertex colours median 63, stored 54): the doubling the GS modulate implies is
-         * already in the converted data (cause not found: found, the PS2 colour factor, see bl above) */
-        set_double_color(bl > 0.0f);
+        nr_baked_lighting(color);
     } else if (vcol && channel_lighting_on[0] && m->nrm && !nr_old_vcol) {
         /* the game's channel lights with the vertex colour as material (and / or ambient): GX = colour x (ambient + sum
          * of lights); the GE does the same with a colour material (without the lights r225's cave walls came out pale)
@@ -217,6 +223,120 @@ static int nr_packet_level(const NrMesh *m, f32 k)
     return nr_clipbox_mesh_mask(&m->box, k, guard) ? -1 : level;
 }
 
+/* parts first .. first + n (in NrMesh.order) of a mesh at one level as one GE list of calls; 0 = no memory */
+static u32 *nr_packet_list(NrMesh *m, int level, u32 first, u32 n, u32 *parts, u32 *tris, u32 *own)
+{
+    /* meshes with a DXT part: ge_clut_pre before every state list (nr_state_call), here as a call of its own */
+    static u32 reset[32] __attribute__((aligned(64)));
+    if (m->dxt && !reset[0]) {
+        sceKernelDcacheWritebackInvalidateRange(reset, sizeof reset);
+        sceGuStart(GU_CALL, reset);
+        ge_clut_reset();
+        sceGuFinish();
+    }
+    u32 bytes = (((m->dxt ? 4 : 2) * n + 1) * 4 + 63) & ~63u;
+    if (nr_packet_bytes + bytes > NR_PACKET_BUDGET) {
+        return 0;
+    }
+    u32 *packet = memalign(64, bytes);
+    if (!packet) {
+        return 0;
+    }
+    u32 *out = packet;
+    u32 last_state = ~0u;
+    *parts = *tris = *own = 0;
+    for (u32 q = first; q < first + n; ++q) {
+        u32 i = m->order ? m->order[q] : q;
+        if (!m->ent[i]) {
+            continue;
+        }
+        u32 j = NR_LEVELS * i + level;
+        u32 address = (u32)(last_state == m->state_id[i] ? m->draw[j] : m->frag[j]);
+        if (m->dxt && last_state != ~0u && last_state != m->state_id[i]) {
+            *out++ = 0x10000000u | (((u32)reset >> 8) & 0xf0000u);
+            *out++ = 0x0a000000u | ((u32)reset & 0xffffffu);
+        }
+        *out++ = 0x10000000u | ((address >> 8) & 0xf0000u);
+        *out++ = 0x0a000000u | (address & 0xffffffu);
+        last_state = m->state_id[i];
+        ++*parts;
+        *tris += m->ptri[j];
+        if (level && m->frag[j] != m->frag[j - 1]) {
+            ++*own;
+        }
+    }
+    *out++ = 0x0b000000u;
+    sceKernelDcacheWritebackRange(packet, (out - packet) * sizeof(u32));
+    nr_packet_bytes += bytes;
+    return packet;
+}
+/* all parts, built once */
+static int nr_packet_build(NrMesh *m, int level)
+{
+    if (!m->packet[level].list) {
+        m->packet[level].list = nr_packet_list(m, level, 0, m->np, &m->packet[level].parts, &m->packet[level].tris,
+                                               &m->packet[level].own);
+    }
+    return m->packet[level].list != 0;
+}
+
+/* a model-space box as far scenery: 0 = no (too near, past the draw distance, or outside the guard band, where the GE would
+ * drop triangles), -1 = off screen or a few pixels (nr_cull_prepared), else the level: 1 far, 2 far2 */
+static int nr_far_box(const f32 mv[3][4], const f32 lo[3], const f32 hi[3])
+{
+    f32 c[3], h[3], e = 0.0f;
+    for (int r = 0; r < 3; r++) {
+        c[r] = mv[r][3];
+        h[r] = 0.0f;
+        for (int a = 0; a < 3; a++) {
+            c[r] += mv[r][a] * (lo[a] + hi[a]) * 0.5f;
+            h[r] += fabsf(mv[r][a]) * (hi[a] - lo[a]) * 0.5f;
+        }
+        e += 4.0f * h[r] * h[r];
+    }
+    f32 near_z = -c[2] - h[2], far_z = -c[2] + h[2];
+    if (near_z <= dl_lod_dist || proj[0][2] != 0.0f || proj[1][2] != 0.0f) {
+        return 0;
+    }
+    f32 x = fabsf(c[0]) * proj[0][0], y = fabsf(c[1]) * proj[1][1], hx = h[0] * proj[0][0], hy = h[1] * proj[1][1];
+    if (x - hx > far_z || y - hy > far_z || near_z > fminf(dl_far, dl_far_prop) || near_z * near_z > e * nr_scenery_ratio_sq) {
+        return -1;
+    }
+    if (far_z > fminf(dl_far, dl_far_prop) || (x + hx) * 240.0f > 1800.0f * near_z || (y + hy) * 240.0f > 1800.0f * near_z) {
+        return 0;
+    }
+    return near_z > dl_lod2_dist ? 2 : 1;
+}
+/* one cell of a big model: 1 = done (drawn with one call, or not visible), 0 = part by part */
+static int nr_draw_group(NrMesh *m, struct NrGroup *g, const f32 mv[3][4], f32 k)
+{
+    f32 lo[3], hi[3];
+    for (int a = 0; a < 3; a++) {
+        lo[a] = g->bmin[a] * k;
+        hi[a] = g->bmax[a] * k;
+    }
+    int level = nr_far_box(mv, lo, hi);
+    if (level <= 0) {
+        return level;
+    }
+    if (nr_occ_v && re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi)) {
+        nr_occl_parts += g->n;
+        return 1;
+    }
+    u32 parts, own;
+    if (!g->list[level] && !(g->list[level] = nr_packet_list(m, level, g->first, g->n, &parts, &g->tris[level], &own))) {
+        return 0;
+    }
+    ge_clut_pre();
+    sceGuCallList(g->list[level]);
+    ge_tex_dxt = m->dxt;
+    stat_tris += g->tris[level];
+    nr_level_draws[level] += g->n;
+    nr_level_tris[level] += g->tris[level];
+    nr_far_groups++;
+    return 1;
+}
+
 static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
 {
     if (m->dyn || m->dxt || m->crown || !m->box.nv || m->np < 4 || m->np > 128 || projection_type != 0 ||
@@ -252,39 +372,8 @@ static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
         }
     }
 
-    if (!m->packet[level].list) {
-        u32 bytes = ((2 * m->np + 1) * 4 + 63) & ~63u;
-        if (nr_packet_bytes + bytes > NR_PACKET_BUDGET) {
-            return 0;
-        }
-        u32 *packet = memalign(64, bytes);
-        if (!packet) {
-            return 0;
-        }
-        u32 *out = packet;
-        u32 last_state = ~0u, parts = 0, tris = 0, own = 0;
-        for (u32 i = 0; i < m->np; ++i) {
-            if (!m->ent[i]) {
-                continue;
-            }
-            u32 j = NR_LEVELS * i + level;
-            u32 address = (u32)(last_state == m->state_id[i] ? m->draw[j] : m->frag[j]);
-            *out++ = 0x10000000u | ((address >> 8) & 0xf0000u);
-            *out++ = 0x0a000000u | (address & 0xffffffu);
-            last_state = m->state_id[i];
-            ++parts;
-            tris += m->ptri[j];
-            if (level && m->frag[j] != m->frag[j - 1]) {
-                ++own;
-            }
-        }
-        *out++ = 0x0b000000u;
-        sceKernelDcacheWritebackRange(packet, (out - packet) * sizeof(u32));
-        m->packet[level].list = packet;
-        m->packet[level].parts = parts;
-        m->packet[level].tris = tris;
-        m->packet[level].own = own;
-        nr_packet_bytes += bytes;
+    if (!nr_packet_build(m, level)) {
+        return 0;
     }
     sceGuCallList(m->packet[level].list);
     u32 parts = m->packet[level].parts, tris = m->packet[level].tris;
@@ -422,7 +511,19 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             return 0;
         }
     }
-    for (u32 i = 0; i < m->np; i++) {
+    int grouped = m->grp && test_box && !nr_far_off && projection_type == 0 && cr < 0 && !nr_nostatic &&
+                  !nr_dumping() && !(gx_dbg & (0x400 | 0x40000));
+    const struct NrGroup *next_group = m->grp;
+    for (u32 q = 0; q < m->np; q++) {
+        if (grouped && next_group < m->grp + m->ngrp && next_group->first == q) {
+            struct NrGroup *g = &m->grp[next_group++ - m->grp];
+            if (nr_draw_group(m, g, mv, k)) {
+                q += g->n - 1u;
+                last_state = last_clip_state = ~0u;
+                continue;
+            }
+        }
+        u32 i = m->order ? m->order[q] : q;
         f32 pd = depth;
         if (test_box) {
             const struct NrPBox *b = &pb[i];
@@ -723,6 +824,99 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
         proj_dirty = 1;
     }
     return r;
+}
+
+/* Far scenery (2026-12-22). Most of the CPU cost of a distant model is per instance (lights, state, part boxes), not
+ * triangles: the r101 look view had 65 of 99 scenery models wholly past 20 m. A static model with baked colours, opaque,
+ * wholly between the far switch and the draw distance and inside the guard band needs none of that: its matrix and one call
+ * of its far list (nr_packet_build). Same lists as nr_submit_rigid would draw, in the game's order (coplanar ground and the
+ * edges of alpha-tested parts depend on it). nofar.txt: off.
+ * nr_far_level, pass A (trans.cpp ModelBatchAdd): 0 = not such a model (normal path), -1 = not visible, else the level for
+ * nr_draw_far in pass D. */
+int nr_far_level(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void *mesh)
+{
+    NrMesh *m = mesh;
+    if (nr_far_off || !(m->col & 2) || m->skin || m->dyn || m->crown || m->bb || !m->box.nv || m->np > 128 ||
+        projection_type != 0 || nr_nostatic || nr_light_probe || ge_probe_mode || (gx_dbg & (0x400 | 0x40000)) ||
+        nr_dumping() || !nr_switches_loaded) {
+        return 0;
+    }
+    f32 k = power_of_two(-m->frac), lo[3], hi[3];
+    for (int a = 0; a < 3; a++) {
+        lo[a] = m->box.bmin[a] * k;
+        hi[a] = m->box.bmax[a] * k;
+    }
+    int level = nr_far_box(mv, lo, hi);
+    if (level <= 0) {
+        nr_far_culled += level < 0;
+        return level;
+    }
+    if (re4_occl_scenery_hidden(v, pm, lo, hi)) {
+        nr_far_culled++;
+        return -1;
+    }
+    if (!m->vc) {
+        nr_first_draw(m);
+    }
+    return nr_packet_build(m, level) ? level : 0;
+}
+void nr_draw_far(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void *mesh, u32 color, int cull, int level)
+{
+    static const u32 *run_end; /* the GE list right after the last model here: its state still stands */
+    static int run_cull;
+    NrMesh *m = mesh;
+    frame_begin();
+    imm_leave();
+    if (gu_list->current != run_end || run_cull != cull || (color & 0xFFFFFFu) != 0xFFFFFFu) {
+        if (nr_billboard_queue_count) {
+            nr_billboard_flush();
+        }
+        glue_gx_view_model(v, pm);
+        GXLoadPosMtxImm(mv, 0);
+        GXSetCurrentMtx(0);
+        nr_model_state(0, cull, -1);
+        nr_model_blend(0);
+        if (proj_dirty | vp_dirty) {
+            apply_view_slow();
+        }
+        dl_matrices(m->frac); /* the view matrix */
+        ge_light_count = -1;
+        ge_lighting_on = -1;
+        ge_ambient = 0x12345678u;
+        ge_diff_bad = 1;
+        nr_baked_lighting(color);
+    }
+    ge_clut_pre();
+    nr_dxt_bound = 0;
+    ScePspFMatrix4 g;
+    dl_model_matrix(&g, ge_view_id ? mv : pm, power_of_two(15 - m->frac));
+    ge_matrix43(0x3A, GU_MODEL, &g);
+    sceGuCallList(m->packet[level].list);
+    ge_tex_dxt = m->dxt;
+    if (nr_color_material_on) {
+        sceGuColorMaterial(0);
+        nr_color_material_on = 0;
+    }
+    sceGuDisable(GU_ALPHA_TEST);
+    nr_forget();
+    model_shadow_valid = 0;
+    matrix_epoch++;
+    nr_model_done();
+    kick();
+    run_end = (color & 0xFFFFFFu) == 0xFFFFFFu ? gu_list->current : 0;
+    run_cull = cull;
+    u32 tris = m->packet[level].tris;
+    nr_level_draws[level] += m->packet[level].parts;
+    nr_level_tris[level] += tris;
+    nr_level_own_parts[level] += m->packet[level].own;
+    stat_tris += tris;
+    nr_frame_tris += tris;
+    nr_frame_tri_total += tris;
+    osd_model_tri_count += tris;
+    nr_instances++;
+    nr_far_models++;
+    stat_draws++;
+    sun_shadow_record(m, pm, mv);
 }
 
 /* Foot shadow blob (game/foot_shadow.cpp drawShadowParts): one flat textured quad on the floor, black, alpha = the

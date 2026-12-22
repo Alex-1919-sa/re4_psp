@@ -112,6 +112,7 @@ s8 system_vcnt;
 static void systemScreenInit();
 #if RE4_PSP
 extern "C" void re4_mov_draw_band(void);   // port/glue/mov.c
+extern "C" void glue_band_force(void);     // port/glue/gx/gx_transform.inl
 int EvtMovieOn();                       // event.cpp
 #endif
 
@@ -191,6 +192,13 @@ RESTART:
             cMes.Move();
             cMes.Trans();
             CinescoMove();
+#if RE4_PSP
+            // The game's black bars frame this picture (play, item pick-up, fades): the part between them fills the PSP screen.
+            // The bar frame ids are gone in the save screen; the menus cover the bars.
+            if (IdSys.setCk(IDC_CINESCO) && !StaFlagChk(pG, STA_SUB_SCRN)) {
+                glue_band_force();
+            }
+#endif
             if (!DbgFlagChk(pG, DBG_CINESCO_OFF)) {
                 Draw_cinesco();
             }

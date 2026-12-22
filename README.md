@@ -232,5 +232,6 @@ After a change to a converter, convert again into a new folder: `port/tools/ps2b
 - The decompilation: https://github.com/adonis-singh/re4 and its contributors
 - Media Engine libraries: mcidclan (MIT, `port/third_party`)
 - The PSP toolchain: pspdev
+- Discord user .milk for extensive testing of the alpha
 
 Resident Evil 4 belongs to Capcom. This project is not connected with Capcom, Nintendo or Sony.

@@ -34,6 +34,8 @@ ENTRY = ("_prolog", "_epilog", "_unresolved")
 SHARED_UNITS = {"em10/em10.cpp"}
 
 COMMON = ["-c", "-O2", "-G0", "-fno-math-errno", "-ffunction-sections", "-fdata-sections",   # sections: link.py --gc-sections
+          # the game has loops that run past their arrays; GCC took that as "never happens" and dropped the exit test
+          "-fno-aggressive-loop-optimizations",
            "-nostdinc", "-include", "psp_prelude.h", "-I", "include", "-I", "src", "-I", "include/libc",
           "-DVERSION_G4BE08", "-DBUILD_VERSION=0", "-DNDEBUG=1", "-DRE4_PSP=1", "-w"]
 CXX = ["-std=gnu++98", "-fpermissive", "-fno-access-control"]

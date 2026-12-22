@@ -334,17 +334,21 @@ static void ge_tex_mode(int psm, int mm, int swz)
     }
     sceGuTexMode(psm, mm, 0, swz);
 }
+static void ge_clut_reset(void)
+{
+    static u32 __attribute__((aligned(16))) dummy[16];
+    sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+    sceGuTexImage(0, 8, 8, 16, dummy);
+    sceGuTexFlush();
+    sceGuTexSync();
+}
 static void ge_clut_pre(void)
 {
     if (!ge_tex_dxt || (re4_staticoff & 8)) {
         return;
     }
-    static u32 __attribute__((aligned(16))) dummy[16];
     ge_tex_dxt = 0;
-    sceGuTexMode(GU_PSM_T8, 0, 0, 0);
-    sceGuTexImage(0, 8, 8, 16, dummy);
-    sceGuTexFlush();
-    sceGuTexSync();
+    ge_clut_reset();
 }
 
 /* Bounded GE waits (after two device hard freezes): every wait polls the list state for at most GE_WAIT_US
@@ -380,9 +384,11 @@ static void frame_close(void)
     ge_closed = 1;
     sceGuFinishId(1 + current_list);
 }
+u32 ge_wait_total_us; /* occl.c */
 static void ge_wait_add(const char *where, u32 t0)
 {
     u32 dt = sceKernelGetSystemTimeLow() - t0;
+    ge_wait_total_us += dt;
     for (int i = 0; i < 8; i++) {
         if (ge_wait_names[i] == where || !ge_wait_names[i]) {
             ge_wait_names[i] = where;

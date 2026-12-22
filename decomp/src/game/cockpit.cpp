@@ -624,6 +624,10 @@ void BulletInfo::move()
             u[1]->be_flag &= ~8;
             u[2]->be_flag &= ~8;
             empty->be_flag |= 8;
+#if RE4_PSP
+            empty->tex_flag |= 2;   // SLUS_211.34 0x1AF7FC: one texture per language, 0 = English
+            empty->texNo = 0;
+#endif
         }
     } else {
         u[0]->be_flag &= ~8;

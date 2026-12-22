@@ -204,8 +204,15 @@ void Esp45_HideCheck(cEsp* esp0)
         f32 ox;
         f32 oy;
 
+#ifdef RE4_PSP
+        // The tables have 12 entries: GCC took the read past them as proof that the loop never gets there and dropped its
+        // exit test (the flash grenade crashed the game, 2026-12-22). Every direction counts twice.
+        ox = hide_x_tbl[i % 12] * w->hide_r;
+        oy = hide_y_tbl[i % 12] * w->hide_r;
+#else
         ox = hide_x_tbl[i] * w->hide_r;
         oy = hide_y_tbl[i] * w->hide_r;
+#endif
         if (scale < 1.0f) {
             ox *= scale;
             ox *= scale;

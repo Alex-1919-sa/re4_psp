@@ -144,6 +144,34 @@ static struct {
 static u32 vram_imm_head;
 static const u8 *flip_next[8];   /* expected next frame of each animated sheet */
 static int vram_flip_ram = 1;
+/* textures the ring does not hold: a copy only in the 4th frame of use. Frames of an animated sheet that the rule below
+ * misses (several flames at different phases, each frame held for 2-3 game frames) were copied and never used again:
+ * 3 a frame, 35 KB uncached, 0.8 ms (PSP, r101 look view). One copy a frame at most: many new textures at once (a new
+ * effect, a menu) do not add up to a long frame, the GE reads the others from RAM meanwhile */
+#define VI_WARM_FRAMES 4
+static struct {
+    const u8 *src;
+    u32 frame, uses;
+} vi_warm[64];
+static int vram_imm_warm(const u8 *src)
+{
+    static u32 copy_frame = ~0u;
+    u32 i = ((u32)src >> 7 ^ (u32)src >> 13) & 63;
+    if (vi_warm[i].src != src || vi_warm[i].frame + 4 < stat_frames) {
+        vi_warm[i].src = src;
+        vi_warm[i].uses = 0;
+        vi_warm[i].frame = stat_frames - 1;
+    }
+    if (vi_warm[i].frame != stat_frames) {
+        vi_warm[i].frame = stat_frames;
+        vi_warm[i].uses++;
+    }
+    if (vi_warm[i].uses < VI_WARM_FRAMES || copy_frame == stat_frames) {
+        return 0;
+    }
+    copy_frame = stat_frames;
+    return 1;
+}
 static const u8 *vram_imm(const u8 *src, u32 size)
 {
     /* runs of sprites bind one texture: the last hit first, then the scan */
@@ -178,6 +206,10 @@ static const u8 *vram_imm(const u8 *src, u32 size)
                 vram_imm_flip++;
                 return src;
             }
+        }
+        if (!vram_imm_warm(src)) {
+            vram_imm_flip++;
+            return src;
         }
     }
     u32 sz = (size + 511) & ~511u;
@@ -411,7 +443,7 @@ static int mip_find(const TexObj *t, const u8 **vp)
 /* CMPR textures the converter made swizzled T4 in place (texconv.cmpr_t4, R1): their 16-colour palette (8888) from the
  * sidecar, found by the hash of the texels once per address; misses remembered (old DXT1 data: no palette) */
 #define T4_SALT 0x7C1A40D5u
-/* mp: levels 1.. in VRAM, or a RAM copy (mpram) */
+/* mp: levels 1.. in VRAM, or a RAM copy (mpram). nl 0: T8 (gemodel.texture_t8), pal = 256 colours, then the texels */
 typedef struct {
     const u8 *img;
     u16 w, h;
@@ -424,6 +456,9 @@ static T4Tex t4_tex[256]; /* 64 sets x 4 ways, LRU */
 static void t4_reset(void)
 {
     for (int i = 0; i < 256; i++) {
+        if (t4_tex[i].pal && !t4_tex[i].nl) {
+            vram_tex_forget(t4_tex[i].pal);
+        }
         free_late(t4_tex[i].pal);
         if (t4_tex[i].mpram) {
             free_late((void *)t4_tex[i].mp);
@@ -452,6 +487,9 @@ static const T4Tex *t4_find(const TexObj *t)
         /* the palette cache is 4-way: an evicted palette is still referenced by native draw fragments (their CLUT load
          * reads it when the GE runs them), so it lives until the fragments go (nr_flush). Leon's garbled colours. */
         if (e->pal) {
+            if (!e->nl) {
+                vram_tex_forget(e->pal); /* a later blob can get this address */
+            }
             if (t4_old_palette_count < T4_OLD_PALETTES) {
                 t4_old_palettes[t4_old_palette_count++] = e->pal;
             } else {
@@ -470,7 +508,11 @@ static const T4Tex *t4_find(const TexObj *t)
         u32 sz;
         const u8 *mp = 0;
         u8 nl = 1, mpram = 0;
-        if (glue_ge_find(tex_hash(t), ((u32)t->w | (u32)t->h << 12 | 14u << 24) ^ T4_SALT, &b, &sz) && sz >= 64) {
+        int found = glue_ge_find(tex_hash(t), ((u32)t->w | (u32)t->h << 12 | 14u << 24) ^ T4_SALT, &b, &sz);
+        if (found && sz == 1024u + (u32)t->w * t->h) {
+            nl = 0;
+            sceKernelDcacheWritebackRange(b, sz);
+        } else if (found && sz >= 64) {
             /* offline mip levels (texconv.t4_mips): into VRAM, then only the palette stays in RAM */
             if (sz >= 68) {
                 u32 n = ((const u32 *)b)[16], total = 0;
@@ -536,6 +578,20 @@ static int tex_bind_native(const TexObj *t)
         !(gx_dbg & 0x20000000)) {
         const T4Tex *e = t4_find(t);
         const void *pal = e->pal;
+        if (pal && !e->nl) { /* CLUT and texels into VRAM together, as in the pair texture's T8 */
+            const u8 *p = vram_tex(pal, 1024 + (u32)t->w * t->h);
+            if (ge_clut != p) {
+                ge_clut_pre();
+                sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
+                sceGuClutLoad(32, p);
+                ge_clut = p;
+            }
+            ge_tex_mode(GU_PSM_T8, 0, 1);
+            tex_img(0, t->w, t->h, t->w, p + 1024);
+            bound_mip_levels = 1;
+            TEX_CENSUS(GU_PSM_T8, 1);
+            return 1;
+        }
         if (pal) {
             int nl = (gx_dbg & 0x1000) ? 1 : e->nl; /* gxdbg 1000: one level */
             if (ge_clut != pal) {

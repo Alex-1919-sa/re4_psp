@@ -38,6 +38,86 @@ did not stop the build; now every file that is not written fails it, except st5/
 prints its dates with LC_ALL=C: the progress bar did not recognise year-first locales and reported "The build stopped".
 Not run on a real Linux machine. Data made on Linux with 8ea3b92 must be converted again (delete build/disc_act).
 
+### 2026-12-22: look view (binoculars): whole valley, far scenery in GE lists
+
+- The stage-1 fog cut (18 m) hid everything the "look" view is for. While STA_BINOCULAR is set (`re4_look_view`, trans.cpp) the cut
+  is 130 m and the game's own fog is used. 130 m because r101's sky dome is a scenery model of 13 pieces up to 113 m away: at
+  90 m half of it was cut (hard edge in the sky), with no cut at all the sky was dark.
+- The right-stick prompt of that view cycled through the languages: its texture frame is the language (`tex_flag |= 2; texNo = 0`
+  in cam_extra.cpp and three places of cockpit.cpp).
+- Cost: CPU, not GE (GE wait 0.2 ms). PC samples: 36 % of 41 ms in scenery drawing, spread over per-model and per-part work.
+  Fewer triangles in the far lists would not help: the lists are built once and only called.
+- Far path (mesh_draw.inl `nr_far_level`, `nr_draw_far`): a static model with baked colours that is wholly past the detail
+  distance and inside the guard band is one matrix and one call of a list of all its parts.
+- Cell groups (mesh_build.inl `nr_group_parts`, `nr_draw_group`): parts of a model are ordered by 24 m cell, solid parts before
+  alpha-tested ones; a far cell is one box test and one call. Meshes with a DXT part carry the DXT -> CLUT reset
+  (`ge_clut_reset`) as a call of its own before every state list; without them the 12 biggest models (374 of 634 parts a frame)
+  stayed outside the path. `nofar.txt` = old way; PPSSPP picture: 83 pixels differ by more than 8 of 255.
+- PSP, same build, look view: 42.1 ms CPU / 23.6 fps with nofar.txt, 39.1 / 25.4 without it. Not 30 fps yet. With `nostatic.txt` 1
+  (scenery loop without drawing) it is 33.2 ms.
+- The triangle budget (48,000) shrank the detail distance to a tenth when this view passed it by 181 triangles. 60,000 there.
+
+### 2026-12-22: fire and smoke, fog distance (PSP)
+
+- Village fight facing the bonfire, 18 m cut: 41.5 ms CPU with effects, 41.6 without (`fxoff.txt` 80), 40.2 facing away. Fire and smoke
+  are not what costs there; enemy logic, characters and scenery are. In the look view effects are about 5 ms.
+- A quarter of the effects' drawing time was one memcpy: frames of animated sheets copied into the eDRAM ring and never used again
+  (3 a frame, 35 KB). `vram_imm_warm`: a texture is copied in its 4th frame of use, one copy a frame at most; until then the GE reads
+  it from RAM. Not measured on the PSP yet.
+- Fog cut, same village view: 18 m 42.0 ms, 30 m 43.1, 40 m 44.1. Left at 18 m.
+- Data: build/disc_r2 is a full reconvert now (1,922 files); the set before it is build/disc_r2_before_full.
+
+### 2026-12-22: item pickup screen squashed, screen info entry
+
+- The pickup screen kept the game's letterbox mapping after its bars: main.cpp calls `glue_band_force` each frame the bars are up
+  outside menus. It fills the screen in the right proportions (PPSSPP). The same call fixes the fade after a codec call.
+- Options, Screen Adjust: SCREEN INFO ON / OFF switches the numbers on the screen (kept as noosd.txt). It is the PS2 layout's
+  WIDESCREEN row; the label is cut from the game's own letters (ps2body.py `option_label`). Needs ss/eng/option.dat converted
+  again; older data shows WIDESCREEN there.
+
+### 2026-12-22: converter: thin parts, codec colours, headset
+
+- The far lists and the 25 % reduction of enemies removed thin parts first: pitchfork handles lost 27 % of their triangles, chains
+  51 %, gun tubes 66 %. gemodel.py `_keep_thin` keeps pieces thin against their length (THIN_NEAR 0.9, THIN_FAR 0.8; decim.c
+  `pieces`). Enemy triangles +13 %.
+- Banding behind the codec portraits: DXT1 of a smooth glow. ss_term.dat and core.dat glow textures stay 256 colours (T8, sidecar;
+  `KEEP_T8`). Other 256-colour menu pictures are still DXT1.
+- Codec video lines: the noise texture is drawn over the portraits through the PS2's mask (`glue_copy_mask`). PSP checked.
+- White rim at Hunnigan's headset: ps2body.py `headset_cut`.
+
+### 2026-12-22: rock event, grenades, record layouts
+
+- The boulder event failed at once: RTP_POINT is larger on the PS2, so every route point after the first was wrong (route_ck.h,
+  conv.py `rtp`). The other records were compared too: SMX entries read their rotate flag from the wrong place (obj02.cpp), scene
+  records of type 21 (Separate Ways) have no handler and are skipped (sce_at.cpp). ESE / DSE / STB entries
+  (ambient sound emitters, door sounds, reverb tables) are still dropped by ps2body.py: see bugs.md.
+- Flash grenade: esp45.cpp reads 12-entry tables past their end and GCC dropped the loop's exit test. Index % 12 now, and the
+  game code is built with
+  `-fno-aggressive-loop-optimizations`. Item ids 0x0E, 1, 2 and 8 thrown in PPSSPP without a crash; not on the PSP.
+- Test scripts: `ARM` gives and equips a weapon (io.c, compat.cpp).
+- With 2 MB of eDRAM (PSP-1000, PPSSPP) the texture arena's size wrapped below zero and textures overwrote each other; textures
+  stay in RAM there now (ge_init.inl). Occlusion culling: character boxes are only tested when the scenery pass costs less than
+  3 ms (occl.c `scenery_tests_update`); outdoors the culling still costs about 0.8 ms when nothing is hidden.
+
+### 2026-12-22: codec Leon like a vampire: faces as T4 with mip levels
+
+Black eyes, nostrils and lips in the codec portraits (big boss). The 256 x 256 face is drawn ~60 pixels wide; files under ss/ got
+no T4 and no mip levels, so the PSP skipped texels (thin dark lines stay black), and DXT1 turned the darkest colours greenish
+(red / green 1.18 -> 1.08). The same shrink simulated on the Mac shows it; with averaging the face is soft. Now conv.tpl gives
+the ss/cmn/ss_oc* files the PS2's own 16 colours as T4 with t4_mips (textures without a PS2 palette stay as they were). All 82
+textures of 256 x 256 and up hold the exact PS2 texels; +117 KB over all 24 files. Put into build/disc_r2 (sidecar data appended
+to ge.pak; old files in build/disc_r2_bak_codec). Not judged on the PSP yet. The skin itself is pale on the PS2 disc too.
+
+### 2026-12-22: warmer baked room colours
+
+GameCube version looks warm, the port grey (big boss). The model lights are warmed (lwarm 276 256 226), the PS2 baked room
+colours were not; the PS2's near-neutral base light (AmbientScr / 2) also cancels part of their warmth (red / blue r202
+1.08 -> 0.95, r214 1.31 -> 1.00). ps2swap.py `PS2_BAKE_WARM="R G B"` (x / 256, default 276 256 226 for every room, so build.sh too; 256 256 256 = off) scales the baked
+colours in the conversion. r101 and r202 converted with 276 256 226 and put into build/disc_r2 (their sidecar data appended to
+ge.pak); old files and the undo steps in build/disc_r2_bak_warm. With 256 256 256 both rooms convert
+byte-identical to the old ones. PSP, big boss: closer to the GameCube. The other rooms in disc_r2 and the memory card still have
+the old colours until they are converted again.
+
 ### 2026-12-22: data conversion 12.4 min, progress bar
 - Full ps2build.sh run on the 8-core Mac: 12.4 min (conv 5.9, bgm 1.6, movies 4.6, cliptab 0.3). All 1,922 output files are
   byte-identical to the scripts of ac84aa7.

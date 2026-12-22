@@ -877,3 +877,14 @@ int *split(const int *idx, int ntri, int *vb, int *nv_, int most, double lim2, l
     return out.a;
 }
 void split_free(int *p) { free(p); }
+
+/* gemodel._keep_thin: out[v] = the connected piece (triangles that share a position) vertex v belongs to */
+void pieces(const int *idx, int n, const int *pid_, int nv, int npos, int *out)
+{
+    int *up = malloc((npos ? npos : 1) * sizeof(int));
+    for (int p = 0; p < npos; p++) up[p] = p;
+    for (int t = 0; t + 2 < n; t += 3)
+        for (int k = 1; k < 3; k++) up[uf_root(up, pid_[idx[t + k]])] = uf_root(up, pid_[idx[t]]);
+    for (int v = 0; v < nv; v++) out[v] = uf_root(up, pid_[v]);
+    free(up);
+}

@@ -393,8 +393,10 @@ void occl_pass(void *draw_fb)
 }
 
 /* gx.c kick_end (frame end): the map of this frame's pass is in RAM once the GE wrote the stamp: pyramid on the ME */
+static void scenery_tests_update(void);
 void occl_frame_end(void)
 {
+    scenery_tests_update();
     if (occ_mode <= 0 || !pass.stamp || map.stamp == pass.stamp) {
         return;
     }
@@ -455,11 +457,35 @@ int re4_occl_enabled(void) { return (occl_on() > 0 && occluder_header) || nochar
 int re4_occl_hidden(int room, const f32 v[3][4], const f32 c[3], const f32 h[3]);
 int re4_occl_usable(const f32 v[3][4]);
 int re4_occl_bone_hidden(const f32 p[3], f32 radius);
+/* Scenery and effect tests only pay when the GE is what a frame waits for: outdoors in r101 they cost 3 ms of CPU a frame
+ * with the GE already idle (29.5 -> 26.6 fps, PSP, 2026-12-22). On from the first frame that waited over 3 ms for the GE; off
+ * after `hold` frames without such a wait. When the wait is back soon after that, the tests were what kept it away:
+ * twice as long next time. Characters are always tested: a hidden one also saves its skinning. */
+extern u32 ge_wait_total_us; /* gx/ge_command_list.inl */
+static int scenery_tests, tests_on_frames;
+static void scenery_tests_update(void) /* once a frame */
+{
+    static u32 last_us, quiet, off_frames, hold = 60;
+    u32 waited = ge_wait_total_us - last_us;
+    last_us = ge_wait_total_us;
+    if (waited > 3000) { /* us: less than the tests cost */
+        if (!scenery_tests) {
+            hold = off_frames < 60 ? (hold < 960 ? hold * 2 : hold) : 60;
+            scenery_tests = 1;
+        }
+        quiet = 0;
+    } else if (scenery_tests && ++quiet > hold) {
+        scenery_tests = 0;
+        off_frames = 0;
+    }
+    off_frames += !scenery_tests;
+    tests_on_frames += scenery_tests;
+}
 /* esp.cpp: an effect sprite, a sphere in the world */
 static u32 fx_tested, fx_hidden;
 int re4_occl_effect_hidden(const f32 v[3][4], const f32 c[3], f32 radius)
 {
-    if (occl_on() <= 0 || !map.stamp) {
+    if (occl_on() <= 0 || !scenery_tests || !map.stamp) {
         return 0;
     }
     fx_tested++;
@@ -471,7 +497,7 @@ int re4_occl_effect_hidden(const f32 v[3][4], const f32 c[3], f32 radius)
 static u32 scen_tested, scen_hidden;
 int re4_occl_scenery_hidden(const f32 v[3][4], const f32 pm[3][4], const f32 lo[3], const f32 hi[3])
 {
-    if (occl_on() <= 0 || !map.stamp) {
+    if (occl_on() <= 0 || !scenery_tests || !map.stamp) {
         return 0;
     }
     /* What was visible is not tested again for 5-8 frames (most tests: 200 of 300 a frame, r101 house). Safe: a stale or shared entry only
@@ -709,6 +735,10 @@ void occl_log(u32 frames)
     if (occ_mode > 0 && frames) {
         glue_log("occl: characters per frame tested %u hidden %u\n", (re4_occl_tested_n - scen_tested) / frames,
                  (re4_occl_hidden_n - scen_hidden) / frames);
+    }
+    if (occ_mode > 0 && frames) {
+        glue_log("occl: scenery and effect tests on in %d of %u frames\n", tests_on_frames, frames);
+        tests_on_frames = 0;
     }
     if (occ_mode > 0 && frames && fx_tested) {
         glue_log("occl: effects per frame tested %u hidden %u\n", fx_tested / frames, fx_hidden / frames);

@@ -124,6 +124,7 @@ void re4_test_save(void);
 void re4_test_aim(void);
 void re4_test_pose(unsigned read_no);
 void re4_test_goitem(void);
+void re4_test_arm(unsigned item);
 static PadEvt pad_evt[512];
 static int npad_evt = -1;
 u32 pad_reads; /* gx.c logs it with SHOTF shots (test) */
@@ -201,6 +202,15 @@ static void pad_script_load(void)
             continue;
         }
         unsigned rm, rsf = 0;
+        /* "<read no> ARM id" (item id, hex): get 10 of a weapon item and equip it (test) */
+        if (sscanf(line, "%u ARM %x", &at, &rm) == 2) {
+            PadEvt *e = &pad_evt[npad_evt++];
+            e->at = at;
+            e->hold = 1;
+            e->b = 0x02000000u;
+            e->room = rm;
+            continue;
+        }
         /* "<read no> ROOM 101 x y z rot [room save flags, hex]": door jump (room tour) */
         if (sscanf(line, "%u ROOM %x %f %f %f %f %x", &at, &rm, &tx, &ty, &tz, &tr, &rsf) >= 6) {
             PadEvt *e = &pad_evt[npad_evt++];
@@ -305,6 +315,10 @@ u32 PADRead(PADStatus *st)
             } else if (pad_evt[k].b == 0x40000000u) {
                 if (pad_reads == pad_evt[k].at) {
                     re4_test_save();
+                }
+            } else if (pad_evt[k].b == 0x02000000u) {
+                if (pad_reads == pad_evt[k].at) {
+                    re4_test_arm(pad_evt[k].room);
                 }
             } else if (pad_evt[k].b == 0x04000000u) {
                 if (pad_reads == pad_evt[k].at) {

@@ -49,9 +49,19 @@ typedef struct NrMesh {
      * cache misses per part (device cpusamp: those two loads ~0.5 ms a frame in r101). skip = no entry (ent[i] NULL) */
     struct NrPBox {
         s16 bmin[3], bmax[3];
-        u8 small, skip;
-        u16 pad;
+        u8 small, skip, cutout; /* cutout: alpha-tested part */
+        u8 pad;
     } *pbox;
+    /* rigid, NR_GROUP_MIN parts or more: draw order (solid parts by NR_GROUP_CELL cell, then the cut-out ones) and one box
+     * and call list per cell, so a far cell is one test and one call (nr_submit_rigid) */
+    u16 *order;
+    struct NrGroup {
+        s16 bmin[3], bmax[3];
+        u16 first, n;
+        u32 *list[3];
+        u32 tris[3];
+    } *grp;
+    u16 ngrp;
     /* sun shadows (sun_shadows.inl): part indices, receivers (flat) first then casters, built on first use */
     u16 *sunp, sun_nr, sun_nc;
 } NrMesh;
@@ -104,11 +114,16 @@ static u32 nr_clipbox_compared, nr_clipbox_bad;
 /* level probe (per 120 frames): draws, triangles, draws whose level has its own fragment */
 static u32 nr_level_draws[NR_LEVELS], nr_level_tris[NR_LEVELS], nr_level_own_parts[NR_LEVELS];
 static int nr_packet_mode;
+/* nr_draw_far: off (nofar.txt); per log period: models drawn / culled there */
+static int nr_far_off;
+static u32 nr_far_models, nr_far_culled, nr_far_groups;
 static u32 nr_billboard_fast_frame = ~0u, nr_billboard_texlist_frame = ~0u;
 static u32 nr_packet_bytes, nr_packet_hits, nr_packet_parts, nr_packet_bad;
 /* part loop: parts tested / plane tests the model box made unnecessary */
 static u32 nr_clip_mask_parts[2];
 #define NR_PACKET_BUDGET (64u * 1024u)
+#define NR_GROUP_MIN 4
+#define NR_GROUP_CELL 24000.0f
 
 /* room change / sidecar entries freed: the lists point into them */
 static void nr_flush(void)
@@ -134,6 +149,13 @@ static void nr_flush(void)
             for (int l = 0; l < NR_LEVELS; ++l) {
                 free_late(m->packet[l].list);
             }
+            for (u32 g = 0; g < m->ngrp; g++) {
+                for (int l = 0; l < NR_LEVELS; ++l) {
+                    free_late(m->grp[g].list[l]);
+                }
+            }
+            free(m->grp);
+            free(m->order);
             free_late(m->billboard_state[0]);
             free_late(m->billboard_state[1]);
             free_late(m->bb);
@@ -213,6 +235,9 @@ int nr_enabled(void)
             glue_log("nr bmask: parts/frame %u, tests skipped/frame %u of 6 each\n", nr_clip_mask_parts[0] / 120,
                      nr_clip_mask_parts[1] / 120);
             nr_clip_mask_parts[0] = nr_clip_mask_parts[1] = 0;
+            glue_log("nr far path: %u models, %u groups drawn, %u culled in 120 frames, lists %u bytes\n", nr_far_models,
+                     nr_far_groups, nr_far_culled, nr_packet_bytes);
+            nr_far_models = nr_far_groups = nr_far_culled = 0;
             if (nr_packet_mode) {
                 glue_log("nr packet: %u models, %u parts, %u mismatches, %u bytes\n", nr_packet_hits, nr_packet_parts,
                          nr_packet_bad, nr_packet_bytes);

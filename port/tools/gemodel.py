@@ -225,7 +225,9 @@ def _far(idx, pos, vtx, triples, keep, min_tris, small=False, hmax=None, uv=None
         return []
     bone = [struct.unpack_from("<h", vtx, t[0] * 8 + 6)[0] for t in triples]
     weld = {}
-    out = _decimate(list(idx), pos, [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], bone, keep, dmin=8 if small else None, hmax=hmax, uv=uv, uvtol=uvtol * (3 if small else 2) if attr else uvtol, attr=attr, comp=0 if attr else COMP_KEEP)
+    pid = [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))]
+    dec = lambda h: _decimate(list(idx), pos, pid, bone, keep, dmin=8 if small else None, hmax=h, uv=uv, uvtol=uvtol * (3 if small else 2) if attr else uvtol, attr=attr, comp=0 if attr else COMP_KEEP)
+    out = dec(hmax) if small or attr or not hmax else _keep_thin(idx, [lambda: dec(hmax), lambda: dec(hmax / 4)], pos, pid, bone, THIN_FAR, hmax * hmax / 4)
     # attr = scenery (2026-12-19): small pieces shrink too (hmax keeps them in place; r219's fences and chandeliers are only such
     # pieces), the texture may slide 2-3 x UV_TOL, and a far list pays off from 15 % fewer triangles
     return out if out and len(out) < len(idx) * (1 if small else 85 / 100 if attr else 7 / 10) else []
@@ -356,6 +358,8 @@ def _decim_lib():
         L.split.restype = ctypes.POINTER(ctypes.c_int)
         L.split.argtypes = [p, ctypes.c_int, p, p, ctypes.c_int, ctypes.c_double, p]
         L.split_free.argtypes = [p]
+        L.pieces.restype = None
+        L.pieces.argtypes = [p, ctypes.c_int, p, ctypes.c_int, ctypes.c_int, p]
         L.surf_ok.restype = ctypes.c_int
         L.surf_ok.argtypes = [p, ctypes.c_int, p, ctypes.c_int, p, ctypes.c_double, ctypes.c_double]
         _DECIM[0] = L
@@ -379,6 +383,39 @@ def _decimate_c(idx, pos, pid, bone, target, comp, hmax, uv, uvtol):
                           int(comp), float(hmax) if hmax is not None else -1.0, out.ctypes.data)
     o = out.reshape(-1, 3).tolist()
     return [t if t[0] >= 0 else None for t in o]
+
+
+THIN_NEAR, THIN_FAR = 0.9, 0.8   # share of its surface a limb or a slim piece must keep (near list / far list of characters and weapons)
+
+
+def _keep_thin(idx, reduced, pos, pid, bone, share, tiny):
+    """2026-12-22 (user: models look weirdly thin): _decimate's hmax lets a surface move 25 mm (near list), 68 mm (far), so a
+    slimmer tube (pitchfork handle, gun barrel, chain, fence rail) could collapse into a flat sliver. idx: the full list;
+    reduced: functions that return reduced lists, the coarsest first. Every connected piece takes the first one in which each
+    of its bones keeps `share` of its surface, else its full triangles. tiny: a smaller loss (area) does not count."""
+    import numpy as np
+    I, PI, B = (np.ascontiguousarray(a, dtype=np.int32) for a in (idx, pid, bone))
+    lab = np.empty(len(pos), dtype=np.int32)
+    _decim_lib().pieces(I.ctypes.data, len(I), PI.ctypes.data, len(pos), int(PI.max()) + 1, lab.ctypes.data)
+    P = np.asarray(pos, dtype=np.float64)
+    region = np.unique(lab.astype(np.int64) << 16 | (B & 0xFFFF), return_inverse=True)[1]   # (piece, bone) of each vertex
+
+    def surface(T):
+        p = P[T]
+        a = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 6   # a third per corner
+        return np.bincount(region[T].ravel(), np.repeat(a, 3), len(pos))
+    full = I.reshape(-1, 3)
+    want, todo, out = surface(full), np.unique(lab[I]), []
+    for f in reduced:
+        T = np.asarray(f(), dtype=np.int32).reshape(-1, 3)
+        have = surface(T)
+        thin = np.unique(lab[(have < want * share)[region] & (want - have > tiny)[region]])
+        out.append(T[np.isin(lab[T[:, 0]], np.setdiff1d(todo, thin))])
+        todo = np.intersect1d(todo, thin)
+        if not len(todo):
+            break
+    out.append(full[np.isin(lab[full[:, 0]], todo)])
+    return np.concatenate(out).ravel().tolist()
 
 
 def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=False, turn=None, dmin=None, hmax=None, uv=None, uvtol=0.0, attr=None, comp=COMP_KEEP):
@@ -923,9 +960,9 @@ def build(dl, col, frac, vtx, tex, clr, tex_s16, limit, nrm=b"", nrm_s8=False, e
         n0 = len(idx)
         bone = [struct.unpack_from("<h", vtx, t[0] * 8 + 6)[0] for t in triples]
         weld = {}                                # same coordinates (and bone) = one position, whatever the source index
-        idx = _decimate(idx, pos, [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], bone, keep,
-                        hmax=LOD_ERR_PX * NEAR_DIST / LOD_PX_PER_UNIT * unit,
-                        uv=[(w[3], w[4]) for w in verts], uvtol=UV_TOL * (256 if tex_s16 else 32768), attr=None if enemy or skin else [(w[5], w[8]) for w in verts])   # 2026-11-21: near list within 2 px at 3 m
+        pid, hmax = [weld.setdefault((pos[v], bone[v]), len(weld)) for v in range(len(pos))], LOD_ERR_PX * NEAR_DIST / LOD_PX_PER_UNIT * unit   # 2026-11-21: near list within 2 px at 3 m
+        opt = dict(uv=[(w[3], w[4]) for w in verts], uvtol=UV_TOL * (256 if tex_s16 else 32768), attr=None if enemy or skin else [(w[5], w[8]) for w in verts])
+        idx = _keep_thin(idx, [lambda h=h: _decimate(idx, pos, pid, bone, keep, hmax=h, **opt) for h in (hmax, hmax / 4)], pos, pid, bone, THIN_NEAR, hmax * hmax / 4)
         used = sorted(set(idx).union(*(hyb or [])))
         remap = {v: i for i, v in enumerate(used)}
         idx = [remap[v] for v in idx]
@@ -1198,6 +1235,15 @@ def texture_clut(t4, w, h, pal, nmip=0, mips=b""):
     ENTRIES[(k1, (w | h << 12 | 14 << 24) ^ T4_SALT)] = clut + (
         struct.pack("<I", nmip) + mips if nmip else b"")
     STATS["tex_t4"] = STATS.get("tex_t4", 0) + 1
+    return k1
+
+
+def texture_t8(clut, texels, w, h):
+    """a 256-colour picture as swizzled GE T8 beside its DXT1 texels; same k2 as texture_clut, told apart by the size.
+    Entry: 256 x 8888 CLUT (1 KB), w x h texels. Returns k1 for the header stamp."""
+    k1 = fnv(clut + texels)
+    ENTRIES[(k1, (w | h << 12 | 14 << 24) ^ T4_SALT)] = clut + texels
+    STATS["tex_t8"] = STATS.get("tex_t8", 0) + 1
     return k1
 
 

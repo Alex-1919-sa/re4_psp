@@ -88,6 +88,44 @@ static int ge_mode_valid;
  * map at the 79th copy (3 of 3 runs; none without copies). efbcopy.txt turns them on.
  * later: on for the codec only (glue_codec_copy): there the copy brightens and tints the portraits. The crash fits
  * the sceGuGetMemory stall bug (list_mem), called twice below. */
+/* the codec's glow (id_sys.cpp IdShimmerTrans) shows only in the stripes of the unit's own texture: the video lines. The PS2
+ * paints that texture's alpha into the copy. A GE draw cannot write its texture alpha to the framebuffer (only clears and
+ * stencil operations reach that channel), so the copy itself is multiplied by it: blend 0 + copy x texture alpha. */
+static struct {
+    const TexObj *tex;
+    f32 u0, v0, u1, v1; /* the unit's rectangle on the copy, 0..1 */
+    f32 rows;           /* share of the texture's height over it */
+} copy_mask;
+static int tex_bind_native(const TexObj *t);
+void glue_copy_mask(const void *tex, f32 u0, f32 v0, f32 u1, f32 v1, f32 rows)
+{
+    copy_mask.tex = tex;
+    copy_mask.u0 = u0;
+    copy_mask.v0 = v0;
+    copy_mask.u1 = u1;
+    copy_mask.v1 = v1;
+    copy_mask.rows = rows;
+}
+static void copy_mask_draw(void)
+{
+    const TexObj *t = copy_mask.tex;
+    if (!t || !tex_bind_native(t)) {
+        return;
+    }
+    struct F {
+        f32 u, v;
+        f32 x, y, z;
+    } *f = sceGuGetMemory(2 * sizeof(struct F));
+    f[0] = (struct F){0, 0, copy_mask.u0 * EFB_COPY_WIDTH, copy_mask.v0 * EFB_COPY_HEIGHT, 0};
+    f[1] = (struct F){t->w, t->h * copy_mask.rows, copy_mask.u1 * EFB_COPY_WIDTH, copy_mask.v1 * EFB_COPY_HEIGHT, 0};
+    sceGuEnable(GU_BLEND);
+    sceGuBlendFunc(GU_ADD, GU_FIX, GU_SRC_ALPHA, 0, 0);
+    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, f);
+    sceGuDisable(GU_BLEND);
+    sceGuTexFlush();
+}
 static int copy_make(const void *dst)
 {
     ge_ext_gen++; /* nr_model_state: depth / fog / blend no longer known */
@@ -164,6 +202,7 @@ static int copy_make(const void *dst)
     sceGuTexFlush();
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, f);
     sceGuTexFlush();
+    copy_mask_draw();
     sceGuEnable(GU_DITHER);
     sceGuDrawBufferList(RE4_FB_PSM, gx_draw_fb, RE4_FB_STRIDE);
     sceGuDepthBuffer((void *)RE4_FB_DEPTH, RE4_FB_STRIDE);

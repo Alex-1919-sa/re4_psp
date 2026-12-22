@@ -251,6 +251,62 @@ static int nr_record_fragments(NrMesh *m, const u8 *part, int far, int skin, int
     return 1;
 }
 
+/* NrMesh.order / grp (see there). Without memory for it the parts are drawn one by one in their own order */
+static void nr_group_parts(NrMesh *m)
+{
+    u32 np = m->np, n = 0;
+    if (np < NR_GROUP_MIN) {
+        return;
+    }
+    u32 *key = malloc(np * sizeof *key);
+    u16 *order = malloc(np * sizeof *order);
+    if (!key || !order) {
+        free(key);
+        free(order);
+        return;
+    }
+    f32 cell = power_of_two(-m->frac) / NR_GROUP_CELL;
+    for (u32 i = 0; i < np; i++) {
+        const struct NrPBox *b = &m->pbox[i];
+        int x = (int)floorf((b->bmin[0] + b->bmax[0]) * 0.5f * cell), z = (int)floorf((b->bmin[2] + b->bmax[2]) * 0.5f * cell);
+        u32 k = b->skip ? ~0u : (u32)b->cutout << 30 | (u32)(x & 0x7F) << 23 | (u32)(z & 0x7F) << 16 | m->state_id[i];
+        u32 j = i;
+        for (; j > 0 && key[j - 1] > k; j--) { /* insertion: equal keys keep their order */
+            key[j] = key[j - 1];
+            order[j] = order[j - 1];
+        }
+        key[j] = k;
+        order[j] = (u16)i;
+    }
+    for (u32 i = 0; i < np && key[i] != ~0u; i++) {
+        n += !i || key[i] >> 16 != key[i - 1] >> 16;
+    }
+    struct NrGroup *g = n ? calloc(n, sizeof *g) : 0;
+    if (!g) {
+        free(key);
+        free(order);
+        return;
+    }
+    m->order = order;
+    m->grp = g--;
+    m->ngrp = (u16)n;
+    for (u32 i = 0; i < np && key[i] != ~0u; i++) {
+        const struct NrPBox *b = &m->pbox[order[i]];
+        if (!i || key[i] >> 16 != key[i - 1] >> 16) {
+            g++;
+            g->first = (u16)i;
+            memcpy(g->bmin, b->bmin, sizeof g->bmin);
+            memcpy(g->bmax, b->bmax, sizeof g->bmax);
+        }
+        g->n++;
+        for (int a = 0; a < 3; a++) {
+            g->bmin[a] = b->bmin[a] < g->bmin[a] ? b->bmin[a] : g->bmin[a];
+            g->bmax[a] = b->bmax[a] > g->bmax[a] ? b->bmax[a] : g->bmax[a];
+        }
+    }
+    free(key);
+}
+
 /* per part: rigid a near and a far fragment (texture state + draw), skinned the texture state */
 static int nr_build_fragments(NrMesh *m)
 {
@@ -268,7 +324,10 @@ static int nr_build_fragments(NrMesh *m)
     if (!m->frag || !m->ent || !m->ptri || !m->draw || !m->state_id || !m->sfrag) {
         return 0;
     }
+    static u8 cut[65536 / 8]; /* bit per part: alpha-tested */
+    memset(cut, 0, (np + 7) >> 3);
     for (u32 i = 0; i < np; i++, part += 0x20 + *(const u32 *)(part + 0x18)) {
+        cut[i >> 3] |= (u8)((part[0x0B] & 4 ? 1 : 0) << (i & 7));
         if (*(const u32 *)(part + 0x18) < 8) {
             continue;
         }
@@ -359,7 +418,9 @@ static int nr_build_fragments(NrMesh *m)
             memcpy(b->bmin, e->h->bmin, sizeof b->bmin);
             memcpy(b->bmax, e->h->bmax, sizeof b->bmax);
             b->small = e->h->small & 1; /* bit 1: cliptab.py cell table */
+            b->cutout = (cut[i >> 3] >> (i & 7)) & 1;
         }
+        nr_group_parts(m);
     }
     return 1;
 }

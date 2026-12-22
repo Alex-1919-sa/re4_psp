@@ -449,6 +449,12 @@ void IdScope::init(void* type)
         IdSys.set((ID_FILE_HEADER*) WEP_ARC_PTR(7), 0xFF, IDC_SCOPE, 0x13, 6, 0);
         break;
     }
+#if RE4_PSP
+    // SLUS_211.34 0x1A7508: the PS2 file has one label texture per language and cycles through them otherwise. 0 = English.
+    ID_UNIT* label = IdSys.unitPtr(4, IDC_SCOPE);
+    label->tex_flag |= 2;
+    label->texNo = 0;
+#endif
 }
 
 // Reticle ids per frame: positions the zoom indicator (unit 0x25 ids 1 / 2) from *zoom.
@@ -711,6 +717,14 @@ void IdBinocular::init(CAMERA* cam, void* a, void* b)
         IdSys.unitPtr(0x30, IDC_BINOCULAR)->be_flag &= ~8;
         IdSys.unitPtr(0x1B, IDC_BINOCULAR)->be_flag &= ~8;
     }
+#if RE4_PSP
+    // SLUS_211.34 0x1A8484: the label under the stick, one texture per language (see IdScope::init). 0 = English.
+    if (!StaFlagChk(pG, STA_EVENT)) {
+        u = IdSys.unitPtr(0xD, IDC_BINOCULAR);
+        u->tex_flag |= 2;
+        u->texNo = 0;
+    }
+#endif
     m_fovy_old = cam->param.Fovy;
     u = IdSys.unitPtr(0x35, IDC_BINOCULAR);
     m_meter_pos0 = u->pos0;

@@ -45,6 +45,25 @@ int glue_sharpness(int step)
     }
     return sharp_level;
 }
+/* option.cpp, Screen Adjust, SCREEN INFO: these numbers on? toggle: switch first; off is kept as noosd.txt in the game
+ * folder */
+int glue_osd_on(int toggle)
+{
+    if (toggle) {
+        char p[192];
+        snprintf(p, sizeof p, "%snoosd.txt", glue_root);
+        osd_on = !osd_on;
+        if (osd_on) {
+            sceIoRemove(p);
+        } else {
+            SceUID f = sceIoOpen(p, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+            if (f >= 0) {
+                sceIoClose(f);
+            }
+        }
+    }
+    return osd_on;
+}
 static void osd_draw(void)
 {
     ge_ext_gen++; /* nr_model_state: depth / fog / blend no longer known */

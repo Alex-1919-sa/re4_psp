@@ -24,7 +24,10 @@ struct ObjScrSwingWork {
 
 struct ObjScrRotWork {
     Vec rotSpd;   // 0x00
-    u8 flag;      // 0x0C bit0: rotate the first parts instead of the object
+#ifdef RE4_PSP
+    f32 w;        // the PS2 SMX file's vector has a w (1.0), the flag follows at 0x10
+#endif
+    u8 flag;      // 0x0C (PS2 0x10) bit0: rotate the first parts instead of the object
 };
 
 // New scroll object: no callback.

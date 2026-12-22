@@ -88,6 +88,12 @@ def be16(d, o):
 
 
 # ------------------------------------------------------------------ formats
+def ps2_t8(gx0):
+    """(palette, T8 texels) of a PS2 256-colour picture (ps2swap.KEEP_T8) by its CMPR bytes, or None"""
+    import ps2swap
+    return ps2swap.T8.get(bytes(gx0))
+
+
 def ps2_t4(gx0):
     """--ps2: (palette, T4 texels) registered for a valid CMPR slot, else None."""
     if not (PS2_SWAP[0] or PS2_T4[0]):
@@ -194,6 +200,10 @@ def tpl(d, base=0, fit=True):
                 masks[b] = bytes(d[base + db:base + db + texconv.level_size(wb, hb, fb)])
                 cols[a] = bytes(d[base + da:base + da + texconv.level_size(wa, ha, 14)])
     mipcap = cap != texconv.GE_MAX
+    # codec portraits (2026-12-22): 256-texel faces drawn ~60 pixels wide as DXT1 without mip levels: black, greenish eyes and
+    # lips. The PS2's own 16 colours as T4 with t4_mips; textures without a PS2 palette stay DXT1
+    # (and the codec's own screen: DXT1's 5-6 bits a channel drew the dark backdrop as rings)
+    face = CUR_PATH.startswith(("ss/cmn/ss_oc", "ss/eng/ss_term"))
     # T4 only for data blocks whose every header is a single-level CMPR of one size and none is a pair colour (a shared
     # block converted under one header would be read as DXT1 / DXT3 source by another)
     pairs_col = {a for a, _b in pairs}
@@ -213,7 +223,9 @@ def tpl(d, base=0, fit=True):
             nconv = texconv.texture(d, base + data, w, h, fmt, min(d[o + 0x22] + 1, 11), len(d))
             if not nconv and size0 and len(gx0) == size0:
                 gemodel.texture(gx0, w, h, fmt)   # level 0 stays GX here: a padded GE copy in the sidecar
-            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and (mipcap or ps2_fx(gx0)) and len(gx0) == size0 and data not in t4_bad:
+            elif nconv and fmt == 14 and data not in t4_bad and ps2_t8(gx0):
+                t4_done[data] = gemodel.texture_t8(*ps2_t8(gx0), w, h)   # the texels here stay DXT1, for when the sidecar has no room
+            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and (mipcap or ps2_fx(gx0) or face and ps2_t4(gx0)) and len(gx0) == size0 and data not in t4_bad:
                 # single-level 3D CMPR -> swizzled T4 in place (same size), its palette in the sidecar; the glue binds
                 # T4 when it finds the palette. TEX_MIPS=1: the old DXT1 mip levels.
                 r = (ps2_t4(gx0) if TEX_T4 else None) or (texconv.cmpr_t4(gx0, w, h) if TEX_T4 else None)
@@ -1486,18 +1498,18 @@ ENTRY["ETM"] = etm
 ENTRY["ETS"] = ets
 def rtp(d, base, size):
     """RTP (route_ck.h): u32 "2RTP", u16 mapped, nPoint, nLine, nNext; u32 point / line / next offsets;
-    RTP_POINT[nPoint] (Vec, u16 offLine, nLine); RTP_LINE[nLine] (s16, u16); next table (s8, stays)."""
+    RTP_POINT[nPoint] (PS2, 32 bytes: Vec4, u16 offLine, nLine, 12 pad); RTP_LINE[nLine] (s16, u16); next table (s8, stays)."""
     if be32(d, base) != 0x32525450:
         raise ValueError("RTP id")
     npt, nln, opt, oln = be16(d, base + 6), be16(d, base + 8), be32(d, base + 0xC), be32(d, base + 0x10)
-    if opt + 16 * npt > size or oln + 4 * nln > size:
+    if opt + 32 * npt > size or oln + 4 * nln > size:
         raise ValueError("RTP tables past the end")
     sw32(d, base)
     sw16(d, base + 4, 4)
     sw32(d, base + 0xC, 3)
     for i in range(npt):
-        sw32(d, base + opt + 16 * i, 3)
-        sw16(d, base + opt + 16 * i + 12, 2)
+        sw32(d, base + opt + 32 * i, 4)
+        sw16(d, base + opt + 32 * i + 16, 2)
     sw16(d, base + oln, 2 * nln)
 
 

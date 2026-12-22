@@ -8,7 +8,8 @@
  * frame makes 30 fps. the scale no longer cuts big parts (ground, buildings): with full meshes the near geometry
  * dominates, the scale fell to 0.24 and the far ground went missing (fog-coloured holes) for ~15 % fewer triangles. It
  * now moves only the far-list switch (dl_lod_dist: parts past it draw their coarse idx_lod). */
-#define NR_TRI_BUDGET 48000u
+/* the look view draws the whole valley, mostly tiny far triangles: the GE has room (PSP: 49k tris, wait 0.2 ms) */
+#define NR_TRI_BUDGET (re4_look_view ? 60000u : 48000u)
 static f32 nr_lod_base;
 static void nr_budget_frame(void)
 {
@@ -60,7 +61,7 @@ static void nr_budget_frame(void)
         w1_boot = re4_w1_far;
     }
     extern unsigned char *pG;
-    re4_w1_far = pG && *(u16 *)(pG + 0x4F9C) == 0x100 && w1_boot == 18000.0f ? 30000.0f : w1_boot;
+    re4_w1_far = re4_look_view ? LOOK_FAR : pG && *(u16 *)(pG + 0x4F9C) == 0x100 && w1_boot == 18000.0f ? 30000.0f : w1_boot;
     if (re4_w1_on && !(re4_worldoff & 2) && fog_on && far > re4_w1_far) {
         /* W1: draw distance cut to re4_w1_far under fog (fog_fit ends the fog there); the game's scenery models
          * (trans.cpp kindid 2) past it get no batch, lights or draw. No fog (interiors): unchanged. worldoff 2: off */
@@ -209,6 +210,7 @@ static NR_COLD void nr_load_switches(void)
             glue_log("nr: far scenery threshold %d px\n", pixels);
         }
     }
+    nr_far_off = glue_switch_present("nofar.txt");
     f = glue_switch_open("trisdump.txt");
     if (f >= 0) {
         char b[20] = {0}, *e;

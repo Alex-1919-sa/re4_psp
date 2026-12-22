@@ -15,17 +15,18 @@ The single list of open defects. A line goes away only after a check on a real P
 - Rooms whose base light changes with the camera use one value (31 rooms, `ps2body.py` lit_amb).
 - Lights that flicker, move or belong to effects do not light rooms and characters (a speed decision).
 - Textures are 128 pixels at most in rooms and on enemies, 256 on Leon, Ashley and in menus.
-- Item pickup screen: the 4:3 picture is stretched to 16:9 (the screen turns the game's 16:9 band off).
 - r106: tree leaves have white outlines (not the texture data: blend order or the screen filter).
 - r101: the water at x -30964 z 10393 shows through the fog. Where the port's fog does not cover the sky, the sky draws black.
-- Codec and inventory portraits: sharper and less zoomed than on the PS2; the PS2's refraction warp of the screen copy (heat
-  shimmer, codec static) is not ported.
+- Codec and inventory portraits: less zoomed than on the PS2; the refraction warp of the screen copy (heat shimmer) is not ported.
+- Codec: Leon was reported unlit once (2026-12-22), not reproduced.
+- 256-colour menu pictures other than the codec glow are still DXT1 (banding).
 - Mercenaries characters: HUNK shows a model with sunglasses and slicked hair (wrong player model file for the bonus characters).
 
 ## Speed (target: 33.3 ms of CPU per frame, 30 fps)
 
 Measured on a PSP-2000, 2026-12-19:
 
+- r101 look view (binoculars) 25 fps, 39 ms; village fight 24 to 27 fps, 40 to 43 ms, with or without fire in the picture.
 - r208 with enemies 17 to 21 fps; r205 23 to 26; r31c 24 to 28; r10d 24 to 30.
 - r227, the tower with enemies: 19 to 25 fps, about 25 ms of it render setup.
 - Short dips after a room has loaded.
@@ -45,18 +46,32 @@ Measured on a PSP-2000, 2026-12-19:
   dump now names the stuck task.
 - Ganados never grab Leon (the grab check is not reached within 1.1 m).
 - r103: shooting a medallion shows no popup.
+- The PS2's ambient sound emitters, door sounds and reverb tables (ESE, DSE, STB entries) are dropped by the converter.
 - r106: sound effects keep looping (one short effect about every 0.7 s; `selog.txt` logs the requests).
 - r101 house at x -5878 z -13142: 24 fps, 42 ms CPU in a simple view.
 - r10d: the boat's sound after getting off has a fix that nobody has listened to yet.
 - Partner prompts, quick-time prompts and the merchant's buy list need a check.
 - One undrawn display list of 2,048 bytes (key f77c3bc3), source file unknown.
 
+## Fixed 2026-12-22
+
+On the PSP: codec portraits have the video lines and soft faces; the look view shows the whole valley; pitchforks and other thin parts
+keep their thickness.
+
+PPSSPP only, watch for them on the PSP:
+
+- Item pickup screen squashed; fade after the codec squashed.
+- The boulder event failed at once. Flash grenades crashed the game.
+- The look view's right-stick prompt cycled through the languages.
+- Codec: banding of the backdrop, white rim at Hunnigan's headset.
+- Options, Screen Adjust: SCREEN INFO switches the numbers on the screen.
+
 ## Fixed 2026-12-21, checked on the PSP
 
 - Codec and menu Leon pale with dark eyes: the codec glow was added over the whole portrait (the PS2 limits it by a mask in the
   copy's alpha). Menu characters also needed the GE's 2x colour.
 - Opening shot of r101: no fog and a black sky (the port's 18 m fog was off in stage-1 cutscenes).
-- Options: Screen Adjust has a sharpness slider (0 soft, 10 filter off) instead of brightness; the widescreen row is gone.
+- Options: Screen Adjust has a sharpness slider (0 soft, 10 filter off) instead of brightness; the widescreen row is now SCREEN INFO.
 - Warmer light colours on characters and scenery (`lwarm.txt` sets them; `warm.txt` tints the whole screen, off by default).
 
 ## Fixed 2026-12-20, checked in PPSSPP only

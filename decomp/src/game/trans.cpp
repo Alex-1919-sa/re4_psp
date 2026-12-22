@@ -56,6 +56,7 @@ extern "C" int glue_dbg_flags(void);  // gxdbg.txt, read once by the glue
 #ifdef __psp__
 extern "C" f32 glue_scenery_far;
 extern "C" int re4_w1_on;
+extern "C" int re4_look_view;
 extern "C" int glue_scenelight_ambient;
 // PS2 baked room colours (ps2swap FLAG_PS2_BAKED in the BIN flags): drawn unlit, so no per-model light selection
 static inline int sceneNoLights(cModel* m)
@@ -1204,6 +1205,7 @@ void Render()
     // doorway ended in a fog wall (the game's fog ends at 207 m), r222's cutscene lost geometry. Stage 1 only. Stage 1 cutscenes
     // too since 2026-12-21: without W1 the opening shot had almost no fog and the unfogged sky drew black (big boss).
     re4_w1_on = (pG->room_id >> 8) == 1;
+    re4_look_view = StaFlagChk(pG, STA_BINOCULAR);
     if (SysFlagChk(pG, SYS_SCISSOR_ON)) {
         StaFlagOn(pG, STA_SCISSOR);
         SetScissorState();
@@ -1381,13 +1383,15 @@ void LightDisable();
 extern "C" int glue_nat_light(void);
 extern "C" void* nr_cull_take(f32* depth);
 extern "C" void nr_cull_put(void* mesh, f32 depth);
+extern "C" int nr_far_level(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void* mesh);
+extern "C" void nr_draw_far(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void* mesh, u32 color, int cull, int level);
 #define NB_M 128
 #define NB_I 512
 #define NB_LB (256 * 64)
 // Pass A already calculates both matrices for prepared-mesh culling. Keep them
 // with the culled record so pass D does not repeat the same two matrix concats.
 struct __attribute__((aligned(16))) NbInfo { cModelInfo* info; void* mesh; f32 depth; u8 sk; Mtx pm; Mtx mv; };
-struct NbMod { cModel* m; u16 i0, ni; u32 l0; u32 mask; GXColor amb, mat; s8 lit; u8 mode, self; };   // mode 0 split, 1 skip, 2 whole
+struct NbMod { cModel* m; u16 i0, ni; u32 l0; u32 mask; GXColor amb, mat; s8 lit; u8 mode, self; };   // mode 0 split, 1 skip, 2 whole, 3 distant scenery (self: its level)
 static NbInfo nb_i[NB_I];
 static NbMod nb_m[NB_M];
 static u8 nb_l[NB_LB] __attribute__((aligned(16)));
@@ -1534,6 +1538,21 @@ int ModelBatchAdd(void* pm_)
         NbInfo* q = &nb_i[nb_ni];
         q->info = info; q->sk = (u8) sk;
         nb_mats(m, info, d, sk, q->pm, q->mv);
+        // PSP: distant opaque room scenery, one call (gx/mesh_draw.inl)
+        if (m->kindid == 2 && !sk && info == m->pModelInfo && !info->pList && info->blend_mode == 0 && m->z_mode == 0 && !m->pTexChg && !m->pFsdTbl) {
+            int level = nr_far_level(pG->Camera.v_mat, q->pm, q->mv, mesh);
+            if (level < 0) {
+                r->mode = 1;
+                break;
+            }
+            if (level) {
+                q->mesh = mesh;
+                r->mode = 3;
+                r->self = (u8) level;
+                nb_ni++;
+                break;
+            }
+        }
         if (nr_cull_prepared(q->mv, mesh, sk) <= 0) {
             continue;
         }
@@ -1652,6 +1671,17 @@ void ModelBatchDraw()
         return;
     }
     u32 tm0 = RE4_TM();
+    if (r->mode == 3) {   // distant scenery (ModelBatchAdd)
+        NbInfo* q = &nb_i[r->i0];
+        if (!nb_proj) {
+            CameraCurrentProjection();
+            nb_proj = 1;
+        }
+        nr_draw_far(pG->Camera.v_mat, q->pm, q->mv, q->mesh, q->info->colorWord,
+                    DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0, r->self);
+        glue_tm[0] += RE4_TM() - tm0;
+        return;
+    }
     if (r->mode == 2) {
         NatModelRender(m);
         nb_proj = 0;
