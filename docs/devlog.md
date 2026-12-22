@@ -28,6 +28,16 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22: Linux conversion read wrong data ("unpack_from requires a buffer of at least ...", "not a container body at 0x400")
+
+Cause: since 8ea3b92 conv.py converts in a process pool. Python 3.13 on Linux forks the workers, so they inherit the
+parent's open BIO4DAT.AFS and share its file position; seek + read of one worker moved the others. macOS starts workers
+fresh, so it never showed there. Reproduced on the Mac with the fork start method, 8 workers, 235 files: 79 wrong or
+missing. Fix: `os.pread` in ps2swap.Afs.get and ps2iso.Afs.read; 0 differences to the normal macOS run. These errors also
+did not stop the build; now every file that is not written fails it, except st5/r531.das (never converted). ps2build.sh
+prints its dates with LC_ALL=C: the progress bar did not recognise year-first locales and reported "The build stopped".
+Not run on a real Linux machine. Data made on Linux with 8ea3b92 must be converted again (delete build/disc_act).
+
 ### 2026-12-22: data conversion 12.4 min, progress bar
 - Full ps2build.sh run on the 8-core Mac: 12.4 min (conv 5.9, bgm 1.6, movies 4.6, cliptab 0.3). All 1,922 output files are
   byte-identical to the scripts of ac84aa7.

@@ -65,8 +65,7 @@ class Afs:
         if i is None:
             return None
         o, s = self.ents[i]
-        self.f.seek(self.base + o)
-        return self.f.read(s)
+        return os.pread(self.f.fileno(), s, self.base + o)   # not seek + read: forked workers (Linux) share the file position
 
 
 _AFS = []

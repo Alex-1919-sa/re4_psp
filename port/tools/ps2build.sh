@@ -12,8 +12,8 @@ T=port/tools
 mkdir -p "$OUT"
 step() {                                # step STAMP TEXT COMMAND...
   local stamp=$1 text=$2; shift 2
-  if [ -e "$stamp" ]; then echo "== $(date) $text: done before"; return; fi
-  echo "== $(date) $text"
+  if [ -e "$stamp" ]; then echo "== $(LC_ALL=C date) $text: done before"; return; fi
+  echo "== $(LC_ALL=C date) $text"
   "$@" || { echo "FAILED: $text"; exit 1; }
   touch "$stamp"
 }
@@ -29,5 +29,5 @@ step "$OUT/.done_roominfo" "roominfo" python3 $T/ps2roominfo.py "$OUT"
 wait $occl || exit 1
 step "$OUT/.done_gedup"    "gedup"    python3 $T/gedup.py "$OUT"
 step "$OUT/.done_cliptab"  "cliptab"  python3 $T/cliptab.py "$OUT"
-echo "== $(date) index"; python3 $T/asset_index.py "$OUT" --rel-table build/gen/rel_table.c || exit 1
-echo "== $(date) DONE"
+echo "== $(LC_ALL=C date) index"; python3 $T/asset_index.py "$OUT" --rel-table build/gen/rel_table.c || exit 1
+echo "== $(LC_ALL=C date) DONE"

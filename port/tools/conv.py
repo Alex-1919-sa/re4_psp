@@ -1742,6 +1742,9 @@ def _job(path):
     return path, done, buf.getvalue(), delta, {z: gemodel.ZONES[z] for z in set(gemodel.ZONES) - zones0}
 
 
+NOT_CONVERTED = {"st5/r531.das"}   # the disc's own file has an unknown light version (0x2c)
+
+
 def run_jobs(disc, a, MAP):
     """-j N: every selected file is one task in a pool of N worker processes, largest first, each worker taking the next
     file when it is free (2026-12-21, big boss: faster conversion; the fixed per-process lists of 2026-12-04 left cores
@@ -1765,7 +1768,7 @@ def run_jobs(disc, a, MAP):
             print("conv: %d%% (%d of %d files)" % (100 * sum(finished) // total, len(finished), len(paths)), flush=True)
         for path, d, log, delta, zones in (j.result() for j in jobs):
             sys.stdout.write(log)
-            if d < 0:
+            if d < 0 or d == 0 and path not in NOT_CONVERTED:   # a missing file would only show in the game
                 failed.append(path)
                 continue
             done += d
