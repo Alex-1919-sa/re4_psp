@@ -1746,17 +1746,24 @@ def run_jobs(disc, a, MAP):
     """-j N: every selected file is one task in a pool of N worker processes, largest first, each worker taking the next
     file when it is free (2026-12-21, big boss: faster conversion; the fixed per-process lists of 2026-12-04 left cores
     idle while the last list ran). Files are independent (sidecars per file, gedup.py merges). Returns the files written."""
-    from concurrent.futures import ProcessPoolExecutor
-    import time
+    from concurrent.futures import ProcessPoolExecutor, wait
     paths = [p for p in disc.files if (not a.only or any(fnmatch.fnmatch(p, o) for o in a.only.split(",")))
              and (not a.ge_only or os.path.exists(os.path.join(a.out, p) + ".ge"))]
-    # rooms cost more than their bytes
-    paths.sort(key=lambda p: -(disc.files[p][1] + (1 << 22 if p.endswith((".das", ".drs")) else 0)))
     n = max(1, min(a.jobs, len(paths)))
-    t0, done, failed, last = time.time(), 0, [], 0.0
+    done, failed = 0, []
+    weight = lambda p: disc.files[p][1] + (1 << 22 if p.endswith((".das", ".drs")) else 0)   # rooms cost more than their bytes
+    total, finished = sum(map(weight, paths)) or 1, []
+    paths.sort(key=lambda p: -weight(p))
     print("conv: %d files over %d workers" % (len(paths), n), flush=True)
     with ProcessPoolExecutor(n, initializer=_job_init, initargs=(a.image, a.out, a.strip, MAP)) as pool:
-        for k, (path, d, log, delta, zones) in enumerate(pool.map(_job, paths)):
+        jobs = [pool.submit(_job, p) for p in paths]
+        for p, j in zip(paths, jobs):
+            j.add_done_callback(lambda _, p=p: finished.append(weight(p)))
+        waiting = set(jobs)
+        while waiting:                           # progress line every 5 s (buildbar.py reads it)
+            waiting = wait(waiting, 5).not_done
+            print("conv: %d%% (%d of %d files)" % (100 * sum(finished) // total, len(finished), len(paths)), flush=True)
+        for path, d, log, delta, zones in (j.result() for j in jobs):
             sys.stdout.write(log)
             if d < 0:
                 failed.append(path)
@@ -1767,9 +1774,6 @@ def run_jobs(disc, a, MAP):
                 for key, v in dd.items():
                     tgt[key] = tgt.get(key, 0) + v
             gemodel.ZONES.update(zones)
-            if time.time() - last > 30:          # progress every 30 s
-                last = time.time()
-                print("conv: %d of %d files, %d min" % (k + 1, len(paths), (last - t0) / 60), flush=True)
     if failed:
         raise SystemExit("conv: %d files failed: %s" % (len(failed), " ".join(failed)))
     return done

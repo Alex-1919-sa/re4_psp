@@ -20,7 +20,7 @@ conv.tpl uses that optional entry when unchanged, while the container remains va
 
   ps2swap.py check [NAME ...]   convert in memory, print triangle counts PS2 / GC per model (default pl00 em10 wep00)
 """
-import os, struct, sys
+import array, functools, os, struct, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "decomp", "tools", "motion"))
@@ -401,25 +401,28 @@ def _t4(x, y, tbw):
     return page * 16384 + _BLK4[(y >> 4) & 7][(x >> 5) & 3] * 512 + c * 128 + _COL4[y & 3][(x ^ 4 if c & 1 else x) & 31]
 
 
+@functools.lru_cache(maxsize=32)
+def _gs_map(size, w, h, psm, cw, tbw):
+    """gs_unswizzle's texel order, the same for every texture of these dimensions: per texel its byte in the file (PSMT4:
+    x 2, + 1 for the high nibble); GS memory the upload does not touch -> byte `size` (reads 0)"""
+    bw = max(cw >> 6, 1)
+    word = {_ct32(x, y, bw): 4 * (y * cw + x) for y in range(size // 4 // cw) for x in range(cw)}
+    def at(a):
+        o = word.get(a >> 2)
+        return size if o is None else o + (a & 3)
+    if psm == 0x14:
+        nib = (_t4(x, y, tbw) for y in range(h) for x in range(w))
+        return array.array("I", (at(n >> 1) * 2 + (n & 1) for n in nib))
+    return array.array("I", (at(_t8(x, y, tbw)) for y in range(h) for x in range(w)))
+
+
 def gs_unswizzle(raw, w, h, psm, cw, tbw):
     """file bytes uploaded as a PSMCT32 rectangle cw wide -> linear PSMT4 / PSMT8 indices, w x h"""
-    ch = len(raw) // 4 // cw
-    mem = bytearray(max(len(raw) * 4, 1 << 16))
-    bw = max(cw >> 6, 1)
-    for y in range(ch):
-        for x in range(cw):
-            a = _ct32(x, y, bw) * 4
-            if a + 4 > len(mem):
-                mem.extend(bytes(a + 4 - len(mem)))
-            mem[a:a + 4] = raw[4 * (y * cw + x):4 * (y * cw + x) + 4]
+    m = _gs_map(len(raw), w, h, psm, cw, tbw)
+    raw = bytes(raw) + b"\0"
     if psm == 0x14:
-        out = []
-        for y in range(h):
-            for x in range(w):
-                n = _t4(x, y, tbw)
-                out.append((mem[n >> 1] >> 4) if n & 1 else mem[n >> 1] & 15)
-        return out
-    return [mem[_t8(x, y, tbw)] for y in range(h) for x in range(w)]
+        return [raw[i >> 1] >> 4 if i & 1 else raw[i >> 1] & 15 for i in m]
+    return [raw[i] for i in m]
 
 
 def ps2_textures(d, linear=False, transpose=True):

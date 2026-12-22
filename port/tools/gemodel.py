@@ -119,9 +119,9 @@ STATS = {"lists": 0, "skipped": 0, "lod": 0, "tex": 0, "tex_left": 0, "split_ver
 
 
 def fnv(data, h=0x811C9DC5):
-    for b in data:
-        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
-    return h
+    """FNV-1a, 32 bit"""
+    data = bytes(data)
+    return _decim_lib().fnv(data, len(data), h)
 
 
 def _pad(b):
@@ -351,6 +351,11 @@ def _decim_lib():
         L.decimate.restype = ctypes.c_int
         L.decimate.argtypes = [ctypes.c_int, p, ctypes.c_int, p, p, ctypes.c_int, p, p, ctypes.c_double, p, ctypes.c_long,
                                ctypes.c_int, ctypes.c_double, p]
+        L.fnv.restype = ctypes.c_uint32
+        L.fnv.argtypes = [ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        L.split.restype = ctypes.POINTER(ctypes.c_int)
+        L.split.argtypes = [p, ctypes.c_int, p, p, ctypes.c_int, ctypes.c_double, p]
+        L.split_free.argtypes = [p]
         L.surf_ok.restype = ctypes.c_int
         L.surf_ok.argtypes = [p, ctypes.c_int, p, ctypes.c_int, p, ctypes.c_double, ctypes.c_double]
         _DECIM[0] = L
@@ -426,11 +431,17 @@ def _decimate(idx, pos, pid, bone, keep, loose=False, tol=None, free=False, sym=
         tris = _decimate_py(idx, tris, otris, pos, pid, bone, target, loose, tol, free, sym, turn, hmax, uv, uvtol, comp, uv_ok)
     if not twins:
         return [w for tr in tris if tr for w in tr]
-    out = []
+    out, best = [], {}                           # best: (corner, colour + normal it had) -> its nearest repeat
     for t, tr in enumerate(tris):
         for k, w in enumerate(tr or ()):
-            c, n = attr[idx0[3 * t + k]]
-            out.append(min(twins[w], key=lambda v: sum(abs(a - b) for a, b in zip(c, attr[v][0])) + sum(abs(a - b) for a, b in zip(n, attr[v][1]))))
+            c, n = had = attr[idx0[3 * t + k]]
+            if len(twins[w]) == 1:
+                out.append(twins[w][0])
+                continue
+            v = best.get((w, had))
+            if v is None:
+                v = best[w, had] = min(twins[w], key=lambda v: sum(abs(a - b) for a, b in zip(c, attr[v][0])) + sum(abs(a - b) for a, b in zip(n, attr[v][1])))
+            out.append(v)
     return out
 
 
@@ -693,43 +704,20 @@ def _decimate_py(idx, tris, otris, pos, pid, bone, target, loose, tol, free, sym
 def _split(idx, verts, limit):
     """split triangles until no edge is longer than limit (raw s16 units); verts: list of [x, y, z, u, v, c, pa, pb, n]
     (appended to). Returns the new index list."""
-    mid = {}
-    def midpoint(a, b):
-        k = (a, b) if a < b else (b, a)
-        m = mid.get(k)
-        if m is None:
-            if len(verts) >= 65000:
-                return None
-            va, vb = verts[a], verts[b]
-            c = tuple((ca + cb + 1) // 2 for ca, cb in zip(va[5], vb[5])) if va[5] else ()
-            nn = [va[8][k] + vb[8][k] for k in range(3)]
-            ln = max(1e-6, sum(q * q for q in nn) ** .5)
-            verts.append([(va[0] + vb[0]) // 2, (va[1] + vb[1]) // 2, (va[2] + vb[2]) // 2,
-                          (va[3] + vb[3] + 1) // 2, (va[4] + vb[4] + 1) // 2, c, a, b, tuple(int(round(q / ln * 127)) for q in nn)])
-            m = mid[k] = len(verts) - 1
-        return m
-    def d2(a, b):
-        va, vb = verts[a], verts[b]
-        return (va[0] - vb[0]) ** 2 + (va[1] - vb[1]) ** 2 + (va[2] - vb[2]) ** 2
-    lim2 = limit * limit
-    out, stack = [], [tuple(idx[t:t + 3]) for t in range(0, len(idx) - 2, 3)][::-1]
-    while stack:
-        a, b, c = stack.pop()
-        e = [(d2(a, b), 0), (d2(b, c), 1), (d2(c, a), 2)]
-        L, which = max(e)
-        if L <= lim2:
-            out += (a, b, c)
-            continue
-        if which == 0:
-            m = midpoint(a, b); t1, t2 = (a, m, c), (m, b, c)
-        elif which == 1:
-            m = midpoint(b, c); t1, t2 = (a, b, m), (a, m, c)
-        else:
-            m = midpoint(c, a); t1, t2 = (a, b, m), (m, b, c)
-        if m is None:                            # vertex budget: keep it whole
-            out += (a, b, c)
-            continue
-        stack.append(t2); stack.append(t1)
+    import ctypes
+    import numpy as np
+    n, nc, most = len(verts), len(verts[0][5]) if verts else 0, 65000
+    rows = np.array([(*w[:5], w[6], w[7], *w[8], *w[5], *(0,) * (4 - nc)) for w in verts]).reshape(n, 14)
+    assert rows.dtype.kind == "i", "decim.c needs integer vertices"
+    vb = np.zeros((max(n, most), 14), np.int32)
+    vb[:n] = rows
+    ix = np.ascontiguousarray(idx, dtype=np.int32)
+    nv, nout, L = ctypes.c_int(n), ctypes.c_long(), _decim_lib()
+    p = L.split(ix.ctypes.data, len(idx) // 3, vb.ctypes.data, ctypes.byref(nv), most, float(limit * limit), ctypes.byref(nout))
+    out = p[:nout.value] if nout.value else []
+    L.split_free(p)
+    for r in vb[n:nv.value].tolist():
+        verts.append([*r[:5], tuple(r[10:10 + nc]), r[5], r[6], tuple(r[7:10])])
     return out
 
 
@@ -1094,17 +1082,17 @@ def model(d, base, size):
         p, small, big = pparts, 0, 0
         FIXED.clear()
         seen = {}                                # position -> first part that uses it
-        for _ in range(ndl):
+        for _ in range(ndl if scenery or REDUCE else 0):   # without REDUCE only scenery needs the pass (FIXED)
             if p + 0x20 > size:
                 break
             n = struct.unpack_from("<I", d, base + p + 0x18)[0]
             dl = bytes(d[base + p + 0x20:base + p + 0x20 + n])
-            t = build(dl, col, shift, vtx, tex, clr, bool(flags & 0x80000000), limit, keep=-1) if len(dl) == n and n >= 8 else None
+            r = build(dl, col, shift, vtx, tex, clr, bool(flags & 0x80000000), limit, keep=-2) if len(dl) == n and n >= 8 else None
+            t = len(r[1]) // 3 if r else 0
             if t:
                 if t < DEC_MIN: small += t
                 else: big += t
-                r = build(dl, col, shift, vtx, tex, clr, bool(flags & 0x80000000), limit, keep=-2) if scenery else None
-                for ip in {q[0] for q in r[0]} if r else ():
+                for ip in {q[0] for q in r[0]} if scenery else ():
                     if ip * 8 + 6 <= len(vtx):
                         c = struct.unpack_from("<hhh", vtx, ip * 8)
                         if seen.setdefault(c, p) != p:
@@ -1149,8 +1137,9 @@ def model(d, base, size):
             else:
                 nbuilt += 1
                 nskin += (e[15] & 0x10) != 0
-                ENTRIES[(fnv(dl), k2)] = e
-                stamps.append((base + p + 0x20, fnv(dl)))
+                k1 = fnv(dl)
+                ENTRIES[(k1, k2)] = e
+                stamps.append((base + p + 0x20, k1))
                 STATS["lists"] += 1
         p += 0x20 + ((n + 31) & ~31)
     # 2026-11-26: the PSP never reads GX list bytes (GXCallDisplayList is a no-op): the list's first 12 bytes carry its sidecar

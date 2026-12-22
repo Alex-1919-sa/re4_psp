@@ -97,7 +97,7 @@ def new_hed(hed, info):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "disc_ps2"))
-    ap.add_argument("-j", type=int, default=8)
+    ap.add_argument("-j", type=int, default=os.cpu_count() or 1)
     ap.add_argument("--only", default="", help="blk:rit,... (tests)")
     a = ap.parse_args()
     afs = ps2swap.afs()

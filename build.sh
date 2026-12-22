@@ -46,7 +46,7 @@ else
   python3 port/tools/link.py
 fi
 echo "== 2/3 game data (this takes long)"
-port/tools/ps2build.sh build/disc_act 2>&1 | tee -a build/data.log
+port/tools/ps2build.sh build/disc_act 2>&1 | tee -a build/data.log | python3 port/tools/buildbar.py
 echo "== 3/3 package"
 port/tools/package.sh
 echo "Done. Copy build/psp/PSP to the root of the memory stick (the folders merge with what is there)."

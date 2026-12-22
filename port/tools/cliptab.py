@@ -11,7 +11,9 @@ s16 bmin[3], s16 bmax[3] (sidecar units), then u32 cells, u32 'CHNK'; header byt
 time inside cells draw straight from idx, outside cells are skipped, straddling cells are clipped.
 Idempotent: entries already carrying a table are left alone. The pak and every index (version 4) are rewritten."""
 import argparse
+import functools
 import glob
+import multiprocessing
 import os
 import struct
 import sys
@@ -79,6 +81,14 @@ def chunk(blob, cell_tris, min_tris):
     return bytes(out)
 
 
+def convert(cell_tris, min_tris, data):
+    """one entry -> (new bytes, its cells or 0, strips.py counters)"""
+    sst = strips.new_stat()
+    c = chunk(data, cell_tris, min_tris)
+    cells = struct.unpack_from("<I", c, len(c) - 8)[0] if c is not None else 0
+    return strips.convert(data if c is None else c, sst), cells, sst   # join-free, index-free draw streams (2026-12-19)
+
+
 def self_check():
     """two triangles 10 m apart -> two cells, idx reordered, table + trailer, small bit 1"""
     vs = 10
@@ -115,13 +125,15 @@ def main():
     sst = strips.new_stat()
     plans, v3, st = [], [], {"ent": 0, "chunked": 0, "cells": 0}
 
-    def conv(data):
-        st["ent"] += 1
-        c = chunk(data, a.cell_tris, a.min_tris)
-        if c is not None:
-            st["chunked"] += 1; st["cells"] += struct.unpack_from("<I", c, len(c) - 8)[0]
-            data = c
-        return strips.convert(data, sst)          # join-free, index-free draw streams (2026-12-19)
+    work = functools.partial(convert, a.cell_tris, a.min_tris)
+
+    def count(r):
+        data, cells, s = r
+        st["ent"] += 1; st["chunked"] += cells > 0; st["cells"] += cells
+        for kind, d in s.items():
+            for k, v in d.items():
+                sst[kind][k] += v
+        return data
 
     for p in files:
         with open(p, "rb") as f:
@@ -134,22 +146,24 @@ def main():
                 body = []
                 for k1, k2, off, size in rows:
                     f.seek(off)
-                    body.append((k1, k2, conv(f.read(size))))
+                    body.append((k1, k2, count(work(f.read(size)))))
                 v3.append((p, body))
                 continue
-        new = []
-        for k1, k2, off, size in rows:
-            if (off, size) not in moved:
-                src.seek(off)
-                data = conv(src.read(size))
-                if out:
-                    moved[(off, size)] = (out.tell(), len(data))
-                    out.write(data); out.write(b"\0" * (-len(data) % 16))
-                else:
-                    moved[(off, size)] = (off, len(data))
-            no, ns = moved[(off, size)]
-            new.append((k1, k2, no, ns))
-        plans.append((p, new))
+        plans.append((p, rows))
+
+    def entries(keys):
+        for off, size in keys:
+            src.seek(off)
+            yield src.read(size)
+
+    keys = list(dict.fromkeys((off, size) for _p, rows in plans for _k1, _k2, off, size in rows))   # each entry once, first use first
+    with multiprocessing.Pool() as pool:
+        for (off, size), r in zip(keys, pool.imap(work, entries(keys), 64)):
+            data = count(r)
+            moved[(off, size)] = (out.tell() if out else off, len(data))
+            if out:
+                out.write(data); out.write(b"\0" * (-len(data) % 16))
+    plans = [(p, [(k1, k2, *moved[(off, size)]) for k1, k2, off, size in rows]) for p, rows in plans]
     print("cliptab: %d entries, %d chunked, %d cells (<= %d tris a cell, parts >= %d tris); %d v4 + %d v3 sidecars" % (
         st["ent"], st["chunked"], st["cells"], a.cell_tris, a.min_tris, len(plans), len(v3)))
     print("strips: " + strips.report(sst))

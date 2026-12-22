@@ -19,12 +19,14 @@ step() {                                # step STAMP TEXT COMMAND...
 }
 occluders() { python3 $T/lod_export.py ps2 build/lod_ps2 "st1/r101*" && python3 $T/pvs.py r101 --disc "$OUT" && python3 $T/occl.py r101 --disc "$OUT"; }   # baked rooms (runtime: pvs.c, occl.c)
 N=$(python3 -c "import sys; sys.path.insert(0,'$T'); import ps2body; print(len(ps2body.Ps2Disc().files))") || exit 1
+step "$OUT/.done_occl"     "pvs + occl r101" occluders &   # one core, needs only the disc image: beside the other steps
+occl=$!
 step "$OUT/.done_conv"     "conv ps2: $N files" python3 $T/conv.py ps2 --out "$OUT"
 step "$OUT/.done_bgm"      "bgm"      python3 $T/ps2bgm.py --out "$OUT"
 step "$OUT/.done_events"   "events"   python3 $T/ps2iso.py events --out "$OUT"
 step "$OUT/.done_movies"   "movies"   python3 $T/ps2iso.py movies --out "$OUT"
 step "$OUT/.done_roominfo" "roominfo" python3 $T/ps2roominfo.py "$OUT"
-step "$OUT/.done_occl"     "pvs + occl r101" occluders
+wait $occl || exit 1
 step "$OUT/.done_gedup"    "gedup"    python3 $T/gedup.py "$OUT"
 step "$OUT/.done_cliptab"  "cliptab"  python3 $T/cliptab.py "$OUT"
 echo "== $(date) index"; python3 $T/asset_index.py "$OUT" --rel-table build/gen/rel_table.c || exit 1

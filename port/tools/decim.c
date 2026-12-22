@@ -7,6 +7,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* FNV-1a (gemodel.fnv) */
+uint32_t fnv(const uint8_t *p, long n, uint32_t h)
+{
+    while (n-- > 0) h = (h ^ *p++) * 0x01000193u;
+    return h;
+}
+
 typedef __int128 i128;
 typedef struct { int *a; int n, cap; } IVec;
 
@@ -152,7 +159,6 @@ static double qcost(const double *q, int pv)
 }
 static double cost(int pu, int pv) { return qcost(&Q[10 * pu], pv); }
 
-static IVec nb_out;
 static void pnbrs(int p, IVec *out)
 {
     out->n = 0; gen++;
@@ -180,8 +186,9 @@ static void push(int p)
 }
 
 /* ---- hmax: the original surface ---- */
-typedef struct { int64_t key; int first; } Cell;
-static Cell *cells; static long ncell_cap; static int *onext; static double *ORIG; static long norig;
+typedef struct { int64_t key; int first, n; } Cell;          /* n points from GP[3 * first] */
+static Cell *cells; static int ncells; static int *cslot; static long ncell_cap;   /* cslot: hash slot -> cell, -1: empty */
+static double *GP; static double *ORIG; static long norig;
 static int cbits;
 static long chash(int64_t k) { uint64_t h = ((uint64_t)k ^ ((uint64_t)k >> 29)) * 0x9E3779B97F4A7C15ull; return (long)(h >> (64 - cbits)); }
 static int64_t ckey(int64_t x, int64_t y, int64_t z) { return ((x & 0x1FFFFF) << 42) | ((y & 0x1FFFFF) << 21) | (z & 0x1FFFFF); }
@@ -189,8 +196,73 @@ static int64_t cidx(double v) { return (int64_t)floor(v / hmax); }
 static long cfind(int64_t k)
 {
     long h = chash(k);
-    while (cells[h].first != -2 && cells[h].key != k) h = (h + 1) & (ncell_cap - 1);
+    while (cslot[h] >= 0 && cells[cslot[h]].key != k) h = (h + 1) & (ncell_cap - 1);
     return h;
+}
+/* the hash grid (cells of hmax) over ORIG: GP = its points sorted by cell */
+static void grid_build(void)
+{
+    int cap = 0, prev = -1;
+    ncell_cap = 1024; cbits = 10; ncells = 0; cells = NULL;
+    cslot = malloc(ncell_cap * sizeof(int));
+    memset(cslot, -1, ncell_cap * sizeof(int));
+    int *of = malloc((norig ? norig : 1) * sizeof(int));     /* point -> its cell */
+    for (long i = 0; i < norig; i++) {
+        int64_t k = ckey(cidx(ORIG[3 * i]), cidx(ORIG[3 * i + 1]), cidx(ORIG[3 * i + 2]));
+        if (prev < 0 || cells[prev].key != k) {               /* samples of one face come cell by cell */
+            long h = cfind(k);
+            prev = cslot[h];
+            if (prev < 0) {
+                if (ncells == cap) { cap = cap ? cap * 2 : 512; cells = realloc(cells, cap * sizeof(Cell)); }
+                prev = cslot[h] = ncells;
+                cells[ncells++] = (Cell){ k, 0, 0 };
+                if (2L * ncells > ncell_cap) {
+                    ncell_cap *= 2; cbits++;
+                    cslot = realloc(cslot, ncell_cap * sizeof(int));
+                    memset(cslot, -1, ncell_cap * sizeof(int));
+                    for (int c = 0; c < ncells; c++) cslot[cfind(cells[c].key)] = c;
+                }
+            }
+        }
+        cells[prev].n++; of[i] = prev;
+    }
+    for (int c = 0, at = 0; c < ncells; c++) { cells[c].first = at; at += cells[c].n; cells[c].n = 0; }
+    GP = malloc((norig ? norig : 1) * 3 * sizeof(double));
+    for (long i = 0; i < norig; i++) {
+        Cell *c = &cells[of[i]];
+        memcpy(&GP[3 * (c->first + c->n++)], &ORIG[3 * i], 3 * sizeof(double));
+    }
+    free(of);
+}
+/* is a grid point within hmax of p (incl: at hmax too)? The own cell first: it nearly always has one; a neighbour cell
+ * farther than hmax (with a margin for rounding) is skipped */
+static int grid_near(const double *p, int incl)
+{
+    static const signed char order[27][3] = {
+        { 0, 0, 0 }, { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 },
+        { -1, -1, 0 }, { -1, 1, 0 }, { 1, -1, 0 }, { 1, 1, 0 }, { -1, 0, -1 }, { -1, 0, 1 }, { 1, 0, -1 }, { 1, 0, 1 },
+        { 0, -1, -1 }, { 0, -1, 1 }, { 0, 1, -1 }, { 0, 1, 1 },
+        { -1, -1, -1 }, { -1, -1, 1 }, { -1, 1, -1 }, { -1, 1, 1 }, { 1, -1, -1 }, { 1, -1, 1 }, { 1, 1, -1 }, { 1, 1, 1 } };
+    int64_t c[3];
+    double gap[3][3], h2 = hmax * hmax;           /* per axis and step -1, 0, 1: squared distance to that cell, in cells */
+    for (int d = 0; d < 3; d++) {
+        c[d] = cidx(p[d]);
+        double f = p[d] / hmax - (double)c[d];
+        gap[d][0] = f * f; gap[d][1] = 0; gap[d][2] = (1 - f) * (1 - f);
+    }
+    for (int o = 0; o < 27; o++) {
+        int x = order[o][0], y = order[o][1], z = order[o][2];
+        if (gap[0][x + 1] + gap[1][y + 1] + gap[2][z + 1] > 1.0001) continue;
+        int at = cslot[cfind(ckey(c[0] + x, c[1] + y, c[2] + z))];
+        if (at < 0) continue;
+        const Cell *e = &cells[at];
+        const double *g = &GP[3 * e->first];
+        for (int i = 0; i < e->n; i++, g += 3) {
+            double a = p[0] - g[0], b = p[1] - g[1], q = p[2] - g[2], r = a * a + b * b + q * q;
+            if (incl ? sqrt(r) <= hmax : r < h2) return 1;
+        }
+    }
+    return 0;
 }
 static void orig_build(void)
 {
@@ -214,35 +286,10 @@ static void orig_build(void)
                 norig++;
             }
     }
-    ncell_cap = 2; cbits = 1;
-    while (ncell_cap < norig * 2) { ncell_cap *= 2; cbits++; }
-    cells = malloc(ncell_cap * sizeof(Cell));
-    for (long i = 0; i < ncell_cap; i++) cells[i].first = -2;
-    onext = malloc(norig * sizeof(int));
-    for (long i = 0; i < norig; i++) {
-        int64_t k = ckey(cidx(ORIG[3 * i]), cidx(ORIG[3 * i + 1]), cidx(ORIG[3 * i + 2]));
-        long h = cfind(k);
-        if (cells[h].first == -2) { cells[h].key = k; cells[h].first = -1; }
-        onext[i] = cells[h].first; cells[h].first = (int)i;
-    }
+    grid_build();
 }
 /* cKDTree.query(p, distance_upper_bound=hmax)[0] <= hmax: an original sample within hmax */
-static int orig_near(const double *p)
-{
-    int64_t cx = cidx(p[0]), cy = cidx(p[1]), cz = cidx(p[2]);
-    double h2 = hmax * hmax;
-    for (int dx = -1; dx <= 1; dx++)
-        for (int dy = -1; dy <= 1; dy++)
-            for (int dz = -1; dz <= 1; dz++) {
-                long h = cfind(ckey(cx + dx, cy + dy, cz + dz));
-                if (cells[h].first == -2) continue;
-                for (int i = cells[h].first; i >= 0; i = onext[i]) {
-                    double a = p[0] - ORIG[3 * i], b = p[1] - ORIG[3 * i + 1], c = p[2] - ORIG[3 * i + 2];
-                    if (a * a + b * b + c * c < h2) return 1;
-                }
-            }
-    return 0;
-}
+static int orig_near(const double *p) { return grid_near(p, 0); }
 static int faces_ok(const double *F, int nf)
 {
     for (int f = 0; f < nf; f++) {
@@ -277,14 +324,31 @@ static int faces_ok(const double *F, int nf)
         }
     return 1;
 }
-/* every point within hmax of a triangle of F (exact point-triangle distance, numpy's operation order) */
+/* every point within hmax of a triangle of F (exact point-triangle distance, numpy's operation order). The triangle that had
+ * the last point is tried first; one whose box is farther than hmax + 1 unit is skipped, but never a triangle without area:
+ * the distance below is 0 for those, wherever the point is (as in the Python version) */
 static int near_ok(const double *q, int nq, const double *F, int nf)
 {
-    double h2 = hmax * hmax;
+    static double *box; static int bcap;
+    double h2 = hmax * hmax, m = hmax + 1;
+    if (nf > bcap) { bcap = nf * 2; box = realloc(box, bcap * 6 * sizeof(double)); }
+    for (int f = 0; f < nf; f++) {
+        const double *A = &F[9 * f];
+        double e0[3], e1[3];
+        for (int k = 0; k < 3; k++) {
+            box[6 * f + k] = fmin(A[k], fmin(A[3 + k], A[6 + k])) - m; box[6 * f + 3 + k] = fmax(A[k], fmax(A[3 + k], A[6 + k])) + m;
+            e0[k] = A[3 + k] - A[k]; e1[k] = A[6 + k] - A[k];
+        }
+        if (e0[1] * e1[2] == e0[2] * e1[1] && e0[2] * e1[0] == e0[0] * e1[2] && e0[0] * e1[1] == e0[1] * e1[0]) return 1;
+    }
+    int last = 0;
     for (int i = 0; i < nq; i++) {
         const double *p = &q[3 * i];
         int ok = 0;
-        for (int f = 0; f < nf && !ok; f++) {
+        for (int g_ = 0; g_ < nf && !ok; g_++) {
+            int f = g_ == 0 ? last : g_ <= last ? g_ - 1 : g_;
+            const double *x = &box[6 * f];
+            if (p[0] < x[0] || p[1] < x[1] || p[2] < x[2] || p[0] > x[3] || p[1] > x[4] || p[2] > x[5]) continue;
             const double *A = &F[9 * f], *B = A + 3, *C = A + 6;
             double e0[3], e1[3], e2[3], n[3], d[3];
             for (int k = 0; k < 3; k++) { e0[k] = B[k] - A[k]; e1[k] = C[k] - A[k]; e2[k] = C[k] - B[k]; d[k] = p[k] - A[k]; }
@@ -305,7 +369,7 @@ static int near_ok(const double *q, int nq, const double *F, int nf)
                 for (int k = 0; k < 3; k++) g[k] = g[k] - t * E[s][k];
                 D = fmin(D, g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
             }
-            if (D <= h2) ok = 1;
+            if (D <= h2) { ok = 1; last = f; }
         }
         if (!ok) return 0;
     }
@@ -568,7 +632,7 @@ int decimate(int ntri, const int *idx, int nvert, const int *pos, const int *pid
     tstamp = calloc(nt, sizeof(int)); tgen = 0;
     for (int v = 0; v < nv; v++) if (vt[v].n && fixed[v]) locked[pid[v]] = 1;
     /* hmax: rep (surface points every hmax per position) and the dense original surface */
-    npts = 0; PTS = NULL; ptab = NULL; pcap = 0; pbits = 0; cells = NULL; onext = NULL; ORIG = NULL;
+    npts = 0; PTS = NULL; ptab = NULL; pcap = 0; pbits = 0; cells = NULL; cslot = NULL; GP = NULL; ORIG = NULL;
     if (hmax > 0) {
         for (int t = 0; t < nt; t++) {
             const int *A = &P[3 * T[3 * t]], *B = &P[3 * T[3 * t + 1]], *C = &P[3 * T[3 * t + 2]];
@@ -682,7 +746,7 @@ int decimate(int ntri, const int *idx, int nvert, const int *pos, const int *pid
     for (int v = 0; v < nv; v++) free(vt[v].a);
     for (int p = 0; p < np_; p++) { free(bn[p].a); free(rep[p].a); }
     free(vt); free(bn); free(rep); free(T); free(tdead); free(gstart); free(gv); free(used); free(ppos); free(locked); free(dead);
-    free(bnkey); free(Q); free(stamp); free(tstamp); free(PTS); free(ptab); free(cells); free(onext); free(ORIG);
+    free(bnkey); free(Q); free(stamp); free(tstamp); free(PTS); free(ptab); free(cells); free(cslot); free(GP); free(ORIG);
     if (hmax > 0) free(pstamp);
     free(heap); heap = NULL; hcap = 0;
     return res;
@@ -723,40 +787,11 @@ static void surf_samples(const int *ix, int n, const int *pos, double step, PVec
 }
 static int covered(const PVec *qs, const PVec *ps, double R)
 {
-    double save_h = hmax; Cell *sc = cells; long scap = ncell_cap; int sb = cbits; int *sn = onext; double *so = ORIG; long sno = norig;
     hmax = R; ORIG = ps->p; norig = ps->n;
-    ncell_cap = 2; cbits = 1;
-    while (ncell_cap < norig * 2) { ncell_cap *= 2; cbits++; }
-    cells = malloc(ncell_cap * sizeof(Cell));
-    for (long i = 0; i < ncell_cap; i++) cells[i].first = -2;
-    onext = malloc((norig ? norig : 1) * sizeof(int));
-    for (long i = 0; i < norig; i++) {
-        int64_t k = ckey(cidx(ORIG[3 * i]), cidx(ORIG[3 * i + 1]), cidx(ORIG[3 * i + 2]));
-        long h = cfind(k);
-        if (cells[h].first == -2) { cells[h].key = k; cells[h].first = -1; }
-        onext[i] = cells[h].first; cells[h].first = (int)i;
-    }
+    grid_build();
     int ok = 1;
-    double R2 = R * R;
-    for (long q = 0; q < qs->n && ok; q++) {
-        const double *p = &qs->p[3 * q];
-        int64_t cx = cidx(p[0]), cy = cidx(p[1]), cz = cidx(p[2]);
-        int hit = 0;
-        for (int dx = -1; dx <= 1 && !hit; dx++)
-            for (int dy = -1; dy <= 1 && !hit; dy++)
-                for (int dz = -1; dz <= 1 && !hit; dz++) {
-                    long h = cfind(ckey(cx + dx, cy + dy, cz + dz));
-                    if (cells[h].first == -2) continue;
-                    for (int i = cells[h].first; i >= 0; i = onext[i]) {
-                        double a = p[0] - ORIG[3 * i], b = p[1] - ORIG[3 * i + 1], c = p[2] - ORIG[3 * i + 2];
-                        if (sqrt(a * a + b * b + c * c) <= R) { hit = 1; break; }
-                    }
-                }
-        if (!hit) ok = 0;
-    }
-    (void)R2;
-    free(cells); free(onext);
-    hmax = save_h; cells = sc; ncell_cap = scap; cbits = sb; onext = sn; ORIG = so; norig = sno;
+    for (long q = 0; q < qs->n && ok; q++) ok = grid_near(&qs->p[3 * q], 1);
+    free(cells); free(cslot); free(GP);
     return ok;
 }
 int surf_ok(const int *ia, int na, const int *ib, int nb, const int *pos, double step, double R)
@@ -768,3 +803,77 @@ int surf_ok(const int *ia, int na, const int *ib, int nb, const int *pos, double
     free(sa.p); free(sb.p);
     return ok;
 }
+
+/* ---- gemodel._split: halve the longest edge (of equal ones the last) until none is longer than sqrt(lim2) ----
+ * vb: rows of SV ints { x, y, z, u, v, parent a, b, normal[3], colour[4] }, *nv used, room for `most`; new corners are appended.
+ * Returns the new triangle list (split_free it), *nout indices. */
+enum { SV = 14 };
+static double dist2(const int *a, const int *b)
+{
+    int64_t x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return (double)(x * x + y * y + z * z);
+}
+int *split(const int *idx, int ntri, int *vb, int *nv_, int most, double lim2, long *nout)
+{
+    IVec out = { 0 }, st = { 0 };
+    long hcap_ = 4096, used = 0;                   /* edge (a < b) -> its midpoint */
+    int64_t *hk = malloc(hcap_ * sizeof(int64_t)); int *hv = malloc(hcap_ * sizeof(int));
+    memset(hk, -1, hcap_ * sizeof(int64_t));
+    for (int t = 0; t < ntri; t++) {
+        st.n = 0;
+        for (int k = 0; k < 3; k++) iv_push(&st, idx[3 * t + k]);
+        while (st.n) {
+            st.n -= 3;
+            int v[3] = { st.a[st.n], st.a[st.n + 1], st.a[st.n + 2] }, w = 0;
+            double L = -1;
+            for (int k = 0; k < 3; k++) {
+                double d = dist2(&vb[SV * v[k]], &vb[SV * v[(k + 1) % 3]]);
+                if (d >= L) { L = d; w = k; }
+            }
+            int m = -1;
+            if (L > lim2) {
+                int a = v[w], b = v[(w + 1) % 3];
+                int64_t key = a < b ? ((int64_t)a << 32) | b : ((int64_t)b << 32) | a;
+                #define SLOT(k) (((uint64_t)(k) * 0x9E3779B97F4A7C15ull >> 20) & (hcap_ - 1))
+                long h = SLOT(key);
+                while (hk[h] != -1 && hk[h] != key) h = (h + 1) & (hcap_ - 1);
+                if (hk[h] == key) m = hv[h];
+                else if (*nv_ < most) {
+                    const int *A = &vb[SV * a], *B = &vb[SV * b];
+                    int *M = &vb[SV * (m = (*nv_)++)], n[3];
+                    for (int k = 0; k < 3; k++) { M[k] = (A[k] + B[k]) >> 1; n[k] = A[7 + k] + B[7 + k]; }
+                    for (int k = 3; k < 5; k++) M[k] = (A[k] + B[k] + 1) >> 1;
+                    for (int k = 10; k < 14; k++) M[k] = (A[k] + B[k] + 1) >> 1;
+                    M[5] = a; M[6] = b;
+                    double ln = fmax(1e-6, pow((double)(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), .5));
+                    for (int k = 0; k < 3; k++) M[7 + k] = (int)nearbyint(n[k] / ln * 127);
+                    hk[h] = key; hv[h] = m;
+                    if (++used * 2 > hcap_) {
+                        int64_t *ok = hk; int *ov = hv; long oc = hcap_;
+                        hcap_ *= 2;
+                        hk = malloc(hcap_ * sizeof(int64_t)); hv = malloc(hcap_ * sizeof(int));
+                        memset(hk, -1, hcap_ * sizeof(int64_t));
+                        for (long i = 0; i < oc; i++) {
+                            if (ok[i] == -1) continue;
+                            h = SLOT(ok[i]);
+                            while (hk[h] != -1) h = (h + 1) & (hcap_ - 1);
+                            hk[h] = ok[i]; hv[h] = ov[i];
+                        }
+                        free(ok); free(ov);
+                    }
+                }
+            }
+            if (m < 0) {                           /* short enough, or the vertex budget is used up */
+                for (int k = 0; k < 3; k++) iv_push(&out, v[k]);
+                continue;
+            }
+            int a = v[0], b = v[1], c = v[2];
+            int two[3][6] = { { m, b, c, a, m, c }, { a, m, c, a, b, m }, { m, b, c, a, b, m } };   /* second half, then the first (next) */
+            for (int k = 0; k < 6; k++) iv_push(&st, two[w][k]);
+        }
+    }
+    free(hk); free(hv); free(st.a);
+    *nout = out.n;
+    return out.a;
+}
+void split_free(int *p) { free(p); }

@@ -9,7 +9,7 @@ import os
 import subprocess
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pmf
 import sndconv
@@ -50,6 +50,7 @@ def convert(disc, names, out_root):
     out_dir = os.path.join(out_root, "movie")
     os.makedirs(out_dir, exist_ok=True)
     sndconv.ensure_bin()
+    names = sorted(names, key=lambda n: -disc.files["movie/%s.sfd" % n][1])   # largest first: no long movie left alone at the end
     reading = threading.Lock()                   # the disc image is one open file
 
     def job(name):
@@ -58,5 +59,9 @@ def convert(disc, names, out_root):
         return name, convert_one(name, sfd, out_dir, tmp)
 
     with tempfile.TemporaryDirectory(prefix="avconv_") as tmp, ThreadPoolExecutor(os.cpu_count()) as pool:
-        for n, (name, size) in enumerate(pool.map(job, names)):
-            print("avconv: %d/%d %s: %s" % (n + 1, len(names), name, size), flush=True)
+        size_of = {n: disc.files["movie/%s.sfd" % n][1] for n in names}
+        ready = 0
+        for j in as_completed([pool.submit(job, n) for n in names]):
+            name, size = j.result()
+            ready += size_of[name]
+            print("avconv: %d%% %s: %s" % (100 * ready // sum(size_of.values()), name, size), flush=True)

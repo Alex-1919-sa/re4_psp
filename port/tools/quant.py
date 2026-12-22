@@ -1,6 +1,8 @@
-"""Palette quantiser for CLUT textures (T4 / T8), pure Python: median cut + 3 k-means rounds; entry 0 = transparent when
+"""Palette quantiser for CLUT textures (T4 / T8): median cut + 3 k-means rounds; entry 0 = transparent when
 the texture has alpha 0 texels. Drafted by the local model (2026-11-13), reviewed; transparency fix in the lossless case."""
 import time
+
+import numpy as np
 
 
 def quantize(px, k):
@@ -90,6 +92,7 @@ def quantize(px, k):
     # Median cut: keep splitting until we have k_free boxes
     target_boxes = min(free_entries, n_distinct)
     queue = [boxes]
+    spread = [weighted_variance(boxes)]          # per box, kept until it is split
 
     while len(queue) < target_boxes:
         # Find box with largest weighted variance
@@ -97,7 +100,7 @@ def quantize(px, k):
         best_var = -1
         best_axis = 0
         for bi in range(len(queue)):
-            v, a = weighted_variance(queue[bi])
+            v, a = spread[bi]
             if v > best_var:
                 best_var = v
                 best_box_idx = bi
@@ -130,6 +133,8 @@ def quantize(px, k):
             break
         queue[best_box_idx] = left
         queue.append(right)
+        spread[best_box_idx] = weighted_variance(left)
+        spread.append(weighted_variance(right))
 
     # Now we have up to target_boxes boxes. Use their weighted means as initial centroids
     centroids = []
@@ -152,21 +157,16 @@ def quantize(px, k):
     # Assign each distinct colour to nearest centroid
     # Then update centroids as weighted means
 
+    colours = np.array(distinct_colours, dtype=np.float64)
+
+    def nearest(cents):                          # per distinct colour the first of the nearest cents
+        d = colours[:, None] - np.array(cents, dtype=np.float64)[None]
+        d *= d
+        return (d[..., 0] + d[..., 1] + d[..., 2]).argmin(1).tolist()
+
     for round_ in range(3):
         # Assign
-        assignments = [0] * n_distinct
-        for ci, c in enumerate(distinct_colours):
-            best_d = None
-            best_ci = 0
-            for k_i, cent in enumerate(centroids):
-                dr = c[0] - cent[0]
-                dg = c[1] - cent[1]
-                db = c[2] - cent[2]
-                d = dr * dr + dg * dg + db * db
-                if best_d is None or d < best_d:
-                    best_d = d
-                    best_ci = k_i
-            assignments[ci] = best_ci
+        assignments = nearest(centroids)
 
         # Update
         new_centroids = [[0.0, 0.0, 0.0] for _ in range(target_boxes)]
@@ -226,20 +226,7 @@ def quantize(px, k):
 
     # Map each opaque pixel to nearest palette colour (squared RGB distance)
     # Use a dict cache per distinct colour
-    cache = {}
-    for ci, c in enumerate(distinct_colours):
-        best_d = None
-        best_k = 0
-        for k_i in range(target_boxes):
-            pc = unique_centroids[k_i]
-            dr = c[0] - pc[0]
-            dg = c[1] - pc[1]
-            db = c[2] - pc[2]
-            d = dr * dr + dg * dg + db * db
-            if best_d is None or d < best_d:
-                best_d = d
-                best_k = k_i
-        cache[c] = best_k
+    cache = dict(zip(distinct_colours, nearest(unique_centroids[:target_boxes])))
 
     for i in opaque_indices:
         p = px[i]

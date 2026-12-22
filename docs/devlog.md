@@ -28,6 +28,16 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22: data conversion 12.4 min, progress bar
+- Full ps2build.sh run on the 8-core Mac: 12.4 min (conv 5.9, bgm 1.6, movies 4.6, cliptab 0.3). All 1,922 output files are
+  byte-identical to the scripts of ac84aa7.
+- Profile first: the simplifier's nearest-sample search (decim.c) was the largest part, then `_split`. The search now looks
+  in the point's own grid cell first, skips cells out of reach and keeps a cell's points together; `near_ok` tries the last
+  hit first. A triangle without area still counts as "near" everywhere, as in the Python version.
+- In C: `_split`, `fnv`. In numpy: `t4_mips`, `_cmpr_encode`, `_resize_rgba` (whole ratios), quant.py's nearest colour.
+  `gs_unswizzle` keeps its texel order per texture size. cliptab.py uses every core; pvs + occl r101 run beside conv.
+- buildbar.py: build.sh shows the current step's progress; time left comes from that step's own speed. Text: build/data.log.
+
 ### 2026-12-22: mesh simplifier in C (decim.c)
 
 - Profile of one room (r101, 520 s single process): 87 % in gemodel._decimate (edge collapses, near_ok, faces_ok), plus

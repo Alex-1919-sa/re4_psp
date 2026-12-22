@@ -277,14 +277,45 @@ def dxt3(dxt1_ge, alpha, w, h):
 
 def _cmpr_encode(img, w, h):
     """w*h [r, g, b, a] -> GX CMPR level (tiles of four 4x4 sub-blocks, edge texels repeated into the padding)"""
+    import numpy as np
     pw, ph, _ = level_dims(w, h, 14)
-    out = bytearray()
-    for ty in range(ph // 8):
-        for tx in range(pw // 8):
-            for sb in range(4):
-                x0, y0 = tx * 8 + (sb & 1) * 4, ty * 8 + (sb >> 1) * 4
-                out += _cmpr_block([img[min(y0 + r, h - 1) * w + min(x0 + c, w - 1)] for r in range(4) for c in range(4)])
-    return bytes(out)
+    px = np.array(img, dtype=np.int64).reshape(h, w, 4)
+    px = px[np.minimum(np.arange(ph), h - 1)][:, np.minimum(np.arange(pw), w - 1)]
+    # 8x8 tiles, in each the 4x4 blocks left to right, then down
+    return _cmpr_blocks(px.reshape(ph // 8, 2, 4, pw // 8, 2, 4, 4).transpose(0, 3, 1, 4, 2, 5, 6).reshape(-1, 16, 4))
+
+
+def _cmpr_blocks(px):
+    """_cmpr_block for (n, 16, 4) integer texels at once: the same bytes (self_check)"""
+    import numpy as np
+    big = 1 << 40
+    n, rgb = np.arange(len(px)), px[..., :3]
+    clear = px[..., 3] < 128
+    trans, none = clear.any(1), clear.all(1)
+    ax = np.where(clear[..., None], -1, rgb).max(1) - np.where(clear[..., None], big, rgb).min(1)
+    proj = (rgb * np.where(none[:, None], 0, ax)[:, None]).sum(-1)
+    e0 = rgb[n, np.where(clear, -1, proj).argmax(1)]
+    e1 = rgb[n, np.where(clear, big, proj).argmin(1)]
+    def c565(e):
+        e = np.minimum(np.where(none[:, None], 0, e), 255)
+        return (e[:, 0] >> 3) << 11 | (e[:, 1] >> 2) << 5 | e[:, 2] >> 3
+    def rgb8(v):
+        r, g, b = v >> 11, v >> 5 & 63, v & 31
+        return np.stack([r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2], -1)
+    a, b = c565(e0), c565(e1)
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    same = ~trans & (lo == hi)
+    c0 = np.where(trans, lo, hi) + (same & (lo == 0))
+    c1 = np.where(trans, hi, lo) - (same & (lo > 0))
+    a, b, four = rgb8(c0), rgb8(c1), c0 > c1
+    pal = np.stack([a, b, np.where(four[:, None], (2 * a + b) // 3, (a + b) // 2), (a + 2 * b) // 3], 1)
+    d = ((rgb[:, :, None] - pal[:, None]) ** 2).sum(-1)
+    d[~four, :, 3] = big
+    idx = np.where(clear, 3, d.argmin(-1)).reshape(-1, 4, 4)
+    out = np.empty((len(px), 8), np.uint8)
+    out[:, 0], out[:, 1], out[:, 2], out[:, 3] = c0 >> 8, c0 & 255, c1 >> 8, c1 & 255
+    out[:, 4:] = (idx << np.array([6, 4, 2, 0])).sum(-1)
+    return out.tobytes()
 
 
 def pair_mips(colgx, alpha, w, h, nmax=5):
@@ -418,31 +449,16 @@ def t4_mips(pal, t4, w, h, nmax=4):
     """swizzled T4 level 0 + its 16-colour palette -> (n, swizzled T4 levels 1..n, the same palette): box-filtered,
     each texel the nearest palette colour. Levels stop where the swizzle no longer fits (w < 32, h < 8): the GE's swizzle
     flag holds for every level. Without them plank walls minified to moire and block noise at 480 x 272 (r103, 2026-11-20)."""
-    row = w // 2
-    lin = bytearray(len(t4))
-    o = 0
-    for by in range(h // 8):
-        for bx in range(row // 16):
-            for r in range(8):
-                i = (by * 8 + r) * row + bx * 16
-                lin[i:i + 16] = t4[o:o + 16]
-                o += 16
-    img = [pal[lin[k >> 1] >> 4 if k & 1 else lin[k >> 1] & 15] for k in range(w * h)]
-    near = {}
-    def nearest(c):
-        j = near.get(c)
-        if j is None:
-            j = min(range(len(pal)), key=lambda q: sum((c[m] - pal[q][m]) ** 2 for m in range(4)))
-            near[c] = j
-        return j
+    import numpy as np
+    pal = np.array(pal, dtype=np.int64)
+    b = np.frombuffer(bytes(t4), np.uint8)[:w * h // 2].reshape(h // 8, w // 32, 8, 16).transpose(0, 2, 1, 3).reshape(h, w // 2)   # unswizzled
+    img = pal[np.stack([b & 15, b >> 4], -1).reshape(h, w)]
     out, n = bytearray(), 0
     while n < nmax and w // 2 >= 32 and h // 2 >= 8:
-        nw, nh = w // 2, h // 2
-        img = [tuple((img[(2 * y) * w + 2 * x][m] + img[(2 * y) * w + 2 * x + 1][m] + img[(2 * y + 1) * w + 2 * x][m]
-                      + img[(2 * y + 1) * w + 2 * x + 1][m] + 2) >> 2 for m in range(4)) for y in range(nh) for x in range(nw)]
-        w, h = nw, nh
-        idx = [nearest(c) for c in img]
-        out += _swizzle(bytes(idx[k] | idx[k + 1] << 4 for k in range(0, w * h, 2)), w // 2, h)
+        w, h = w // 2, h // 2
+        img = (img.reshape(h, 2, w, 2, 4).sum((1, 3)) + 2) >> 2
+        idx = ((img[:, :, None] - pal) ** 2).sum(-1).argmin(-1).astype(np.uint8)   # the first of the nearest
+        out += _swizzle((idx[:, 0::2] | idx[:, 1::2] << 4).tobytes(), w // 2, h)
         n += 1
     return n, bytes(out)
 
@@ -573,6 +589,15 @@ def _cmpr_block(px):
 
 def _resize_rgba(img, w, h, nw, nh):
     """area average (separable), colour weighted by alpha"""
+    if w % nw == 0 and h % nh == 0:              # whole texels only: all sums are exact integers, numpy gives the same result
+        import numpy as np
+        def shrink(a, k):                        # (rows, n * k, 4) -> (rows, n, 4)
+            a = a.reshape(len(a), -1, k, 4)
+            ta = a[..., 3].sum(2)
+            c = (a[..., :3] * a[..., 3:]).sum(2) / np.maximum(ta, 1)[..., None]
+            return (np.concatenate([c, (ta / k)[..., None]], -1) + 0.5).astype(np.int64) * (ta > 0)[..., None]
+        mid = shrink(np.array(img, dtype=np.int64).reshape(h, w, 4), w // nw)
+        return shrink(mid.transpose(1, 0, 2), h // nh).transpose(1, 0, 2).reshape(-1, 4).tolist()
     def axis(n, nn):
         spans = []
         for j in range(nn):
@@ -618,14 +643,26 @@ def fit512(src, w, h, fmt, cap=None):
     if fmt == 14:
         full = _cmpr_rgba(src, pw, ph)
         img = [full[y * pw + x] for y in range(h) for x in range(w)]
-        small = _resize_rgba(img, w, h, nw, nh)
-        out = bytearray()
-        for ty in range(nph // 8):
-            for tx in range(npw // 8):
-                for sb in range(4):
-                    x0, y0 = tx * 8 + (sb & 1) * 4, ty * 8 + (sb >> 1) * 4
-                    out += _cmpr_block([small[min(y0 + r, nh - 1) * nw + min(x0 + c, nw - 1)] for r in range(4) for c in range(4)])
-        return nw, nh, bytes(out)
+        return nw, nh, _cmpr_encode(_resize_rgba(img, w, h, nw, nh), nw, nh)
     tex = _gx_texels(src, pw, ph, fmt)
     small = [tex[(min(y, nh - 1) * h // nh) * pw + min(x, nw - 1) * w // nw] for y in range(nph) for x in range(npw)]
     return nw, nh, bytes(_gx_tile(small, npw, nph, fmt))
+
+
+def self_check():
+    """_cmpr_blocks == _cmpr_block on random, one-colour and part-clear blocks"""
+    import random
+    rnd = random.Random(1)
+    blocks = []
+    for k in range(4000):
+        top = rnd.choice((1, 8, 256))            # narrow ranges: ties, one colour, black
+        base = rnd.randrange(257 - top)
+        alpha = rnd.choice(((255,), (0,), (0, 127, 128, 255)))
+        blocks.append([[base + rnd.randrange(top) for _ in range(3)] + [rnd.choice(alpha)] for _ in range(16)])
+    import numpy as np
+    assert _cmpr_blocks(np.array(blocks)) == b"".join(bytes(_cmpr_block(b)) for b in blocks)
+
+
+if __name__ == "__main__":
+    self_check()
+    print("texconv: ok")
