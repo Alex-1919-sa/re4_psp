@@ -28,6 +28,21 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22, night: windows that do not break, items that cannot be examined (user report)
+
+- **Windows.** `ETS_DATA::type` is the low byte of the u16 slot number. An old literal patch in prep.py put it at the little-endian place,
+  the later general rule for byte views (`BYTE_VIEW`) swapped it again: every window, crate, barrel, door, torch and rack of a room
+  had slot 0 and so one common "broken" word in the room's save data. After the first break, `ChkStatus() & 1` was set for all: Ganados take
+  the climb instead of the smash, `ExeWindowEvent` skips `SetBreakAll`, and on the next visit everything is broken. The literal patch is
+  removed. No other byte view is swapped twice (checked in build/tree). r101: slots 0, 8, 10, 19, 34. In an old save the room's slot 0
+  stays broken, the other objects are whole again.
+- **Examine.** The game reads `SS/item/idmNNN.bin` / `capNN.bin`, and `SS/cmn/itmNN.bin` for the zoom when an item is picked up. The
+  PS2 disc has all 228, ps2body.Ps2Disc mapped only their textures, and a failed read closes the examine screen at once. They go through
+  `bin_be` and `conv.lone_model` now, stripped: the largest model with its texture takes 157 KB of the game's 256 KB buffer (unstripped
+  338 KB). The disc grows by 28 MB. An existing disc needs only: `conv.py ps2 --only 'ss/item/*,ss/cmn/itm*' --strip`, gedup.py,
+  asset_index.py.
+- PSP (disc with the new files): both windows smash, the pistol turns on the examine screen at 29.9 fps, both runs left cleanly.
+
 ### 2026-12-22, night: the frame's clear let the GE run into unwritten commands, Leon's elbows, shadows on
 
 - **PSP hang (GE never finishes; picture stands, sound goes on).** Seen in r100 right after a jump from r101 (frame 360).

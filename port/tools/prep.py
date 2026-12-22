@@ -437,9 +437,6 @@ PATCHES = {
                             "        if (d->weight_ext_num > 0xFF) {\n", 1),
                            ("        DCStoreRangeNoSync(info->pPosBuf[pG->DblBufIdx], d->nVtx * 6);\n        setupGQR6(0x32073207);\n",
                             "        DCStoreRangeNoSync(info->pPosBuf[pG->DblBufIdx], d->nVtx * 6);\n        if (ge_sk) {\n            continue;   // PSP port: self check mode, positions only\n        }\n        setupGQR6(0x32073207);\n", 1)],
-    # ETS `no`: its low byte is the etc number (little-endian: the first byte)
-    "include/etc_model.h": [("            u8 pad_2;\n            u8 type; // 0x03  low byte of `no`: the etc number the Set* functions take (WindowData row)",
-                             "            u8 type; // 0x02 (PSP: the low byte of no): the etc number the Set* functions take\n            u8 pad_2;", 1)],
     "src/game/eff_sys.cpp": [
                              # the quad list's vertex count is a big-endian u16 for the GX decoder: a plain u16 store reads back as 1024 vertices (laser dot scattered garbage quads)
                              ("    *(u16*) d = 4;\n", "    *(u16*) d = 0x0400;    // PSP: stored little-endian = bytes 00 04, the list's big-endian count 4\n", 1)],

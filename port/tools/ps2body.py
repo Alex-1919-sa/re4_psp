@@ -1114,9 +1114,9 @@ class Ps2Disc:
                 self.map["ss/eng/" + name] = name          # 2026-12-17: the playing manual pages (PS2 pad), a bare TPL
             elif name.endswith(".dat") and (st.startswith(SS_ENG) or st in ("option", "result", "title")):
                 self.map["ss/eng/" + name] = name          # 2026-12-17: menu screens (bodies, conv.bare), GC folders
-            elif (name.endswith(".dat") and st.startswith(SS_CMN)) or (name.endswith(".tpl") and st.startswith("itm")):
+            elif (name.endswith(".dat") and st.startswith(SS_CMN)) or (name.endswith((".tpl", ".bin")) and st.startswith("itm")):
                 self.map["ss/cmn/" + name] = name
-            elif name.endswith(".tpl") and st.startswith(("idm", "cap")):
+            elif name.endswith((".tpl", ".bin")) and st.startswith(("idm", "cap")):   # the items to examine
                 self.map["ss/item/" + name] = name
             elif name == "title.snd":
                 self.map["ss/cmn/title.snd"] = name        # 2026-12-17: the title screen's sound banks (title.cpp reads it)
@@ -1143,6 +1143,9 @@ class Ps2Disc:
             import texconv
             cap = None if path in ("etc/pl010a.tpl", "etc/pl050a.tpl") else texconv.GE_MAX   # 2D (menus, moji8): full size
             return bytearray(ps2swap.gc_tpl(bytes(self.afs.get(self.map[path])), cap=cap))
+        if path.endswith(".bin"):
+            NAME[0] = self.map[path]
+            return bytearray(bin_be(bytes(self.afs.get(self.map[path]))))
         if path.endswith(".fnt"):
             NAME[0] = self.map[path]
             return bytearray(fnt_be(bytes(self.afs.get(self.map[path]))))

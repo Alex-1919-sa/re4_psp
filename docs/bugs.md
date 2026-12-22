@@ -64,10 +64,16 @@ Measured on a PSP-2000, 2026-12-19:
 - r101 house at x -5878 z -13142: 24 fps, 42 ms CPU in a simple view.
 - r10d: the boat's sound after getting off has a fix that nobody has listened to yet.
 - Partner prompts, quick-time prompts and the merchant's buy list need a check.
+- "In the village the floor disappears at some points", "graphic issues on fog and windows" (user report 2026-12-22, version unknown):
+  not seen in the current build in PPSSPP (63 points of r101, 29 of r100). Ask for the version, the room and a position.
 - One undrawn display list of 2,048 bytes (key f77c3bc3), source file unknown.
 
 ## Fixed 2026-12-22
 
+- Only the first window in a room could be smashed (user report): Ganados climbed through the others and Leon hopped over them. All
+  breakable objects of a room shared one "broken" flag. Checked on a PSP: Leon smashes two windows of r101 one after the other.
+- Items and treasures could not be examined (user report): the converter left out their models. Checked on a PSP with the pistol.
+  Needs newly converted `ss/item` and `ss/cmn/itm*` files.
 - Invisible ground in r100 (user report): no memory for a model's draw lists hid it until the next room. It is now built again.
 - Save screen shows "dammy" and does not save (GitHub issue 1): no memory for the save file. It now has a second source of memory.
 - Garbled inventory and health dial, Ganados with only their hands, after a few minutes (GitHub issue 1): the C heap ran full and palette

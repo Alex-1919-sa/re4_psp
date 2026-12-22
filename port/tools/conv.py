@@ -865,6 +865,16 @@ def tpl_entry(d, base, size):
     return tpl(d, base)
 
 
+def lone_model(d):
+    """ss/item/*.bin, ss/cmn/itm*.bin: one model, its textures in the .tpl beside it."""
+    ALLOW_STRIP[0] = True                        # no enclosing offsets
+    try:
+        model_bin(d, 0, len(d))
+    finally:
+        ALLOW_STRIP[0] = False
+    return d
+
+
 ENTRY["TPL"] = tpl_entry
 ENTRY["BIN"] = model_bin
 ENTRY["SMD"] = smd
@@ -1600,6 +1610,7 @@ ENTRY["SEQ"] = seq
 
 CONVERTERS = [
     ("*.tpl", tpl),
+    ("*.bin", lone_model),
     ("font/*.fnt", fnt),
     ("etc/sizetbl.dat", sizetbl),
     ("etc/*.esl", esl),
