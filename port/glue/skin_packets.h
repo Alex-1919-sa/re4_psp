@@ -3,10 +3,13 @@
  * No vertex conversion or source display-list interpretation occurs here. */
 #define SK_PACKET_BUDGET (512u * 1024u)
 #define SK_PACKET_HASH 512u
+/* NOPs between a draw and the next matrices read from the eDRAM. Without them the GE loads the matrices while it still
+ * skins the draw before them (spikes at Leon's elbows, PSP only, 2026-12-22: 0 wrong, 4 right); RAM is slow enough */
+#define BONE_GAP 16u
 typedef struct SkPacket {
     struct SkPacket *next, *hash_next;
     GeometryEntry *owner;
-    const u8 *palette;
+    const u32 *palette; /* its blocks: eDRAM or RAM */
     u32 matrices, lod, charge, *commands, mask;
     u16 tail[8];
     u32 triangles, batches, bytes, bones, skipped, used;
@@ -57,9 +60,10 @@ static void sk_packets_evict(void)
 static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
 {
     u32 np = ((const u32 *)pal)[1];
-    u32 hash = (((u32)(uintptr_t)e >> 5) ^ ((u32)(uintptr_t)pal >> 6) ^ np ^ (u32)lod) & (SK_PACKET_HASH - 1);
+    const u32 *blocks = bone_words(pal);
+    u32 hash = (((u32)(uintptr_t)e >> 5) ^ ((u32)(uintptr_t)blocks >> 6) ^ np ^ (u32)lod) & (SK_PACKET_HASH - 1);
     for (SkPacket *p = sk_packet_index[hash]; p; p = p->hash_next) {
-        if (p->owner == e && p->palette == pal && p->matrices == np && p->lod == (u32)lod) {
+        if (p->owner == e && p->palette == blocks && p->matrices == np && p->lod == (u32)lod) {
             skin_packet_hits++;
             p->used = stat_frames;
             return p;
@@ -70,6 +74,7 @@ static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
     if (!np || end < first || end - first > (0xffffffffu - 1) / 26u) {
         return NULL;
     }
+    const u32 gap = blocks == (const u32 *)(pal + 16) ? 0 : BONE_GAP;
     u32 words = 1, local[8], bones = 0, skipped = 0;
     for (u32 j = 0; j < 8; ++j) {
         local[j] = 0xffffu;
@@ -79,6 +84,7 @@ static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
         if (b->nw > 8) {
             return NULL;
         }
+        u32 loaded = bones;
         for (u32 j = 0; j < b->nw; ++j) {
             if (b->mats[j] != 0xffffu) {
                 u32 mi = b->mats[j] < np ? b->mats[j] : 0;
@@ -91,7 +97,7 @@ static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
                 bones++;
             }
         }
-        words += 2;
+        words += 2 + (bones > loaded ? gap : 0);
     }
     if (words > (SK_PACKET_BUDGET - sizeof(SkPacket)) / 4) {
         return NULL;
@@ -116,13 +122,16 @@ static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
     }
     for (u32 q = first; q < end; ++q) {
         const SkinBatch *b = sk->b + q;
+        u32 wait = gap; /* the buffer is zero: NOPs */
         for (u32 j = 0; j < b->nw; ++j) {
             if (b->mats[j] != 0xffffu) {
                 u32 mi = b->mats[j] < np ? b->mats[j] : 0;
                 if (local[j] == mi) {
                     continue;
                 }
-                const u32 *entry = (const u32 *)(pal + 16) + mi * 16;
+                out += wait;
+                wait = 0;
+                const u32 *entry = blocks + mi * 16;
                 if (j != mi % 8) {
                     *out++ = 0x2a000000u | j * 12;
                     entry++;
@@ -151,7 +160,7 @@ static SkPacket *sk_packet_get(GeometryEntry *e, const u8 *pal, int lod)
             p->tail[j] = local[j];
         }
     }
-    p->palette = pal;
+    p->palette = blocks;
     p->matrices = np;
     p->lod = lod;
     p->owner = e;

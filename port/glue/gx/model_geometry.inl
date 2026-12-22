@@ -35,13 +35,26 @@ typedef struct {
      1024) /* from the heap at the first use (bss: 256 KB left a load without memory at boot, dev_20); 160 KB if that \
             * fails. 160 KB was full in the village with enemies: 10 skinned models a frame lost their blocks */
 #define BONE_TAB 256
-static u8 *bone_pool;
+static u8 *bone_pool; /* the even frames' palettes, then the odd frames' at the same offsets */
 static u32 bone_cap;
+static u32 bone_new_start, bone_new_end, bone_new_frame; /* offsets made since the last copy, and their frame's parity */
 static struct {
     const void *info;
     u32 size, frame;
     u8 *buf[2];
 } bone_tab[BONE_TAB];
+static void *bone_made(u8 *buf, u32 size, int parity)
+{
+    u32 start = (u32)(buf - bone_pool) - (parity & 1 ? bone_cap / 2 : 0);
+    if (bone_new_end <= bone_new_start || bone_new_frame != (u32)(parity & 1)) {
+        bone_new_start = start;
+        bone_new_end = 0;
+        bone_new_frame = parity & 1;
+    }
+    bone_new_start = start < bone_new_start ? start : bone_new_start;
+    bone_new_end = start + size > bone_new_end ? start + size : bone_new_end;
+    return buf;
+}
 /* entries not used for 8 frames are handed to a new model (dead / despawned enemies kept theirs until the
  * room changed: the pool filled and 28 skinned models a frame lost their mesh blocks, dev_25) */
 void *glue_bone_buf(const void *info, int parity, u32 bytes)
@@ -57,6 +70,13 @@ void *glue_bone_buf(const void *info, int parity, u32 bytes)
             bone_cap = 0;
             return 0;
         }
+        /* a palette the GE calls too early returns at once (zeroed ones hung the GE) */
+        for (u32 i = 0; i < bone_cap / 4; i++) {
+            ((u32 *)bone_pool)[i] = 0x0B000000u;
+        }
+        for (u32 i = 0; bone_vram && i < BONE_VRAM_BYTES / 4; i++) {
+            ((u32 *)(bone_vram | 0x40000000u))[i] = 0x0B000000u;
+        }
     }
     u32 sz = (bytes + 63) & ~63u, h = ((u32)info >> 4) % BONE_TAB;
     int stale = -1;
@@ -64,19 +84,19 @@ void *glue_bone_buf(const void *info, int parity, u32 bytes)
         u32 i = (h + k) % BONE_TAB;
         if (bone_tab[i].info == info && bone_tab[i].size >= bytes) {
             bone_tab[i].frame = stat_frames;
-            return bone_tab[i].buf[parity & 1];
+            return bone_made(bone_tab[i].buf[parity & 1], bone_tab[i].size, parity);
         }
         if (!bone_tab[i].info) {
-            if (bone_used + 2 * sz > bone_cap) {
+            if (bone_used + sz > bone_cap / 2) {
                 continue;
             }
             bone_tab[i].info = info;
             bone_tab[i].size = sz;
             bone_tab[i].frame = stat_frames;
             bone_tab[i].buf[0] = bone_pool + bone_used;
-            bone_tab[i].buf[1] = bone_pool + bone_used + sz;
-            bone_used += 2 * sz;
-            return bone_tab[i].buf[parity & 1];
+            bone_tab[i].buf[1] = bone_pool + bone_cap / 2 + bone_used;
+            bone_used += sz;
+            return bone_made(bone_tab[i].buf[parity & 1], sz, parity);
         }
         if (stale < 0 && bone_tab[i].size >= sz && stat_frames - bone_tab[i].frame > 8) {
             stale = (int)i;
@@ -87,7 +107,39 @@ void *glue_bone_buf(const void *info, int parity, u32 bytes)
     }
     bone_tab[stale].info = info;
     bone_tab[stale].frame = stat_frames;
-    return bone_tab[stale].buf[parity & 1];
+    return bone_made(bone_tab[stale].buf[parity & 1], bone_tab[stale].size, parity);
+}
+/* frame start, the GE idle: the new palettes into the eDRAM. The GE reads each block about three times a frame */
+static void bones_to_vram(void)
+{
+    if (!bone_vram || bone_new_end <= bone_new_start) {
+        return;
+    }
+    u32 end = bone_new_end < BONE_VRAM_BYTES ? bone_new_end : BONE_VRAM_BYTES;
+    if (bone_new_start < end) {
+        sceKernelDcacheWritebackAll();
+        int r = sceDmacMemcpy((void *)(bone_vram + bone_new_start),
+                              bone_pool + (bone_new_frame ? bone_cap / 2 : 0) + bone_new_start, end - bone_new_start);
+        if (r < 0) {
+            glue_log("gx: bone palettes stay in RAM, sceDmacMemcpy %08x\n", r);
+            bone_vram = 0;
+        }
+        bone_copied_bytes += end - bone_new_start;
+    }
+    bone_new_end = 0;
+}
+/* where the GE reads a palette's blocks: the eDRAM copy, or RAM without one (made after the frame's copy, no room) */
+static const u32 *bone_words(const u8 *pal)
+{
+    u32 at = (u32)pal - (u32)bone_pool, half = bone_cap / 2;
+    if (!bone_vram || bone_new_end || at >= bone_cap) {
+        return (const u32 *)(pal + 16);
+    }
+    at -= at >= half ? half : 0;
+    if (at + 16 + ((const u32 *)pal)[1] * 64 > BONE_VRAM_BYTES) {
+        return (const u32 *)(pal + 16);
+    }
+    return (const u32 *)(bone_vram + at + 16);
 }
 /* sidecar vertex: u16 u, v; [u32 abgr]; [s8 normal, 0]; s16 x, y, z; [pad with colour] (gemodel.py) */
 static inline int vertex_stride(int col, int nrm) { return col ? (nrm ? 20 : 16) : (nrm ? 14 : 10); }
@@ -147,6 +199,8 @@ typedef struct GeometryEntry {
     /* cliptab.py: idx in spatial cells, nck rows of u32 first, u32 count, s16 bmin[3], bmax[3] */
     const u8 *ck;
     u32 nck;
+    VramVertices clip_vertices[2]; /* what the clipper and the cells draw from: near, far */
+    u8 skin_seen[2], skin_resident; /* geometry_residency.inl, per detail level: last draw; bit: in eDRAM */
 } GeometryEntry;
 #define DL_HASH 2048
 static void skin_packets_free(GeometryEntry *e);
@@ -280,9 +334,7 @@ static void nr_flush(void);
 static void dl_free_all(void)
 {
     nr_flush();
-    vram_geometry_head =
-        0; /* the eDRAM geometry copies belong to the entries freed here (the GE is done: frame start). a heap-budget
-            * flush without a room change left the arena full of dead copies, later models streamed from RAM */
+    geometry_residency_forget(1);
     bone_used = 0;
     memset(bone_tab, 0, sizeof bone_tab);
     for (int i = 0; i < DL_HASH; i++) {
@@ -514,6 +566,8 @@ static void dl_parse_entry(GeometryEntry *e, void *blob, u32 size, int compact)
         if (e->gpu_skin) {
             sceKernelDcacheWritebackRange(e->gpu_skin, nb * sizeof *e->gpu_skin);
             e->bytes += nb * sizeof *e->gpu_skin;
+        } else {
+            glue_gx_out_of_memory();
         }
     }
     sceKernelDcacheWritebackRange(blob, size);
@@ -535,6 +589,7 @@ static GeometryEntry *dl_load(const u8 *list, u32 nbytes)
     }
     GeometryEntry *e = calloc(1, sizeof *e);
     if (!e) {
+        glue_gx_out_of_memory();
         free(blob);
         return 0;
     }
@@ -545,5 +600,34 @@ static GeometryEntry *dl_load(const u8 *list, u32 nbytes)
     dl_parse_entry(e, blob, size, 1);
     dl_cache_bytes += e->bytes;
     stat_dl_loads++;
+    return e;
+}
+/* the shadow mesh of the model dl_model_key (shadowmesh.py): a skinned entry of its own, freed with the others. 0: none */
+#define SHADOW_K1 0x5AAD0DE5u
+static int dl_shadows_found; /* the disc folder has them */
+static const GeometryEntry *dl_load_shadow(void)
+{
+    u32 h = (SHADOW_K1 ^ dl_model_key) % DL_HASH, size;
+    for (GeometryEntry *e = geometry_table[h]; e; e = e->next) {
+        if (e->k2 == dl_model_key && !e->dl) {
+            return e;
+        }
+    }
+    void *blob;
+    if (!glue_ge_find(SHADOW_K1, dl_model_key, &blob, &size)) {
+        return 0;
+    }
+    GeometryEntry *e = calloc(1, sizeof *e);
+    if (!e) {
+        glue_gx_out_of_memory();
+        free(blob);
+        return 0;
+    }
+    dl_shadows_found = 1;
+    e->k2 = dl_model_key;
+    dl_parse_entry(e, blob, size, 0);
+    dl_cache_bytes += e->bytes;
+    e->next = geometry_table[h];
+    geometry_table[h] = e;
     return e;
 }

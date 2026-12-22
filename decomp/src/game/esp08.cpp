@@ -72,6 +72,27 @@ static void Esp08Quad(const GeMode* m, GXTexObj* tex, GXTexObj* mask, u32 c, con
     }
 }
 
+// PSP: the whole grid as one sheet with a repeating texture (the tiles below put the same picture together from Div_x x Div_y
+// quads: 730 for the lake's water, most of them off screen). 0: the texture cannot repeat (mask, part of a picture, size).
+static int Esp08Sheet(const GeMode* m, const GXTexObj* tex, const GXTexObj* mask, u32 c, const f32 (*mtx)[4], const f32 (*tm)[4],
+                      const ESP08_WK* w, f32 x0, f32 y0, f32 sx, f32 sy, f32 z, f32 s0, f32 t0, f32 s1, f32 t1)
+{
+    static const u8 k[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+
+    if (mask != NULL || fabsf(tm[0][0]) != 1.0f || fabsf(tm[1][1]) != 1.0f) {
+        return 0;
+    }
+    GeVtx q[4];
+    for (int n = 0; n < 4; n++) {
+        f32 s = s0 + (s1 - s0) * (k[n][0] * w->Div_x - w->Scr_x);
+        f32 t = t0 + (t1 - t0) * (k[n][1] * w->Div_y - w->Scr_y);
+        ge_xf(&q[n], mtx, x0 + k[n][0] * sx, y0 - k[n][1] * sy, z);
+        EspGeTexGen(&q[n], tm, 0, s, t, 1.0f);
+        q[n].c = c;
+    }
+    return ge_imm_sheet(m, q, tex);
+}
+
 // One tile of the scrolling texture quad (position, normal, texture coordinate). PSP: GE vertices (gm, gtex, gmask,
 // gc, gtm, ggen of the caller).
 #define ESP08_QUAD(px, py, px1, py1, ps0, pt0, ps1, pt1)                                          \
@@ -477,6 +498,9 @@ void Esp08_Trans(cEsp08* esp)
     x0 = ox * sx / anm->Width;
     y0 = oy * sy / anm->Height;
     ESP08_TEXCOORD_SET()
+    if (!ESP_PARTS_SCREEN(esp) && Esp08Sheet(&gm, gtex, gmask, gc, esp->m_Mat, gtm, w, x0, y0, sx, sy, z, s0, t0, s1, t1)) {
+        return;
+    }
     ESP08_TILES()
 }
 

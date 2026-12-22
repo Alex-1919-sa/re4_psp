@@ -18,11 +18,12 @@ import sndconv
 # the stream's pixel aspect (200:219) says otherwise and squashed people (2026-12-19).
 VIDEO_FILTER = "fps=30000/1001,scale=480:272:flags=lanczos,setsar=1"
 # What the PSP decodes: main profile 2.1, one reference picture, one slice, no B pictures, an IDR at least every 59 pictures.
-# threads=1: the same bytes on every computer.
-X264 = ["-c:v", "libx264", "-preset", "slow", "-profile:v", "main", "-level:v", "2.1", "-pix_fmt", "yuv420p", "-crf", "22",
+# threads=1: the same bytes on every computer. crf 16, weaker deblocking, bits for dark and grainy areas: closest to the disc's
+# picture on r100s03, demo1 and r120s99 (SSIM 0.969 -> 0.986 for r100s03 against crf 22, 2026-12-22).
+X264 = ["-c:v", "libx264", "-preset", "slow", "-profile:v", "main", "-level:v", "2.1", "-pix_fmt", "yuv420p", "-crf", "16",
         "-maxrate", "2000k", "-bufsize", "1875k", "-x264-params",
         "ref=1:bframes=0:weightp=0:cabac=1:8x8dct=0:slices=1:keyint=59:min-keyint=12:aud=1:repeat-headers=1:nal-hrd=vbr"
-        ":pic-struct=1:force-cfr=1:threads=1"]
+        ":pic-struct=1:force-cfr=1:threads=1:deblock=-2,-2:aq-mode=3:psy-rd=1.0,0.1"]
 
 
 def convert_one(name, sfd, out_dir, tmp):

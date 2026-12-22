@@ -242,6 +242,7 @@ static int nr_record_fragments(NrMesh *m, const u8 *part, int far, int skin, int
         return 1; /* an empty part */
     }
     if (!(buf = memalign(64, (used + 63) & ~63u))) {
+        glue_gx_out_of_memory(); /* or the model stays marked bad: ground missing until the next room */
         return 0;
     }
     memcpy(buf, (void *)((u32)scratch | 0x40000000u), used);
@@ -322,6 +323,7 @@ static int nr_build_fragments(NrMesh *m)
     m->state_id = calloc(np, sizeof *m->state_id);
     m->sfrag = calloc(np, sizeof *m->sfrag);
     if (!m->frag || !m->ent || !m->ptri || !m->draw || !m->state_id || !m->sfrag) {
+        glue_gx_out_of_memory();
         return 0;
     }
     static u8 cut[65536 / 8]; /* bit per part: alpha-tested */
@@ -418,9 +420,11 @@ static int nr_build_fragments(NrMesh *m)
             memcpy(b->bmin, e->h->bmin, sizeof b->bmin);
             memcpy(b->bmax, e->h->bmax, sizeof b->bmax);
             b->small = e->h->small & 1; /* bit 1: cliptab.py cell table */
+            b->seen = 0;
             b->cutout = (cut[i >> 3] >> (i & 7)) & 1;
         }
         nr_group_parts(m);
+        m->resident = calloc(NR_LEVELS * np, 1);
     }
     return 1;
 }

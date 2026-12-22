@@ -318,8 +318,8 @@ void me_job_run(MeJob *j, u32 *cursor, u8 *const *arena)
         s[w++] = GECMD(0x12, j->vt | GU_INDEX_16BIT);
         s[w++] = GEBASE(c->ix);
         s[w++] = GECMD(0x02, c->ix);
-        s[w++] = GEBASE(c->vb);
-        s[w++] = GECMD(0x01, c->vb);
+        s[w++] = GEBASE(c->ge_vb);
+        s[w++] = GECMD(0x01, c->ge_vb);
         s[w++] = GECMD(0x04, (GU_TRIANGLES << 16) | c->ni);
     } else {
         u32 cap = (ME_ARENA - cur - kb) / (u32)c->vs;
@@ -332,8 +332,8 @@ void me_job_run(MeJob *j, u32 *cursor, u8 *const *arena)
             s[w++] = GECMD(0x12, j->vt | GU_INDEX_16BIT);
             s[w++] = GEBASE(c->keep);
             s[w++] = GECMD(0x02, c->keep);
-            s[w++] = GEBASE(c->vb);
-            s[w++] = GECMD(0x01, c->vb);
+            s[w++] = GEBASE(c->ge_vb);
+            s[w++] = GECMD(0x01, c->ge_vb);
             s[w++] = GECMD(0x04, (GU_TRIANGLES << 16) | c->nk);
         }
         if (c->nn) {

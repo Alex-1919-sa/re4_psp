@@ -339,6 +339,7 @@ OSErrorHandler OSSetErrorHandler(u16 error, OSErrorHandler h)
 unsigned char *re4_m_low, *re4_m_main;
 #define RE4_HEAP_EXTRA 0x1A0000u /* = psp_prelude.h */
 #define RE4_OPT_EXTRA 0x60000u   /* = psp_prelude.h */
+#define RE4_CORE_BYTES 0x240000u /* = psp_prelude.h */
 static void *arena_lo, *arena_hi;
 void *OSGetArenaLo(void)
 {
@@ -563,8 +564,10 @@ void PPCMtpmc4(u32 v) { (void)v; }
 /* The firmware refuses a PRX whose image (text + data + bss) is 32 MB or more (LoadModule 0x80020148, measured on a
  * PSP-2000 with ARK 6.61), so the three buffers above live in user-partition blocks taken at start. RE4_LATE_KB is
  * their total (port/src/psp/gcram.c declares the pointers): link.py adds it to the stub's memory need. */
-#define RE4_LATE_KB 29100
-extern unsigned char *re4_core_buf, *re4_snd_sub_buf, *re4_room_buf;
+#define RE4_LATE_KB 22956
+#define CARD_SCREEN_BYTES 0x20000 /* etc/memcard.das, 82 KB: all that this buffer holds */
+unsigned *ge_command_lists[2]; /* gx.c: 512 KB each */
+extern unsigned char *re4_core_buf, *re4_snd_sub_buf;
 static unsigned char *late_alloc(const char *name, unsigned size)
 {
     SceUID id = sceKernelAllocPartitionMemory(PSP_MEMORY_PARTITION_USER, name, PSP_SMEM_Low, size, NULL);
@@ -584,10 +587,11 @@ int re4_bufs_init(void)
         return 0;
     }
     re4_m_main += RE4_OPT_EXTRA;
-    re4_core_buf = late_alloc("re4_core", 0x280000);
-    re4_snd_sub_buf = late_alloc("re4_snd", 0x100000);
-    re4_room_buf = late_alloc("re4_room", 0x5E0000);
-    return re4_core_buf && re4_snd_sub_buf && re4_room_buf;
+    re4_core_buf = late_alloc("re4_core", RE4_CORE_BYTES);
+    re4_snd_sub_buf = late_alloc("re4_snd", CARD_SCREEN_BYTES);
+    ge_command_lists[0] = (unsigned *)late_alloc("ge_list0", 0x80000);
+    ge_command_lists[1] = (unsigned *)late_alloc("ge_list1", 0x80000);
+    return re4_core_buf && re4_snd_sub_buf && ge_command_lists[0] && ge_command_lists[1];
 }
 
 /* Real PSP threads start with the FPU exceptions (invalid, divide by zero, overflow...) enabled; PPSSPP ignores them.

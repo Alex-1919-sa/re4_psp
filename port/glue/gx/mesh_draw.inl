@@ -321,12 +321,19 @@ static int nr_draw_group(NrMesh *m, struct NrGroup *g, const f32 mv[3][4], f32 k
     if (!g->list[level] && !(g->list[level] = nr_packet_list(m, level, g->first, g->n, &parts, &g->tris[level], &own))) {
         return 0;
     }
+    g->seen = geometry_stamp(level);
     ge_clut_pre();
     sceGuCallList(g->list[level]);
     ge_tex_dxt = m->dxt;
     stat_tris += g->tris[level];
     nr_level_draws[level] += g->n;
     nr_level_tris[level] += g->tris[level];
+    if (csh_recording) {
+        for (u32 q = g->first; q < g->first + g->n; q++) {
+            u32 i = m->order ? m->order[q] : q;
+            csh_part(m, i, m->draw[NR_LEVELS * i + level], 0);
+        }
+    }
     nr_far_groups++;
     return 1;
 }
@@ -369,6 +376,7 @@ static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
     if (!nr_packet_build(m, level)) {
         return 0;
     }
+    m->packet_seen = geometry_stamp(level);
     sceGuCallList(m->packet[level].list);
     u32 parts = m->packet[level].parts, tris = m->packet[level].tris;
     nr_draw_level_parts[level] += parts;
@@ -381,7 +389,8 @@ static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
     return 1;
 }
 
-/* occlusion per cliptab cell (big parts): 1 = drawn here (runs of the visible cells), 0 = no cell hidden */
+/* occlusion and solid fog per cliptab cell (big parts): 1 = drawn here (runs of the visible cells), 0 = nothing worth
+ * leaving out */
 static int nr_occl_cells(const NrMesh *m, u32 i, const GeometryEntry *e, f32 k)
 {
     u32 n = e->nck;
@@ -390,18 +399,32 @@ static int nr_occl_cells(const NrMesh *m, u32 i, const GeometryEntry *e, f32 k)
     }
     u8 hid[256];
     int any = 0;
+    u32 fogged = 0, all = 0;
+    const f32 *vz = position_matrices[current_position_matrix][2];
+    f32 fog_z = fog_ramp_on() && projection_type == 0 ? -fog_ge_end : -1e9f;
     const u8 *cp = e->ck;
     for (u32 c = 0; c < n; c++, cp += 20) {
         const s16 *b = (const s16 *)(cp + 8);
         f32 lo[3] = {b[0] * k, b[1] * k, b[2] * k}, hi[3] = {b[3] * k, b[4] * k, b[5] * k};
-        hid[c] = (u8)re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi);
-        any |= hid[c];
+        u32 cnt = ((const u32 *)cp)[1];
+        f32 near_z = vz[3];
+        for (int a = 0; a < 3; a++) {
+            near_z += vz[a] * (vz[a] > 0.0f ? hi[a] : lo[a]);
+        }
+        all += cnt;
+        if (near_z < fog_z) { /* all of it in solid fog: the colour of everything behind it */
+            hid[c] = 1;
+            fogged += cnt;
+        } else {
+            hid[c] = nr_occ_v && re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi);
+            any |= hid[c];
+        }
         if (NR_DUMPING) {
             nr_dump_cell(m, i, c, ((const u32 *)cp)[1], hid[c] ? 'H' : 'I', b, k);
         }
     }
     nr_occl_cells_tested += n;
-    if (!any) {
+    if (!any && fogged * 4 < all + !all) { /* the cells are triangle lists, the whole part is mostly strips */
         return 0;
     }
     const GeometryHeader *h = e->h;
@@ -411,6 +434,7 @@ static int nr_occl_cells(const NrMesh *m, u32 i, const GeometryEntry *e, f32 k)
     if (!vb || !ix) {
         return 0;
     }
+    vb = vram_vertices((VramVertices *)&e->clip_vertices[0], vb, h->nv * vertex_stride(col, nrm));
     u32 vt =
         GU_TEXTURE_16BIT | (nrm ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT | GU_TRANSFORM_3D | (col ? GU_COLOR_8888 : 0);
     int ss = 1;
@@ -564,6 +588,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
                      m->ptri[NR_LEVELS * i + pf], e->nck, nr_occ_v != 0, model_state_blend, guard_mask, c[0], c[1], c[2], h[0], h[1], h[2]);
         }
         nr_draw_level_parts[pf]++;
+        gu_state_end = gu_list->current;
         if (__builtin_expect(nr_nostatic == 1, 0)) {
             continue;
         }
@@ -578,6 +603,9 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
                 // The clip sublist has its own vertex/index commands. Do not let its
                 // state id suppress the next normal fragment's setup.
                 last_state = ~0u;
+                if (csh_recording) {
+                    csh_part_since(m, i);
+                }
                 ge_mark_kind(1);
                 continue;
             }
@@ -590,9 +618,15 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             continue;
         }
         last_clip_state = ~0u;
-        if (nr_occ_v && pf == 0 && e->nck && nr_occl_cells(m, i, e, k)) {
+        if ((nr_occ_v || box_mask & 32) && pf == 0 && e->nck && nr_occl_cells(m, i, e, k)) {
+            if (csh_recording) {
+                csh_part_since(m, i);
+            }
             last_state = ~0u;
             continue;
+        }
+        if (m->pbox) {
+            m->pbox[i].seen = geometry_stamp(pf);
         }
         if (last_state == m->state_id[i]) {
             sceGuCallList(m->draw[NR_LEVELS * i + pf]);
@@ -600,6 +634,9 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             nr_state_call(m->frag[NR_LEVELS * i + pf]);
         }
         last_state = m->state_id[i];
+        if (csh_recording) {
+            csh_part(m, i, m->draw[NR_LEVELS * i + pf], 0);
+        }
         stat_tris += m->ptri[NR_LEVELS * i + pf];
         nr_level_draws[pf]++;
         nr_level_tris[pf] += m->ptri[NR_LEVELS * i + pf];
@@ -806,7 +843,11 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     int twice = m && depth < near_plane_min + 450.0f && projection_type == 0 && nr_near_model(m, mv, pal || m->dyn) &&
                 near_pass_on;
     near_scenery_hit = 0;
+    if (!pal && m && model_state_blend == 0) {
+        csh_model(m, pm, mv);
+    }
     int r = nr_draw_run(v, pm, mv, d, tpl, atpl, color, scale, pal);
+    csh_model_end();
     if (near_scenery_hit && m && !pal) {
         near_pass_wanted = 1;
         twice = near_pass_on;
@@ -890,8 +931,17 @@ void nr_draw_far(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void
     ScePspFMatrix4 g;
     dl_model_matrix(&g, ge_view_id ? mv : pm, power_of_two(15 - m->frac));
     ge_matrix43(0x3A, GU_MODEL, &g);
+    m->packet_seen = geometry_stamp(level);
     sceGuCallList(m->packet[level].list);
     ge_tex_dxt = m->dxt;
+    if (csh_model(m, pm, mv)) {
+        for (u32 i = 0; i < m->np; i++) {
+            if (m->ent[i]) {
+                csh_part(m, i, m->draw[NR_LEVELS * i + level], 0);
+            }
+        }
+        csh_model_end();
+    }
     if (nr_color_material_on) {
         sceGuColorMaterial(0);
         nr_color_material_on = 0;

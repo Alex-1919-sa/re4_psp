@@ -1,43 +1,15 @@
 /* model_skinning.inl: bone matrices and model matrices on the GE. Part of gx.c. */
-/* skinned geometry goes to the eDRAM arena at its first draw. Before, every model of a loaded file (em10: 698
- * entries) took eDRAM at load: the arena was full and 93 of 2638 KB of drawn vertices a frame came from it (dev_154
- * gedump). draw[7] (the word after RET) marks the entry done. Safe to rewrite: the GE has never run these draw words
- * before. */
-static void skin_promote(const GeometryEntry *e)
-{
-    if (!e->gpu_skin || e->gpu_skin[0].draw[7] || !vram_geometry_capacity) {
-        return;
-    }
-    const SkinHeader *sk = e->sk;
-    u32 nb = sk->nb_full + sk->nb_lod;
-    for (u32 i = 0; i < nb; i++) {
-        const SkinBatch *b = &sk->b[i];
-        u32 stride = ((b->nw + 1) & ~1u) + (e->h->flags & 1 ? 14 : 10);
-        u32 *cmd = e->gpu_skin[i].draw;
-        const void *vb = vram_geometry(e->gpu_skin[i].vb, b->nvert * stride);
-        const void *ix = e->gpu_skin[i].idx ? vram_geometry(e->gpu_skin[i].idx, b->nidx * 2) : 0;
-        e->gpu_skin[i].vb = vb; /* const struct: the entry is ours (load-time allocation) */
-        if (ix) {
-            u32 ia = (u32)ix;
-            e->gpu_skin[i].idx = ix;
-            cmd[1] = 0x10000000u | ((ia >> 8) & 0xF0000u);
-            cmd[2] = 0x02000000u | (ia & 0xFFFFFFu);
-        }
-        u32 va = (u32)vb;
-        cmd[3] = 0x10000000u | ((va >> 8) & 0xF0000u);
-        cmd[4] = 0x01000000u | (va & 0xFFFFFFu);
-    }
-    e->gpu_skin[0].draw[7] = 1;
-    sceKernelDcacheWritebackRange(e->gpu_skin, nb * sizeof *e->gpu_skin);
-}
 static __attribute__((noinline)) void skin_draw(const GeometryEntry *e, const u8 *pal, int lod, int vt, int frac)
 {
-    skin_promote(e);
+    ((GeometryEntry *)e)->skin_seen[lod != 0] = geometry_stamp(0);
+    if (e->gpu_skin && !(e->skin_resident >> (lod != 0) & 1)) {
+        geometry_want_skin((GeometryEntry *)e, lod != 0);
+    }
     if (e->gpu_skin && ge_probe_mode != 1 && ge_probe_mode != 4 && sk_packet_emit((GeometryEntry *)e, pal, lod, frac)) {
         return;
     }
     /* per palette entry a 16-word GE sub-list: BOFS (slot m % 8), 12 BONE, RET (game/trans.cpp re4BoneWords) */
-    const u32 *bw = (const u32 *)(pal + 16);
+    const u32 *bw = (const u32 *)(pal + 16); /* from RAM: these draws have no BONE_GAP */
     const SkinHeader *sk = e->sk;
     const u8 *base = (const u8 *)e->h;
     u32 n0 = lod ? sk->nb_full : 0, n1 = lod ? sk->nb_full + sk->nb_lod : sk->nb_full, np = ((const u32 *)pal)[1];

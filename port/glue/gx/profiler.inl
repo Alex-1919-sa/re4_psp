@@ -1,4 +1,5 @@
 /* profiler.inl: time per phase of the frame and the report in the log. Part of gx.c. */
+static u32 vram_ring_live(void); /* texture_binding.inl */
 int glue_scope_begin(int id)
 {
     if (glue_prf_flag != 0x31465250) {
@@ -221,9 +222,16 @@ static void prof_report(int frames)
              vram_tex_hits / frames, vram_tex_copies / frames, vram_tex_bytes / frames >> 10,
              vram_tex_full_count / frames, vram_tex_head >> 10, vram_imm_copies / frames, vram_imm_misses / frames,
              stat_tex_hashes);
+    static u32 full_total;
+    full_total += vram_tex_full_count;
+    glue_log("vram textures: 2D ring used in the last 60 frames %u KB; not taken in since the start %u\n",
+             vram_ring_live() >> 10, full_total);
     glue_log("vram textures: T4 without levels (total): VRAM full %u, none offline %u\n", t4_nomip_vram, t4_nomip_none);
     vram_tex_hits = vram_tex_copies = vram_tex_bytes = vram_tex_full_count = vram_imm_copies = vram_imm_misses = 0;
-    glue_log("geometry VRAM: %u / %u KB\n", vram_geometry_head >> 10, vram_geometry_capacity >> 10);
+    glue_log("geometry VRAM: %u / %u KB; lists begun with the GE busy since the start %u\n", vram_geometry_used >> 10,
+             vram_geometry_capacity >> 10, ge_busy_starts);
+    glue_log("bone palettes: %u KB, %u KB copied a frame\n", bone_used >> 10, bone_copied_bytes / frames >> 10);
+    bone_copied_bytes = 0;
     occl_log(frames);
     glue_log("skin packets: %u hits/frame, %u built, %u fallback/frame, %u KB\n", skin_packet_hits / frames,
              skin_packet_builds, skin_packet_fallbacks / frames, skin_packet_bytes >> 10);

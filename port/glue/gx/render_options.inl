@@ -253,6 +253,19 @@ static NR_COLD void nr_load_switches(void)
         char v[8] = {0};
         glue_fog_var = glue_switch_text("fogvar.txt", v, sizeof v) ? atoi(v) : 0;
     }
+    {
+        extern int char_shadow_on; /* character_shadows.inl: "1 N" on for the N nearest, "2" tiles only (cost split) */
+        extern f32 re4_char_shadow_light[3];
+        char v[64] = {0};
+        extern int char_shadow_max;
+        if (glue_switch_text("charshadow.txt", v, sizeof v)) {
+            sscanf(v, "%d %d", &char_shadow_on, &char_shadow_max);
+        }
+        memset(v, 0, sizeof v);
+        if (glue_switch_text("shadowlight.txt", v, sizeof v)) { /* test: "x y z", a point light for every character */
+            sscanf(v, "%f %f %f", &re4_char_shadow_light[0], &re4_char_shadow_light[1], &re4_char_shadow_light[2]);
+        }
+    }
     extern int glue_shd_probe;
     glue_shd_probe = glue_switch_present("shdprobe.txt");
     extern int sun_shadow_dbg;

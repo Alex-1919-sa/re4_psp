@@ -31,6 +31,7 @@ static void swap_now(void)
         free(late_free[i]);
     }
     late_free_count = 0;
+    out_of_memory_flush();
     if (mesh_flush_requested) {
         mesh_flush_requested = 0;
         vram_tex_reset();
@@ -46,6 +47,9 @@ static void swap_now(void)
                 glue_log("shotf: frame %u pad read %u\n", swaps, pad_reads);
             }
         }
+    }
+    if (glue_quit_frame && stat_frames >= glue_quit_frame) {
+        re4_exit("test script");
     }
     if (glue_shot_user) {
         shot_png();
@@ -83,9 +87,7 @@ static void frame_clear(void)
     clear_pending = 0;
     sceGuDisable(GU_SCISSOR_TEST);
     sceGuPixelMask(0);
-    sceGuClearColor(clear_color);
-    sceGuClearDepth(clear_depth);
-    sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_STENCIL_BUFFER_BIT | GU_FAST_CLEAR_BIT);
+    ge_clear(clear_color, clear_depth, GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
     sceGuEnable(GU_SCISSOR_TEST);
     shadows_reset();
 }
@@ -118,6 +120,7 @@ void glue_tex_range_written(const void *p, u32 len)
     sceKernelCpuResumeIntr(st);
 }
 static void tex_written_apply(void);
+static u32 ge_busy_starts; /* frames begun with the GE still on the last list */
 static void frame_begin(void)
 {
     if (frame_open) {
@@ -155,6 +158,10 @@ static void frame_begin(void)
             osd_ge_us += t0;
         }
     }
+    /* closed without a present (GXDrawDone in the middle of a frame: esp09, esp0e): the GE may still draw the other list,
+     * and nothing it reads may change (one-frame artifacts on the PSP, 2026-12-22; PPSSPP's GE is always done) */
+    int ge_idle = sceGeDrawSync(1) == 0;
+    ge_busy_starts += !ge_idle;
     sceGuStart(GU_DIRECT, ge_command_lists[current_list]);
     list_qid[current_list] = ge_list_executed[0];
     ge_mark_count = 0; /* gesig markers index this buffer's labels */
@@ -181,10 +188,16 @@ static void frame_begin(void)
     sceGuSetMatrix(GU_TEXTURE, &id);
     model_dirty = 0;
     shadows_reset();
-    /* the previous frame is done with them (frame_end synced) */
     if (dl_cache_bytes > DL_CACHE_BUDGET || dl_flush_requested) {
+        if (!ge_idle) { /* it may still run the lists freed here */
+            ge_wait(list_qid[current_list ^ 1], "list flush");
+        }
         dl_flush_requested = 0;
         dl_free_all();
+    }
+    if (ge_idle) {
+        geometry_residency_update();
+        bones_to_vram();
     }
     if (ge_mark_current != 0xFF000001u) {
         ge_mark_emit(ge_mark_current); /* the entry that opened the frame */
@@ -246,6 +259,7 @@ static void frame_end(void)
         free(late_free[i]);
     }
     late_free_count = 0;
+    out_of_memory_flush();
     if (mesh_flush_requested) {
         mesh_flush_requested = 0;
         vram_tex_reset();

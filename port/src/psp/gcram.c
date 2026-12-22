@@ -13,6 +13,3 @@ unsigned char *re4_core_buf;
 /* the memory card screen's archive (etc/memcard.das, SndMem.sub_adr): SndInit loads it into the sound memory, which
  * the sound cut does not set up */
 unsigned char *re4_snd_sub_buf;
-/* the room archive read buffer (read.cpp ReadAreaData): rooms ship decompressed (conv.py), up to 6,124,896 bytes (r31c)
- */
-unsigned char *re4_room_buf;

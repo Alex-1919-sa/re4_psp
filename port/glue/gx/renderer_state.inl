@@ -77,21 +77,23 @@ int glue_mesh_level = 2;
 /* T4 palettes found without levels: VRAM full / none offline (cumulative) */
 static u32 vram_tex_copies, vram_tex_bytes, vram_tex_hits, vram_tex_head, vram_tex_full_count, t4_nomip_vram,
     t4_nomip_none;
-/* 8888: texture arena 200 KB smaller than with 5650 (peak ~1075 of 1544 KB), geometry 1320 KB (village needs 1266; 1120
- * spilled to RAM: +1 ms CPU, dev_fb32) */
-#define VRAM_TEX_EXTRA \
-    (384u * 1024u + (RE4_FB_BPP - 2u) * 2u * RE4_FB_STRIDE * RE4_FB_HEIGHT - (RE4_FB_BPP - 2u) * 100u * 1024u)
-/* 4 MB eDRAM: texture arena growth past 2 MB (gu_init). was 1 MB; the village used
-    1075 of 2064 KB resident while geometry (1 MB) overflowed to main RAM: geometry now 1664 KB */
+/* The layout with 4 MB: frames and depth 1360 KB, EFFECT_MAP_BYTES 160, textures TEXTURE_BYTES, bones BONE_VRAM_BYTES,
+ * geometry the rest (1552).
+ * Village: 624 KB of textures were not enough (55 KB more from main RAM), the 2D ring used 236 KB at most */
+#define TEXTURE_BYTES (960u * 1024u)
+/* of them the 2D ring (texture_binding.inl): effects, HUD, menus. 192 KB thrashed (device: 7 copies + 10 RAM-textured draws a
+ * frame, imm 3.5-5.7 ms) */
+#define VI_SIZE (256u * 1024u)
+/* with 2 MB: all that is left (gu_init) */
 static u32 vram_tex_arena_size = 0x200000u - RE4_FB_END; /* texture arena bytes from RE4_FB_END */
 /* EFB colour copies (GXCopyTex): one 240 x 136 5650 target (half the PSP screen, as the GameCube's
  * copies are half its 640 x 448 EFB), stride 256, 68 KB taken from the texture arena's end */
 #define EFB_COPY_WIDTH 240
 #define EFB_COPY_HEIGHT 136
 #define EFB_COPY_STRIDE 256
-#define EFB_COPY_BYTES 0x12000u
-#define SUN_MAP_BYTES 0x44000u /* sun_shadows.inl: 256 x 256 8888 target after the EFB copy target; at the frame end two
-                                * 256 x 136 8888 copies for the soft screen filter (framebuffer_copy.inl) */
+/* The render target after the depth buffer, in the low 2 MB: the GXCopyTex target, or a character's shadow map (128 KB)
+ * with its softened copy (32 KB). Each is drawn and used at once, so they share it */
+#define EFFECT_MAP_BYTES 0x28000u
 /* VRAM offset of the target; 0: no copies (VRAM textures off) */
 static u32 efb_copy_vram_offset;
 /* the immediate path's VRAM ring (vram_imm) */ /* VRAM texture cache (vram_tex) */
@@ -101,7 +103,7 @@ static const f32 (*nr_occ_v)[4], (*nr_occ_pm)[4];
 static u32 nr_occl_parts;
 static u32 nr_occl_cells_hidden, nr_occl_cells_tested;   /* occlusion per cliptab cell (mesh_draw.inl) */
 static u32 copy_bytes[4], copy_count[4];   /* per 120 frames: vram_imm, vram_geometry, vram_tex, T4 mips (present.inl) */
-static u32 vram_geometry_head, vram_geometry_capacity, vram_geometry_base = 0x200000u;
+static u32 vram_geometry_head, vram_geometry_used, vram_geometry_capacity, vram_geometry_base = 0x200000u;
 /* tex_probe (texprobe.txt, TEMP): every texture reads VRAM garbage: bounds the texel traffic */
 static int vram_textures_on = 1, tex_probe;
 /* mip_filter_on (default on, nomipf.txt = off): mip filter for textures with levels; bound_mip_filter: T4 levels always
@@ -109,7 +111,11 @@ static int vram_textures_on = 1, tex_probe;
 static int mipmaps_on, mip_filter_on, bound_mip_filter;
 /* room change: the VRAM textures and native fragments are dropped at the next synced swap */
 static int mesh_flush_requested;
-static u32 bone_used;
+static u32 bone_used; /* of one frame's half of the pool */
+/* the frame's bone palettes in the eDRAM (model_geometry.inl); 0: the GE reads them from RAM. The village needs 62 KB */
+#define BONE_VRAM_BYTES (64u * 1024u)
+static u32 bone_vram, bone_copied_bytes;
+static void bones_to_vram(void);
 /* world light positions rounded to 1/8 (noround.txt turns it off, test) */
 static int light_round = 1;
 extern f32 glue_dl_far, glue_dl_far_prop;
@@ -268,12 +274,41 @@ static u32 dl_cache_bytes;
 static void dl_free_all(void);
 static int dl_flush_requested;
 static void vram_tex_reset(void);
+extern u32 glue_quit_frame;      /* io.c */
+extern void re4_exit(const char *why); /* psp_main.c */
+/* geometry_residency.inl */
+static void geometry_residency_update(void);
+static void geometry_residency_forget(int entries);
+struct GeometryEntry;
+static void geometry_want_skin(struct GeometryEntry *e, int lod);
+/* when a draw list last ran: detail level << 6 | frame / 8 */
+static inline u8 geometry_stamp(int level) { return (u8)(level << 6 | (stat_frames >> 3 & 63)); }
 /* gameDoordemo: the old room's entries would fill the 8 MB C heap; blocks and VRAM textures go too (an address can hold
  * new data) */
 void glue_gx_room_change(void)
 {
     dl_flush_requested = 1;
     mesh_flush_requested = 1;
+}
+/* the C heap is full (dvd.c glue_ge_find): the draw caches are emptied after a frame, as for a room change. The request
+ * stays until then: models without memory are marked bad and do not ask again. When it keeps coming back (one view does
+ * not fit) the pause doubles, from 1 s to 1 min: parts stay undrawn instead of everything loading again and again */
+#define FLUSH_PAUSE_MIN 30
+#define FLUSH_PAUSE_MAX 1800
+static int out_of_memory;
+void glue_gx_out_of_memory(void) { out_of_memory = 1; }
+static void out_of_memory_flush(void)
+{
+    static u32 last, pause = FLUSH_PAUSE_MIN;
+    u32 since = stat_frames - last;
+    if (!out_of_memory || since < pause) {
+        return;
+    }
+    pause = since > 4 * pause ? FLUSH_PAUSE_MIN : pause * 2 < FLUSH_PAUSE_MAX ? pause * 2 : FLUSH_PAUSE_MAX;
+    last = stat_frames;
+    out_of_memory = 0;
+    glue_log("gx: C heap full, draw caches (%u KB) emptied\n", dl_cache_bytes >> 10);
+    glue_gx_room_change();
 }
 /* shadows of what the GE was last sent (apply_state, bind_texture, dl_draw's model matrix): a draw sends only what
  * changed. Invalid (0) at a frame's start and after a list restart. */
@@ -309,6 +344,27 @@ void *list_mem(int size)
     return p + 2;
 }
 #define sceGuGetMemory list_mem
+/* sceGuClear for the same reason: libgu's takes its vertices from its own sceGuGetMemory, so every frame's clear let the
+ * GE run into list words still in the CPU's cache. It read last frame's instead, mostly the same ones; when the scene
+ * changed it took vertices for commands and never came back (r100 after a room jump, PSP, 2026-12-22). */
+static void ge_clear(u32 color, u32 depth, int planes)
+{
+    enum { STRIP = RE4_FB32 ? 32 : 64, STRIPS = (RE4_FB_WIDTH + STRIP - 1) / STRIP }; /* fast clear: page wide */
+    struct {
+        u32 color;
+        u16 x, y, z, pad;
+    } *v = list_mem(2 * STRIPS * sizeof *v);
+    for (int i = 0; i < 2 * STRIPS; i++) {
+        v[i].color = color & 0xFFFFFFu;
+        v[i].x = (u16)((i + 1) / 2 * STRIP);
+        v[i].y = i & 1 ? RE4_FB_HEIGHT : 0;
+        v[i].z = (u16)depth;
+        v[i].pad = 0;
+    }
+    sceGuSendCommandi(0xD3, (planes & 7) << 8 | 1);
+    sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2 * STRIPS, 0, v);
+    sceGuSendCommandi(0xD3, 0);
+}
 /* sceGuEnable/Disable with a constant state: the one GE word inline. libgu's are 1 KB jump-table functions called
  * ~100 times a frame from the render pass (I-cache). Its gu_states bitmask is not kept: nothing here reads it
  * (sceGuGetStatus). Scissor (2) and fragment 2x (21) write more than one word: still libgu. Register numbers decoded

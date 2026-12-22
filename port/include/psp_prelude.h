@@ -47,6 +47,8 @@ extern unsigned char re4_gc_lowmem[];
  * re4_m_main = option / player / weapon archives + the game heap (0x807AC000..0x817F4000, heap end + RE4_HEAP_EXTRA).
  * The GX FIFO, the XFBs and the GC core window (0x803F0000..0x807AC000) do not exist: they map to re4_m_low. */
 #define RE4_HEAP_EXTRA 0x1A0000u
+/* etc/core.das, loaded once at start (os.c re4_bufs_init) */
+#define RE4_CORE_BYTES 0x240000u
 /* the option archive's slot is this much bigger than the GameCube's 0x40000 and starts below re4_m_main (2026-12-19: the PS2 option.dat is
  * 602 KB, the player archive overwrote its end and START in a room crashed) */
 #define RE4_OPT_EXTRA 0x60000u

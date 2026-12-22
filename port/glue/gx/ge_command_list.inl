@@ -178,7 +178,7 @@ static void ge_step_before(const u32 *cur)
                 continue;
             }
             u32 t = b2 | (c[i] & 0xFFFFFFu);
-            if (t < 0x08800000u || t >= 0x0C000000u) {
+            if ((t < 0x08800000u || t >= 0x0C000000u) && t >> 22 != 0x04000000u >> 22) {
                 glue_log("gs: nested CALL to %08x from %08x\n", (unsigned)t, (unsigned)&c[i]);
                 continue;
             }

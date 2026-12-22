@@ -180,7 +180,7 @@ static void ge_mode_set(const GeMode *m)
     }
     /* the room's fog, every time (it moves with the camera) */
     if (m->fl & GE_FOG && fog_on && projection_type == 0) {
-        int ramp = m->zf && m->fl & GE_ZW;
+        int ramp = m->zf != 0; /* as apply_state_slow: effects too */
         /* additive: to black */
         sceGuEnable(GU_FOG);
         sceGuFog(ramp ? fog_ge_start : fog_start, ramp ? fog_ge_end : fog_end,
@@ -362,7 +362,7 @@ GeVtx *ge_imm(const GeMode *m, int prim, int n, const void *tex, const void *mas
                (u8 *)(imm_batch.v + imm_batch.n) == vpool[current_list] + vpool_used &&
                (prim != GE_QUADS || (imm_batch.n + n) / 4 <= GE_QMAX) &&
                /* ge_room below cannot restart the list under the batch */
-               (u32)sceGuCheckList() + 66 * 1024 <= sizeof ge_command_lists[0];
+               (u32)sceGuCheckList() + 66 * 1024 <= GE_LIST_BYTES;
     if (!same) {
         imm_batch_flush();
     }
@@ -400,6 +400,68 @@ GeVtx *ge_imm(const GeMode *m, int prim, int n, const void *tex, const void *mas
         imm_us += sceKernelGetSystemTimeLow() - t0;
     }
     return v;
+}
+/* polygon p (n corners) cut by plane a.xyz + a.w >= 0 into o; corners out */
+#define SHEET_VERTS 12 /* 4 corners + 1 for each of the 7 planes at most */
+static int sheet_cut(const GeVtx *p, int n, const f32 a[4], GeVtx *o)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        const GeVtx *b = p + i, *c = p + (i + 1) % n;
+        f32 db = a[0] * b->x + a[1] * b->y + a[2] * b->z + a[3], dc = a[0] * c->x + a[1] * c->y + a[2] * c->z + a[3];
+        if (db >= 0.0f) {
+            o[k++] = *b;
+        }
+        if ((db >= 0.0f) != (dc >= 0.0f)) {
+            f32 t = db / (db - dc);
+            GeVtx *v = o + k++;
+            v->u = b->u + (c->u - b->u) * t;
+            v->v = b->v + (c->v - b->v) * t;
+            v->c = b->c;
+            v->x = b->x + (c->x - b->x) * t;
+            v->y = b->y + (c->y - b->y) * t;
+            v->z = b->z + (c->z - b->z) * t;
+        }
+    }
+    return k;
+}
+#define SHEET_NEAR 50.0f /* in front of every near plane in use */
+#define SHEET_STEP 1.5f  /* depth of a step's far end / near end: fog and texture are not perspective-exact across a triangle */
+int ge_imm_sheet(const GeMode *m, const GeVtx *q, const void *tex)
+{
+    TexObj rep = *(const TexObj *)tex;
+    if ((rep.w & (rep.w - 1)) | (rep.h & (rep.h - 1))) {
+        return 0;
+    }
+    rep.ws = rep.wt = 1; /* GX_REPEAT */
+    GeVtx p[SHEET_VERTS], o[SHEET_VERTS];
+    int n = 4;
+    memcpy(p, q, 4 * sizeof *p);
+    for (int s = 0; s < 4 && n; s++) { /* the screen's sides, 2 % margin */
+        int axis = s / 2;
+        f32 sign = s & 1 ? -1.0f : 1.0f, a[4] = {0.0f, 0.0f, sign * proj[axis][2] - 1.02f, 0.0f};
+        a[axis] = sign * proj[axis][axis];
+        n = sheet_cut(p, n, a, o);
+        memcpy(p, o, (u32)n * sizeof *p);
+    }
+    f32 near = SHEET_NEAR;
+    n = sheet_cut(p, n, (const f32[4]){0.0f, 0.0f, -1.0f, -near}, o);
+    while (n >= 3) {
+        f32 far = near * SHEET_STEP;
+        int k = sheet_cut(o, n, (const f32[4]){0.0f, 0.0f, 1.0f, far}, p); /* this step */
+        if (k >= 3) {
+            GeVtx *v = ge_imm(m, GE_TRIS, (k - 2) * 3, &rep, 0);
+            for (int i = 2; i < k; i++) {
+                *v++ = p[0];
+                *v++ = p[i - 1];
+                *v++ = p[i];
+            }
+        }
+        n = sheet_cut(o, n, (const f32[4]){0.0f, 0.0f, -1.0f, -far}, p); /* the rest */
+        memcpy(o, p, (u32)n * sizeof *p);
+        near = far;
+    }
+    return 1;
 }
 /* a full-screen untextured quad of colour c at view depth z (orthographic projection): before any other draw of the
  * frame it goes into the clear when the result is the same (the sky fill: fog colour added; the depth reset: z ALWAYS)

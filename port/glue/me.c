@@ -135,8 +135,8 @@ static void me_dead(const char *why)
             w[n++] = (0x12u << 24) | j->vt | GU_INDEX_16BIT;
             w[n++] = (0x10u << 24) | (((u32)j->c.ix >> 8) & 0xf0000u);
             w[n++] = (0x02u << 24) | ((u32)j->c.ix & 0xffffffu);
-            w[n++] = (0x10u << 24) | (((u32)j->c.vb >> 8) & 0xf0000u);
-            w[n++] = (0x01u << 24) | ((u32)j->c.vb & 0xffffffu);
+            w[n++] = (0x10u << 24) | (((u32)j->c.ge_vb >> 8) & 0xf0000u);
+            w[n++] = (0x01u << 24) | ((u32)j->c.ge_vb & 0xffffffu);
             w[n++] = (0x04u << 24) | (3u << 16) | j->c.ni;
         }
         w[n] = 0x0Bu << 24;

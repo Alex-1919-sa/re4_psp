@@ -9,6 +9,7 @@
 #include "camera.h"
 #include "math_sub.h"
 #include "foot_shadow.h"
+#include "shadow.h"
 
 // One shadow quad.
 struct SHD_DISP {
@@ -53,6 +54,9 @@ void DrawFootShadow(cModel* pMod)
         return;
     }
     if (pMod->Shd_color == 0xFF) {
+        return;
+    }
+    if (CharacterShadowOf(pMod)) {   // PSP: its shape is drawn instead (shadow.cpp)
         return;
     }
     if (StaFlagChk(pG, STA_EVENT)) {

@@ -37,6 +37,7 @@
 #include "item.h"
 #include "mes.h"
 #include "sscrn.h"
+extern "C" int glue_pad_scripted(void);   // port/glue/io.c
 #include "fade.h"
 #include "snd.h"
 #include "math_sub.h"
@@ -126,7 +127,7 @@ void R101Init()
     r101_work->pEm[7] = &r101_work->em[7];
     r101_work->pEm[8] = &r101_work->em[8];
     r101_work->pEm[9] = &r101_work->em[9];
-    if (!ScfFlagChk(pG, SCF_R101_ENTER)) {
+    if (!ScfFlagChk(pG, SCF_R101_ENTER) && !glue_pad_scripted()) {   // PSP port: a test script (input.txt) starts without the call
         ScfFlagOn(pG, SCF_R101_ENTER);
         SceExec(0x12, (TaskFunc) r101_execOperator2, 0, 0, SCE_PRIO_DEF_2, 0);
     }

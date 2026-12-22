@@ -28,6 +28,186 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22, night: the frame's clear let the GE run into unwritten commands, Leon's elbows, shadows on
+
+- **PSP hang (GE never finishes; picture stands, sound goes on).** Seen in r100 right after a jump from r101 (frame 360).
+  The GE stood in vertex data, called from inside the vertices of the frame's clear. libgu's `sceGuClear` takes its
+  memory from libgu's own `sceGuGetMemory`, which moves the list's stall address at once, also while the port holds the
+  kicks. The list words were still in the CPU's cache, so the GE read what the previous frame had left there: mostly
+  the same words, until the scene changed. `list_mem` had replaced the call in the port's code only. Now `ge_clear`
+  (renderer_state.inl) writes the same strips without the early release; `sceGuClear` and `sceGuGetMemory` are no longer
+  linked. PPSSPP: 6 of 6 pictures byte-identical. PSP: three r100 runs and room jumps r101/r100/r103 without a GE timeout. Other unexplained GE hangs may have had this
+  cause.
+- **Spikes at Leon's elbows (PSP only).** Bone matrices called from eDRAM are loaded while the GE still skins the draw before
+  them. NOPs between a draw and the next matrices: 0 = spike, 4, 8 and 16 = clean (8 of 8 pictures each for 8 and 16). NOPs after the
+  matrices do not help. From main RAM the slower read hides it. `BONE_GAP` 16 in skin_packets.h; draws outside the
+  packets read their bones from RAM. Bones in eDRAM: village 34.0 ms against 34.7 ms from RAM.
+- **Character shadows are on by default** (`charshadow.txt` "0": off). PSP: village 34.6 against 33.9 ms, tower r227 39.5
+  against 38.7 ms.
+- **Shorter PSP runs.** Scripted runs skip the opening radio call in r101; `AT=330 END=720` of `spot.sh` takes about 40 s
+  instead of 100. END must be a multiple of 120.
+- `usbhostfs_pc` on the Mac crashes in libusb (`darwin_reenumerate_device`) now and then: "PSP does not answer" can
+  mean that. Run it in a loop.
+
+### 2026-12-22, night: garbled inventory and HUD, missing Ganado bodies (GitHub issue 1, PSP-3000 and Go)
+
+Both logs from the issue: the C heap was full (12.5 of 12.8 MB), first line `dvd: GE sidecar read failed (17408 bytes, out of memory)`.
+A start from the menu left under 1 MB of partition memory, so three 1 MB ARAM pages went into the C heap (`aram_get`), next to the draw
+caches, whose budget (`DL_CACHE_BUDGET`, 11 MB) counts on the whole heap. Then:
+- T8 / T4 textures have their palette in the sidecar. Without memory for it `tex_bind_native` drew the block as DXT1: noise (inventory
+  background, health dial, Leon's hair colour). `t4_find` also remembered the miss, so it stayed until the next room.
+- Models without memory for their sidecar entry were marked bad: Ganados with only hands, no gun in the hand.
+
+Fix: `glue_ge_find` tells "no memory" from "no entry" (`glue_ge_no_memory`). Such a miss is not remembered and the texture is not drawn.
+`glue_gx_out_of_memory` asks for the draw caches to be emptied after the frame, the way a room change does (log line
+`gx: C heap full, draw caches (N KB) emptied`). The request stays pending, the pause between two flushes grows from 1 s to 1 min. A first
+version dropped requests within 2 s of a flush: on the PSP the case, the gun and Leon's hair were missing in the menu. The memory cut below removes the usual trigger.
+
+Reproduce: `RE4_HEAP_KB` 7296 in heap_kb.h, `450 ROOM 101 -6416 0 -12026 0.68`, `900 Y 4`. PPSSPP without the fix: the same picture as in the
+issue; with it: clean.
+
+### 2026-12-22, night: invisible ground in r100 (user report, x 68781 z 3462)
+
+Full C heap again. The players' logs have rigid scenery models with `nrbad ... why -1` (np 48, 22, 17): the draw list's own `memalign`
+in mesh_build.inl failed. The model was marked bad and nothing asked for the cache flush (only a failed sidecar read did), so it stayed
+invisible until the next room. Every failed allocation while a model is built now calls `glue_gx_out_of_memory`: mesh_build.inl,
+mesh_cache.inl, model_geometry.inl, model_renderer.inl.
+
+Reproduce: let that `memalign` fail 60 times in r100 for rigid models with np >= 4; `450 ROOM 100 68781 -1685 3462 1.45`, `620 START 4`
+(skips the movie), `860 TP` to the same place. PPSSPP: 12,023 triangles without the calls, 19,194 with them. PSP-2000 with them:
+19,194 too, 29.9 fps (run ground).
+
+### 2026-12-22, night: "dammy" on the save screen (GitHub issue 1)
+
+The same full C heap. `CARDCreateAsync` (card.c) could not allocate the new save file (64 KB) and returned an I/O error. The game then
+shows its message "save failed", which on the PS2 disc is the placeholder "dammy" (etc/memcard.das; the PS2 has other error
+screens). The screen looks frozen (START changes nothing visible) and nothing was saved. Fix: `file_alloc` takes a partition block when the C heap is full, for new
+files and for loading save.bin.
+
+Reproduce: make `calloc` in `file_alloc` fail; `830 SAVE`, `960 A 4`, `1010 UP 4`, `1040 A 4`. PPSSPP without the fallback: the issue's
+picture; with it: "Save Successful", and the file loads after a restart. PSP-2000: saved the same way (run savefix). Open: a real write error (card full) still shows "dammy".
+
+### 2026-12-22, late: eDRAM layout, one-frame artifacts and freezes on the PSP, typewriter
+
+**eDRAM layout (4 MB).** Effect targets 344 -> 160 KB, textures 1,072 -> 960 KB (the 2D ring 448 -> 256), geometry 1,320 -> 1,616 KB. The
+contrast filter's half-size copies use the depth buffer's memory. Ground, clipped walls and occluder walls are in the eDRAM too
+(`vram_vertices`). PSP village: 36.4 -> 34.6 ms a frame (run wh0).
+
+**One-frame artifacts and freezes at a room's first scene (PSP only).** With the frame rate display on, GXCopyDisp opens a short list of its
+own while the GE still draws the frame's main list: 119 of 120 frames. `frame_begin` then moved geometry, patched draw lists and, after a
+room change, freed all draw lists under the drawing GE. Garbage for a frame, or the GE ran freed memory and the PSP froze (3 of 6
+runs; 7 of 7 clean after the fix, village 34.4 ms a frame, run wm0). Geometry now only moves with the GE idle, and the list flush waits for the GE. PPSSPP's GE is always done, it never showed there.
+The log line `lists begun with the GE busy` counts the case.
+
+**GE block transfers for geometry: removed.** At the list's start they hung the GE (run wi1): it runs past the stall address after a
+transfer, as already seen on 2026-12-21. `sceGuTexSync` does not hold back the commands that follow (`port/devtest/gelist`).
+
+**Media Engine memory to eDRAM** (`port/devtest/medma`, PSP-2000): the DMACplus channel moves 65,520 bytes in 138 us, 0 wrong words, to
+the lower and the upper 2 MB. The CPU reading 1 MB meanwhile takes 4.05 ms instead of 3.55 (to main memory: 6.08). A store by the ME
+into the eDRAM does not arrive. Next use: the bone palettes, 100-210 KB of GE reads a village frame.
+
+**Save screen.** `CardID::save` read the curve's key count as its big-endian low byte (always 0): the entry was not typed, no typing sounds.
+
+### 2026-12-22, night: memory (start from the PSP's menu), etc/core.das overran its buffer, geometry in eDRAM
+
+**Not enough memory from the menu.** A start from the PSP's menu leaves 51,857 KB; after a psplink reset it is 55,953 KB, which hid
+the problem in every device run. The game asked for 53,940 KB. It now asks for 46,305 KB:
+
+| Cut | KB | How |
+|---|---|---|
+| room read buffer | 6,016 | the room file is read straight into its own allocation (`read.cpp` readRoomInPlace) |
+| memory card buffer | 896 | held one 82 KB file in 1 MB |
+| exception tables | 437 | `-fno-asynchronous-unwind-tables -fno-exceptions` |
+| `etc/core.das` buffer | 256 | 2,304 KB, see below |
+
+**`etc/core.das` was larger than its buffer.** 3,830 KB in 2,560 KB: the game logs `CORE_DATA IS TOO LARGE` and goes on, so the end of
+the file was overwritten by the memory card file, the command lists and each room. Now `glue_fatal`. A build from this day on
+needs newly converted data; with older data it stops with that message.
+
+**Palettes instead of 32-bit texels.** The converter wrote the PS2's soft-alpha textures (4 or 8 bit with a palette) as RGBA8.
+`ps2swap.pal_block` keeps up to 256 colours as CLUT + swizzled T8 / T4 (TPL formats 7 and 10, `tex_bind_palette`). Every texture
+of core, r100, r101, r103, r205, r208 and r31c decodes to the same pixels as before. Not for `em/` (conv.tpl halves those).
+
+**`conv.py --strip` is on in ps2build.sh.** Together with the palettes: core.das 4,047 -> 2,411 KB, r101 5,580 -> 2,912, r31c 6,228 -> 3,503,
+r103 3,916 -> 2,015, r208 3,899 -> 1,833, r100 4,756 -> 2,132, r205 4,293 -> 1,798 (bytes / 1000). Game heap peak in the village 11,898 -> 9,829 KB.
+
+PSP, village with enemies, only the memory of a menu start (`HOLD=1 spot.sh`, `port/devtest/holdmem`): runs, 3,456 KB free. Not
+done: a full conversion with these settings, the heap peak of every room, then smaller heaps (game heap 15.2 MB, C heap 12.8 MB).
+
+**Geometry in eDRAM** (`gx/geometry_residency.inl`): what was drawn lately is copied to the upper 2 MB, at most 16 KB a frame while the
+GE is idle. Vertices per village frame on the PSP: 686-794 KB from eDRAM, 325-414 KB still over the shared bus. PSP: RENDER SETUP 17.1 -> 15.3 ms, 25.9 -> 27.3 fps
+(with the fogged cells left out, below).
+
+**The PSP froze between test runs.** `spot.sh` reset psplink while the game and the Media Engine were still running. The script
+command `QUIT` (io.c) now lets the game leave by itself first; five runs in a row ended cleanly.
+
+### 2026-12-22, evening: character shape shadows, movies that are needed, r11f
+
+**Character shadows** (`gx/character_shadows.inl`, `shadow.cpp` CharacterShadowTrans; `charshadow.txt` "1 N", off by default until the
+PSP numbers of the last version are in). No room is named in the code.
+- Light: the room's own Id 4 light. The PS2 data keeps the GameCube's shadow lights in 145 of 165 rooms (142 as kind 5, "foot blob";
+  r120 r229 r531 only other kinds). None: r10b r10e r215 r224 r22b r313 r314 r322 r323 r324 r328 r330 r333 r515 r51a r51d r51f r532-r534.
+  Corrects older notes that say the PS2 has no shadow light.
+- Strength: 0.72 x Col.r. Measured on r100c00.sfd: the blinds keep 35 % of their brightness in the shadow.
+- r100 blinds scene: the shape falls on the blinds as on the PS2, but only with a test light (`shadowlight.txt` "-86000 2700 -36500"). The
+  room's own light points down at the floor. The GameCube's light for the scene is not on the PS2 disc.
+- First design (one map per character, scenery chosen and clipped again for each): PSP village fight, frames 960-1440: 26.0 / 25.2 fps off
+  (two runs), 21.4 to 22.7 on. Tower r227 fight (frames 1200-1320) 22.7 to 19.2 fps.
+- Now: one map for all characters under the same light. While the scenery is drawn, the GE commands of the parts inside the volume are
+  noted; after each run of models they run again with the map as texture. Nothing is chosen, culled or clipped twice, and the depth is
+  the same. Village: 12 model setups a frame instead of 45. PSP, tower fight: 20.9 fps against 19.8 (first design) and 22.7 (off);
+  render setup +0.8 ms (was +3.1). One run each, and the fights differ. That run still used the full character meshes.
+- Shadow meshes (`port/tools/shadowmesh.py`, a step of ps2build.sh, 17 s, 4.6 MB): one mesh per character model, its parts welded and
+  simplified (Leon about 4000 to 700 triangles, a villager 1200 to 370). Large models keep 80 % of their outline. Bone blends at joints
+  take a neighbour's matrix, but only within 90 mm of the border: merging by area had cut off the forearms.
+- Soft edges: the map is averaged to half its size (four blended copies). The whole soft map must be filled, because scenery beside the
+  map reads it too: leftovers in VRAM made black floor pieces in r208.
+- Later the same day, less work again: a box test before the exact one; each character has its own volume, so scenery between two characters
+  is not drawn again (village 13.7 to 10.8 models a frame); the shading is limited to the part of the screen the volumes cover;
+  characters whose volume is off the screen are not cast; models too small for a shadow mesh (eyes, fingers) cast nothing.
+  Pictures: r100 identical, r101 at most 60 pixels different.
+- In the village the shape is fainter than the round blob it replaces and hard to read as a person. The map itself is right (drawn on the
+  screen as a test: whole bodies, small meshes the same as the full models). The room's light stands about 57 degrees high and behind the
+  camera there, so the shadow is short and lies behind the legs. Strength still to be decided.
+- Checked in PPSSPP: r100, r101, r208, r227, r305, no errors. **Not on the PSP yet:** shadow meshes and soft edges.
+- Not done: weapons and helmets cast nothing; characters behind walls still cost; characters under different lights, or more than 9 m
+  apart, keep the foot blob.
+- psplink: after a reset the old game's memory is in use for a moment, and the boot stub says "memory too small". spot.sh waits 4 s now.
+
+**Fog**: the same solid fog for everything (r101, 2026-12-22, PPSSPP only)
+- Characters and objects past the solid fog were still drawn: the test in trans.cpp runs while the fog is off (GXSetFog 0 after the scene)
+  and got "no fog". glue_fog_solid now returns the last scene's value, and the test also runs in rooms without occlusion.
+- Effects that test depth but do not write it (pictures on house walls, smoke, fire) used the game's weak fog and floated in front of fogged
+  houses. Now every depth-tested draw has the fog that ends at the draw distance (apply_state_slow, ge_imm).
+
+- Scenery cells (cliptab.py) past the solid fog are left out: large parts that start near the camera and reach into the fog were drawn whole.
+  Clipped parts: one more plane in nr_cell_class. Other large parts: nr_occl_cells, when a quarter or more of the part is fogged (cells are
+  triangle lists, the whole part is mostly strips). r101 frame 1284: 23,706 to 21,011 triangles; r103: 13,878 to 12,662. Pictures the same.
+  Not on the PSP yet. Far detail levels have no cells: an estimated 3,800 more fogged triangles in that r101 frame.
+- Why it should count twice on the PSP: the GE's reads from main RAM make the CPU's cache misses 2 to 3 times as dear (docs/performance.md, r208).
+
+**Movies**: only what the game starts is converted. r221s00, r332s30, r332s40, r332s41 are never started (no name in the code) and are left
+out; the six "...c" movies (rest of a scene after a skip) are in. r100c00, r213c00, r21dc00, r226c00, r228c10 and r229_ev2 run in the engine.
+The PS2's event files hold camera, subtitles and end only, no character animation, so the other scenes stay movies.
+
+**r11f**: a hit button skipped to the engine's empty scene because `EvtMovieOpenRest` was missing; now r11fs00c plays. PSP: both paths pass.
+The decoder stall below came only from psplink's scrshot during a movie. Never take one while a movie plays.
+
+**Boss arenas**, PSP: r119, r11e, r109, r224 all 29.9 fps (23743 / 11160 / 5285 / 16874 triangles).
+
+### 2026-12-22: lake water, movie quality, cost of the near pass, the movie decoder hangs in r11f
+
+- Water (effect id 08): one sheet with a repeating texture, cut to the screen (`ge_imm_sheet`), instead of up to 730 quads a layer.
+  The GE dropped the quads that reach far off screen, so only the lake bed was visible. PSP: 29.5 to 29.9 fps at the lake.
+- Near pass (walls between 0.1 and 0.4 m), r102 well on the PSP, on / off twice each (nearoff.txt): +0.24 ms CPU, +0.21 ms GE. The
+  commit message of c96579e says 4 m; 0.4 m is right.
+- Movies: crf 16 with weaker deblocking in avconv.py. r100s03 2.9 -> 10.1 MB, r120s99 4.4 -> 11.2 MB, r333s20 13.4 -> 33.6 MB. Not run
+  on the PSP: decoder load and memory stick rate are open.
+- r11f (`ROOM 11f 39000 -8000 -46500 3.14` starts the scene): on the PSP the decoder stopped in `sceMpegAvcDecode` at picture 257
+  (mov.c step 3). PPSSPP plays it to the end. That run took psplink screenshots during the movie. Three runs without
+  screenshots passed picture 1198 without a stall (the logs end before the movie does). The movrun.sh runs of the opening also took
+  screenshots, so psplink's scrshot may cause the stall: not proven. Next: the same scene with and without scrshot, to its end.
+
 ### 2026-12-22: characters, effects, fog and near walls against the PS2; bosses; movie safeguard
 
 Data must be converted again for Leon's textures, the window effect and the missing models.
@@ -41,9 +221,9 @@ Data must be converted again for Leon's textures, the window effect and the miss
   glow filter behind them (esp46, a screen copy) is off.
 - The house window was not drawn: the PS2 starts effect set 9 for window type 0 (emwindow.cpp).
 - Dog, bear traps and the medallion's popup are back (missing models and records in the conversion).
-- Fog: solid at the draw distance and fitted to the PS2 curve between 4 m and there, so nothing is cut off in plain view.
-- Holes in walls close to the camera (the well in r102): the world's near plane is 4 m. Scenery that reaches the zone between 1 m
-  and 4 m is drawn a second time with a nearer projection, as the characters already were (`nr_near_reach`).
+- Fog: solid at the draw distance and fitted to the PS2 curve between 0.4 m and there, so nothing is cut off in plain view.
+- Holes in walls close to the camera (the well in r102): the world's near plane is 0.4 m (16-bit depth). Scenery that reaches the zone between
+  0.1 m and 0.4 m is drawn a second time with a nearer projection, as the characters already were (`nr_near_reach`).
 - Bosses: while one is alive the draw limit and its fog wall go away (game.cpp `bossAliveUpdate`, render_options.inl `boss_limit`,
   3 % a frame in both directions); the haze is fitted up to 250 m, compared with the PS2 at the lake.
 - Movies: once in five runs the firmware's decoder stopped at a picture without an error. After 3 s the movie is given up and the

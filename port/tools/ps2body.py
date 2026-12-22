@@ -1134,6 +1134,7 @@ class Ps2Disc:
         self.files = {p: (0, len(self.afs.get(n))) for p, n in self.map.items()}
 
     def file(self, path):
+        ps2swap.PALETTED[0] = not path.startswith("em/") or path.startswith("em/pl")
         if path == "etc/core.das":
             return core_file(self.map[path])
         if path.endswith(".tpl"):

@@ -25,7 +25,13 @@ static struct {
 static int sun_rec_n, sun_done_frame = -1;
 static u32 sun_frames, sun_casters, sun_receivers;
 
-static inline int sun_now(void) { return sun_shadow_on == 3 ? !((stat_frames / 30) & 1) : sun_shadow_on; }
+static inline int sun_now(void)
+{
+    if (EFFECT_MAP_BYTES < SUN_MAP * SUN_MAP * 4u) {
+        return 0; /* no video memory for its map (renderer_state.inl) */
+    }
+    return sun_shadow_on == 3 ? !((stat_frames / 30) & 1) : sun_shadow_on;
+}
 static void sun_shadow_record(NrMesh *m, const f32 pm[3][4], const f32 mv[3][4])
 {
     if (!sun_now() || !m || m->skin || sun_rec_n >= SUN_REC || projection_type != 0) {
@@ -107,7 +113,7 @@ static void sun_shadow_pass(void)
     imm_batch_flush();
     f32 U[3], V[3], u0, v0;
     sun_basis(U, V, &u0, &v0);
-    u32 tgt = RE4_FB_END + EFB_COPY_BYTES; /* VT_BASE moved past it (texture_binding.inl) */
+    u32 tgt = RE4_FB_END; /* needs EFFECT_MAP_BYTES of 256 KB (sun_now) */
 
     /* 1. casters into the target */
     sceGuDrawBufferList(GU_PSM_8888, (void *)tgt, SUN_MAP);

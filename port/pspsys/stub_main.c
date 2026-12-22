@@ -8,8 +8,6 @@
 #include <pspdisplay.h>
 #include <pspctrl.h>
 #include <psppower.h>
-#include <psploadexec_kernel.h>
-#include <systemctrl.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -107,29 +105,6 @@ static void stop(const char *what)
     sceKernelExitGame();
 }
 
-#ifndef RELAUNCH_FILE
-#define RELAUNCH_FILE "%sEBOOT.PBP", root
-#endif
-/* Started from the PSP's menu, the firmware keeps 4 MB (partition 11) and the custom firmware gives the game 51 MB. A
- * program started by another program does not have that partition: 55 MB. So the stub starts itself once more. The
- * second argument marks that second start. Returns only if it did not work (older custom firmware without the call). */
-static void relaunch(void)
-{
-    static char args[192];
-    char file[160];
-    snprintf(file, sizeof file, RELAUNCH_FILE);
-    int n = snprintf(args, sizeof args - 8, "%s", file) + 1;
-    strcpy(args + n, "again");
-    struct SceKernelLoadExecVSHParam p;
-    memset(&p, 0, sizeof p);
-    p.size = sizeof p;
-    p.args = n + 6;
-    p.argp = args;
-    p.key = "game";
-    say(0, "starting again for more memory\n");
-    say(0, "start again = %08x\n", (unsigned)sctrlKernelLoadExecVSHMs2(file, &p));
-}
-
 int main(int argc, char **argv)
 {
     pspDebugScreenInit();
@@ -170,9 +145,6 @@ int main(int argc, char **argv)
         scePowerGetBusClockFrequency());
     pspDebugScreenPrintf(" RE4 PSP boot, free %u KB, need %u KB\n", freekb, need);
 
-    if (freekb < need && freekb > 32 * 1024 && argc < 2) {
-        relaunch();
-    }
     if (freekb < need || maxkb < IMAGE_KB + 256) {
         say(0, "memory too small\n");
         pspDebugScreenSetTextColor(0x0000FFFF);

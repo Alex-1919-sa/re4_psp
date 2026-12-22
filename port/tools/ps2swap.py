@@ -513,6 +513,31 @@ def quantize_rgba(img, k=16):
     return pal, [where[tuple(q)] for q in img]
 
 
+PALETTED = [False]       # soft-alpha textures keep the PS2's palette (pal_block); off for em/, whose textures conv.tpl halves
+FMT_PAL8, FMT_PAL4 = 7, 10   # TPL formats GX does not use (port/glue/gx/texture_binding.inl tex_bind_palette)
+
+
+def pal_block(img, w, h):
+    """RGBA texels -> (format, CLUT 8888 + swizzled T8 / T4 texels), the same pixels as RGBA8 in a quarter or an eighth of
+    the memory; None when there are more than 256 colours, the GE cannot swizzle the size, or RGBA8 is not larger."""
+    import texconv
+    if w & (w - 1) or h & (h - 1) or w < 16 or h < 8:
+        return None
+    cols = sorted({tuple(q) for q in img})
+    at = {c: i for i, c in enumerate(cols)}
+    if len(cols) <= 16 and w >= 32:
+        n, fmt, row = 16, FMT_PAL4, w // 2
+        lin = bytes(at[tuple(img[k])] | at[tuple(img[k + 1])] << 4 for k in range(0, w * h, 2))
+    elif len(cols) <= 256:
+        n, fmt, row, lin = 256, FMT_PAL8, w, bytes(at[tuple(q)] for q in img)
+    else:
+        return None
+    if 4 * n + len(lin) >= 4 * w * h:
+        return None
+    clut = b"".join(bytes(c) for c in cols + [(0, 0, 0, 0)] * (n - len(cols)))
+    return fmt, clut + bytes(texconv._swizzle(lin, row, h))
+
+
 KEEP_T8 = [False]        # ss_term.dat (the codec screen), core.dat (soft glows: the codec's backdrop, lamp halos): 256-colour
                          # pictures also go into T8 (16 colours or DXT1 drew their gradients as rings)
 T8 = {}                  # valid CMPR bytes -> (256 x 8888 palette, swizzled T8 texels): for the sidecar
@@ -574,8 +599,8 @@ def gc_tpl(d, gc=None, masks=frozenset(), texs=None, soft_t4=False, cap=None, tr
         elif soft and w * h <= SOFT_MAX and w % 4 == 0 and h % 4 == 0:
             # 2026-12-05: soft alpha (light glows, torch flames, PS2 alpha in the colour texture): GX RGBA8 -> GE 8888.
             # CMPR keeps 1 bit of alpha: effect flames and glows (core.dat EFF) drew jagged / hard-edged
-            fmt = 6
-            blob = bytes(c for ty in range(0, h, 4) for tx in range(0, w, 4)
+            fmt, blob = (PALETTED[0] and pal_block(img, w, h)) or (6, None)
+            blob = blob or bytes(c for ty in range(0, h, 4) for tx in range(0, w, 4)
                          for half in ((3, 0), (1, 2)) for t in range(16)
                          for c in (img[(ty + (t >> 2)) * w + tx + (t & 3)][half[0]], img[(ty + (t >> 2)) * w + tx + (t & 3)][half[1]]))
             STATS["soft"] = STATS.get("soft", 0) + 1

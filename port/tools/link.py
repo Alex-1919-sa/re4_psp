@@ -34,7 +34,7 @@ PROFILE_OBJECTS = {profile_objects}
 ifneq ($(strip $(PROFILE_OBJECTS)),)
 $(PROFILE_OBJECTS): CFLAGS += -finstrument-functions
 endif
-LIBS = -lpspsascore -lpspmpeg -lpspatrac3 -lpspaudio -lpspgum -lpspgu -lpsppower -lme-mist -lme-core -lme-core-lib -lme-core-mapper -lpspkubridge -lstdc++ -lz -lm
+LIBS = -lpspsascore -lpspdmac -lpspmpeg -lpspatrac3 -lpspaudio -lpspgum -lpspgu -lpsppower -lme-mist -lme-core -lme-core-lib -lme-core-mapper -lpspkubridge -lstdc++ -lz -lm
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = Resident Evil 4 (PSP port)
 PSPSDK = $(shell psp-config --pspsdk-path)
@@ -49,8 +49,8 @@ OBJS = stub_main.o
 BUILD_PRX = 1
 PSP_FW_VERSION = 661
 PSP_LARGE_MEMORY = 1
-CFLAGS = -O2 -G0 -Wall
-LIBS = -lpspsystemctrl_user -lpsppower
+CFLAGS = -O2 -G0 -Wall -fno-asynchronous-unwind-tables
+LIBS = -lpsppower
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = Resident Evil 4 (PSP port)
 PSPSDK = $(shell psp-config --pspsdk-path)

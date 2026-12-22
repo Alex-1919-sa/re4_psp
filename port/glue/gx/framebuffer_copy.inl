@@ -223,7 +223,7 @@ static int copy_make(const void *dst)
  * one only when the values change. 0: not done */
 /* filter00's contrast and glow, soft like the GC (user 2026-12-20: "textures too contrasty, make it softer"). GX takes both
  * terms from a half-size copy of the frame: they add low-frequency light and leave the texture detail alone. Here: the
- * frame filtered down into a 240 x 136 8888 copy (the sun-shadow target's VRAM: that pass is over at the frame end),
+ * frame filtered down into a 240 x 136 8888 copy (in the depth buffer's memory),
  * the curve applied per channel at that size into a second copy (CLUT), which is added back stretched with bilinear
  * filtering in one pass. curve(c) = k (c - bias)+ + g (c - power)+. The old pass applied the curve to the full-resolution frame. */
 static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
@@ -250,7 +250,9 @@ static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
         sceKernelDcacheWritebackRange(curve[cur], sizeof curve[cur]);
     }
     imm_batch_flush();
-    u32 tgt = RE4_FB_END + EFB_COPY_BYTES; /* SUN_MAP_BYTES: two 256 x 136 x 4 copies fit */
+    /* the depth buffer's memory: the scene is drawn, nothing after it tests depth (gedump counts what does). Two
+     * 256 x 136 x 4 copies fit exactly */
+    u32 tgt = RE4_FB_DEPTH;
     enum { CW = SCR_W / 2, CH = SCR_H / 2 };
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_BLEND);
@@ -464,9 +466,7 @@ void GXCopyTex(void *dst, u8 clear)
             sceGuEnable(GU_SCISSOR_TEST);
             sceGuScissor(x0, y0, x1, y1);
             sceGuPixelMask(0);
-            sceGuClearColor(clear_color);
-            sceGuClearDepth(clear_depth);
-            sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_FAST_CLEAR_BIT);
+            ge_clear(clear_color, clear_depth, GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
             vp_dirty = 1; /* the game's scissor back at the next draw */
         }
     }

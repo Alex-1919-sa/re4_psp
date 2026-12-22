@@ -34,6 +34,7 @@ typedef struct {
  * outside one plane -> dropped, crossing -> clipped into out[] (new vertices, vs bytes each, at most out_cap) */
 typedef struct {
     const u8 *vb;
+    const void *ge_vb; /* where the GE reads vb: there or a copy in eDRAM */
     const u16 *ix;
     u32 ni, nv;
     s32 vs, po, col, nrm;

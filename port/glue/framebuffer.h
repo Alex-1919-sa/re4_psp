@@ -24,4 +24,15 @@
 #define RE4_FB_DEPTH (RE4_FB_BYTES * 2u)
 #define RE4_FB_END (RE4_FB_DEPTH + RE4_FB_STRIDE * RE4_FB_HEIGHT * 2u)
 typedef char Re4FramebufferFits[RE4_FB_END < 0x200000u ? 1 : -1];
+/* A vertex buffer the GE reads from eDRAM once it is drawn regularly (gx/geometry_residency.inl). Zero = in main RAM */
+typedef struct {
+    const void *ram;
+    u32 size, vram;
+    u8 seen, wanted;
+} VramVertices;
+/* where the GE reads it now; asks for a place in eDRAM */
+const void *vram_vertices(VramVertices *v, const void *ram, u32 size);
+/* n of them no longer exist (the GE must not be reading) */
+void vram_vertices_forget(VramVertices *v, u32 n);
+
 #endif

@@ -47,6 +47,9 @@ enum { GE_ZW = 1, GE_FOG = 2, GE_CULL = 4, GE_NOCOL = 8, GE_NT = 16, GE_CAP = 32
 
 /* n vertices to fill (never NULL: a dropped draw gets scratch memory). tex / mask: GXTexObj (GXInitTexObj*), or 0. */
 GeVtx *ge_imm(const GeMode *m, int prim, int n, const void *tex, const void *mask);
+/* a flat sheet much larger than the screen (water, fog): corners q[0..3] in view space with uv; uv past 0..1 repeats the
+ * texture. Cut to the visible screen and into depth steps here: the GE drops triangles that reach far off screen. 0: not drawn, the texture cannot repeat (size not a power of two). */
+int ge_imm_sheet(const GeMode *m, const GeVtx *q, const void *tex);
 void ge_imm_flush(void);
 /* GXLoadTlut for a CI texture of the next ge_imm (slot 0 colour, 1 mask): flushes the batch only when it changes */
 void ge_imm_tlut(const void *tlut, int slot);

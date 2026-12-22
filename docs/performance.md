@@ -849,8 +849,8 @@ Findings:
    any colour / normal tolerance gives at most -7 % indices. The meshes are fragmented (1.25 vertices a triangle), so the
    greedy stripifier ends a strip after ~3 triangles. Welding is not the lever.
 
-Not tested: whether vertices read from eDRAM are cheaper for the CPU than from main RAM (the geometry arena holds 907 of
-1,320 KB and takes only unindexed streams); a run with fewer vertices and the same CPU work (far level forced, `meshlvl.txt`).
+Vertices from eDRAM (2026-12-22, `gx/geometry_residency.inl`): they are cheaper for the CPU: RENDER SETUP 16.9 -> 15.3 ms in the village.
+Not tested: a run with fewer vertices and the same CPU work (far level forced, `meshlvl.txt`).
 
 Levers this points to, none built: fewer GE vertices a frame (what breaks the PS2 strips in the converter: the 70 % near
 decimation, the 2 m clip cells, the guard split; the PS2 source strips are ~8 triangles = ~1.5 indices a triangle); skinned

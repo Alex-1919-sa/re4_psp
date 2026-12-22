@@ -4,6 +4,7 @@
  * by the PSP only). One virtual card in slot A. was the system's save data utility; the PSP refused the call (80110388)
  * while the game showed "Save Successful". */
 #include <pspiofilemgr.h>
+#include <pspsysmem.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -37,8 +38,37 @@ typedef struct {
 } FileInfo; /* CardFileInfo */
 
 static Ent dir[NFILES];
-static u8 *fdata[NFILES]; /* the contents of each used card file */
+static u8 *fdata[NFILES];     /* the contents of each used card file */
+static SceUID fblock[NFILES]; /* its partition block, 0 = from the C heap */
 static int loaded, dirty, last_result;
+
+static void file_free(int i)
+{
+    if (fblock[i]) {
+        sceKernelFreePartitionMemory(fblock[i]);
+    } else {
+        free(fdata[i]);
+    }
+    fdata[i] = 0;
+    fblock[i] = 0;
+}
+/* zeroed. The draw caches can fill the C heap; saving failed then, with the PS2's blank error text ("dammy") on the screen */
+static int file_alloc(int i, u32 size)
+{
+    file_free(i);
+    if ((fdata[i] = calloc(1, size))) {
+        return 1;
+    }
+    SceUID id = sceKernelAllocPartitionMemory(2, "re4_save", PSP_SMEM_High, size, NULL);
+    if (id < 0) {
+        glue_log("card: no memory for a file of %u bytes\n", (unsigned)size);
+        return 0;
+    }
+    fblock[i] = id;
+    fdata[i] = sceKernelGetBlockHeadAddr(id);
+    memset(fdata[i], 0, size);
+    return 1;
+}
 
 static void save_path(char *p, int n, const char *name) { snprintf(p, n, "%s%s", glue_root, name); }
 
@@ -89,15 +119,14 @@ static int card_read(const char *name)
         if (!dir[i].used) {
             continue;
         }
-        ok = dir[i].length <= BLOCKS * SECTOR && (fdata[i] = malloc(dir[i].length)) &&
+        ok = dir[i].length <= BLOCKS * SECTOR && file_alloc(i, dir[i].length) &&
              sceIoRead(f, fdata[i], dir[i].length) == (int)dir[i].length;
     }
     sceIoClose(f);
     glue_log("card: %s %s\n", p, ok ? "loaded" : "is damaged");
     if (!ok) {
         for (int i = 0; i < NFILES; i++) {
-            free(fdata[i]);
-            fdata[i] = 0;
+            file_free(i);
         }
         memset(dir, 0, sizeof dir);
     }
@@ -213,8 +242,7 @@ s32 CARDCreateAsync(s32 chan, const char *name, u32 size, void *fi, void *cb)
     *(u32 *)(dir[i].stat + 0x20) = size;
     /* commentAddr: unset until CARDSetStatus (the game tests it) */
     *(u32 *)(dir[i].stat + 0x38) = 0xFFFFFFFF;
-    free(fdata[i]);
-    if (!(fdata[i] = calloc(1, size))) {
+    if (!file_alloc(i, size)) {
         dir[i].used = 0;
         return done(IOERROR, cb, chan);
     }
@@ -235,8 +263,7 @@ s32 CARDDeleteAsync(s32 chan, const char *name, void *cb)
     if (i < 0) {
         return done(NOFILE, cb, chan);
     }
-    free(fdata[i]);
-    fdata[i] = 0;
+    file_free(i);
     dir[i].used = 0;
     dirty = 1;
     return done(card_flush(), cb, chan);
@@ -245,8 +272,7 @@ s32 CARDFormatAsync(s32 chan, void *cb)
 {
     dir_load();
     for (int i = 0; i < NFILES; i++) {
-        free(fdata[i]);
-        fdata[i] = 0;
+        file_free(i);
     }
     memset(dir, 0, sizeof dir);
     dirty = 1;

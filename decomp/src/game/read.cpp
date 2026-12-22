@@ -150,6 +150,44 @@ void decodeData()
     iTaskExit();
 }
 
+#if RE4_PSP
+// PSP: rooms ship decompressed (conv.py: "RAW\t<size>\n", the body at +0x20). The archive is read straight into its
+// pG->pRoom allocation and moved over the tag; a read buffer of its own held 5.9 MB for the whole game.
+#define ROOM_RAW_TAG 0x20
+extern "C" void glue_fatal(const char*, ...);
+static void readRoomInPlace(const char* name)
+{
+    DVDFileInfo info;
+    u32 head[16] __attribute__((aligned(32)));
+    u32 body;
+    u32 used;
+    u32 size;
+    int req;
+
+    if (!DVDOpen(name, &info) || DVDReadPrio(&info, head, sizeof(head), 0, 2) != (int) sizeof(head)) {
+        glue_fatal("Room file %s: cannot read the header\n", name);
+    }
+    DVDClose(&info);
+    body = head[9];
+    pG->pRoom = MEM_ALLOC(ROOM_ARC_SIZE, 1, 0xD);
+    used = (u32) pG->pRoom - (u32) pG->pStFnt;
+    Mem_free(pG->pRoom);
+    size = body < ROOM_ARC_SIZE - used ? ROOM_ARC_SIZE - used : body;
+    pG->pRoom = MEM_ALLOC(size, 1, 0xD);
+    if (pG->pRoom == NULL) {
+        glue_fatal("Room file %s: no memory for %u bytes\n", name, (unsigned) size);
+    }
+    req = DVD_READ_N(name, (void*) ((u32) pG->pRoom + body), 0, 0, 0, 0x8120);   // filled downwards from here
+    while (Dvd.ReadCheck(req, 0, 0, &in_data_addr) != 1) {
+        TaskSleep(1);
+    }
+    if (in_data_addr != (void*) pG->pRoom || memcmp(pG->pRoom, "RAW\t", 4) != 0) {
+        glue_fatal("Room file %s: read to %p, expected %p\n", name, in_data_addr, pG->pRoom);
+    }
+    memmove(pG->pRoom, (u8*) pG->pRoom + ROOM_RAW_TAG, body - ROOM_RAW_TAG);
+}
+#endif
+
 // Loads the current room's archive "stX/rNNN.das" (skipped when System_flg 0x02000000 says it is
 // already in memory), decompresses it on the iTask, and resolves the RTP (route points), MDT
 // (messages), OSD and EMI sub-files into pG.
@@ -164,6 +202,9 @@ void ReadAreaData()
     if (SysFlagChk(pG, SYS_DATA_READ)) {
         SysFlagOff(pG, SYS_DATA_READ);
     } else {
+#if RE4_PSP
+        readRoomInPlace(name);
+#else
         StopwatchStart();
 #line 147 "D:/Bio4/Prog/read.cpp"
         req = DVD_READ_N(name, (void*) ((u32) MemGetHeapEndAddr(MemGetCurrentHeap()) - READ_BUFF_OFS), 0, 0, 0, 0x8120);
@@ -185,6 +226,7 @@ void ReadAreaData()
             pLog->err(0, 0, "ReadAreaData(): DvdReadReqNAlloc error! R%03x", pG->room_id);
             return;
         }
+#endif
     }
     pG->Rtp = GetDataExt(pG->pRoom, "RTP", 0);
 #ifdef RE4_PSP
@@ -202,6 +244,16 @@ void CoreDataRead()
     DVD_READINFO info;
     int req;
 
+#if RE4_PSP
+    {   // PSP: a file larger than its buffer overwrote what lies behind it, with only the log line below (2026-12-22)
+        DVDFileInfo file;
+        u32 head[16] __attribute__((aligned(32)));
+        if (DVDOpen("etc/core.das", &file) && DVDReadPrio(&file, head, sizeof(head), 0, 2) == (int) sizeof(head) &&
+            head[9] > CORE_DATA_MAX) {
+            glue_fatal("etc/core.das is %u bytes, its buffer holds %u: convert the game data again\n", (unsigned) head[9], CORE_DATA_MAX);
+        }
+    }
+#endif
     pG->pCore = (ArcFile*) CORE_DATA_ADDR;
 #line 219 "D:/Bio4/Prog/read.cpp"
     req = DVD_READ(3, CORE_DATA_ADDR, 0, 0, 0, 0x8001);

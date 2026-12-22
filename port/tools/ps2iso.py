@@ -21,6 +21,8 @@ ISO = os.environ.get("RE4_PS2_ISO", os.path.join(os.path.dirname(ROOT), "Residen
 # The movies the game code opens by name. GC-only names point at PS2 ones in game code: demo0 -> demo1, adaend_c ->
 # adaend_m, ending -> r333s20 (the PS2 ending, 243 s), opening -> r120s99 (r120.cpp; an event movie, converted with those).
 GAME_MOVIES = ["r214_ev", "r229_ev", "r333_ev", "adaend_m", "demo1", "r333s20"]
+# Cutscenes on the disc that no game code starts: not converted, they would only take memory stick space.
+UNUSED_MOVIES = {"r221s00", "r332s30", "r332s40", "r332s41"}
 
 
 def find(path, iso=None):
@@ -118,10 +120,10 @@ def events(out):
 
 
 def event_movies(disc):
-    """movies of the main game's cutscenes (event.cpp EvtMovieOpen): one per evd. Not r5xx (Separate Ways), nor the ...c cuts no
-    game code of ours asks for."""
+    """movies of the main game's cutscenes (event.cpp EvtMovieOpen): one per evd, the ...c ones too (the rest of a scene after a
+    skip, EvtMovieOpenRest). Not r5xx (Separate Ways)."""
     names = [os.path.basename(p)[:-4] for p in disc.files if p.startswith("evd/")]
-    return sorted(n for n in names if "movie/%s.sfd" % n in disc.files and n[1] != "5" and not n.endswith("c"))
+    return sorted(n for n in names if "movie/%s.sfd" % n in disc.files and n[1] != "5" and n not in UNUSED_MOVIES)
 
 
 def main():

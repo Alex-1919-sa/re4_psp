@@ -214,6 +214,7 @@ int re4_mov_frame(void);
 void re4_mov_close(void);
 }
 static Event* evt_movie;
+static int evt_movie_start;   // event frame of the movie's first picture
 
 int EvtMovieOn()
 {
@@ -233,6 +234,27 @@ static void EvtMovieOpen(Event* e)
     EvtMovieClose();
     if (re4_mov_exists(e->Name) && re4_mov_open(e->Name)) {   // "event/evd/r300s00.evd": mov.c takes the base name
         evt_movie = e;
+        evt_movie_start = 0;
+    }
+}
+
+// The skip of an event with a cancel cut (a scene with a button prompt) stops at that cut. The PS2 disc has the rest of the
+// scene as a movie of its own, frame for frame: r11fs00.evd from cut 0x10 on is movie/r11fs00c.
+static void EvtMovieOpenRest(Event* e)
+{
+    char name[sizeof(e->Name) + 1];
+    char* dot;
+
+    EvtMovieClose();
+    strcpy(name, e->Name);
+    dot = strrchr(name, '.');
+    if (dot == 0) {
+        return;
+    }
+    strcpy(dot, "c");
+    if (re4_mov_exists(name) && re4_mov_open(name)) {
+        evt_movie = e;
+        evt_movie_start = e->NowTotalFrame;
     }
 }
 
@@ -246,7 +268,7 @@ static int EvtMovieSteps(Event* e)
         EvtMovieClose();
         return 1;
     }
-    int n = re4_mov_frame() + 1 - e->NowTotalFrame;
+    int n = evt_movie_start + re4_mov_frame() + 1 - e->NowTotalFrame;
     return n < 0 ? 0 : n > 4 ? 4 : n;
 }
 #endif
@@ -612,6 +634,11 @@ cancel_end:
     TimerMes = 0;
     DpfFlagOff(pG, DPF_MESSAGE);
     EvtMgr.EvtSndStrStop(key, 1, 1);
+#if RE4_PSP
+    if (FlgCkStatus(EvtStfEvtCancelCut)) {
+        EvtMovieOpenRest(this);
+    }
+#endif
     ExeFunc(3, 0);
     if (FlgCkStatus(EvtStfEvtCancelCut)) {
         FadeKill(FADE_NO_ROOM);
@@ -1416,11 +1443,6 @@ int Event::ExePacket_Str(Event* pEvt)
         no = pEvt->GetChangeNoStr();
         pEvt->SetChangeNoStr(0);
     }
-#if RE4_PSP
-    if (blk != 0 && evt_movie == pEvt) {
-        return 1;   // the movie's own sound; the PS2 disc has no such stream (the wait for it took 150 frames)
-    }
-#endif
     if (blk == 0) {
         EvtMgr.EvtSndStrPlay(key, 0, no, 0, 0.0f);
     } else if (!(pac->flag & 0x20000000)) {
@@ -3030,6 +3052,11 @@ void EventMgr::EvtSndStrPlay(const char* pName, int noTar, int noStr, int flag, 
     u32 id;
     int cnt;
 
+#if RE4_PSP
+    if (noTar != 0 && evt_movie != 0) {
+        return;   // the movie's own sound; the PS2 disc has no such stream (the wait for it took 150 frames)
+    }
+#endif
     if (GetEvt(pName, (void**) &evt) == 1) {
         id = 0;
         if (noStr == -1) {

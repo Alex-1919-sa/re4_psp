@@ -115,8 +115,8 @@ static int bound_mip_levels;
 /* Resident VRAM textures: CPU uploads once into a monotonic arena above depth.
  * Reset only after GE completion; persistent CALL lists contain no transfers. novram.txt: off. */
 /* the GXCopyTex target first (gx.c efb_copy_vram_offset): GE render targets stay in the low 2 MB */
-#define VT_BASE (RE4_FB_END + EFB_COPY_BYTES + SUN_MAP_BYTES)
-/* 4 MB eDRAM (PSP-2000+, edram4.prx loaded by the stub): textures grow by VRAM_TEX_EXTRA past 2 MB, geometry gets the
+#define VT_BASE (RE4_FB_END + EFFECT_MAP_BYTES)
+/* 4 MB eDRAM (PSP-2000+, edram4.prx loaded by the stub): textures get TEXTURE_BYTES, geometry gets the
  * rest */
 #define VT_SIZE vram_tex_arena_size
 #define NVT 1024
@@ -133,9 +133,6 @@ static void nr_flush(void);
 /* effect and 2D textures (immediate path): a ring of their own at the arena's end. The resident part is
  * full in the village, and full-screen effects textured from main RAM cost ~half the title's 39 ms GE time (device,
  * texprobe A/B). Entries used in the last two frames are never overwritten (the GE may still read them). */
-/* 192 KB thrashed with the restored effect sprites (device: 7 copies + 10 RAM-textured draws a frame, imm 3.5-5.7 ms);
- * resident peak 1068 of 1616 KB */
-#define VI_SIZE (448u * 1024u)
 static int vt_imm;
 static struct {
     const u8 *src;
@@ -282,6 +279,15 @@ static const u8 *vram_imm(const u8 *src, u32 size)
     vram_imm_copies++;
     return dst;
 }
+/* bytes of the 2D ring bound within the last 60 frames */
+static u32 vram_ring_live(void)
+{
+    u32 live = 0;
+    for (int i = 0; i < 64; i++) {
+        live += vi[i].src && vi[i].frame + 60 > stat_frames ? vi[i].size : 0;
+    }
+    return live;
+}
 /* native lists hold VRAM texture addresses */
 static void vram_tex_reset(void)
 {
@@ -289,7 +295,7 @@ static void vram_tex_reset(void)
     memset(vi, 0, sizeof vi);
     memset(flip_next, 0, sizeof flip_next);
     vram_imm_head = 0;
-    vram_tex_head = vram_geometry_head = 0;
+    vram_tex_head = 0;
     mip_reset();
     t4_reset();
     nr_flush();
@@ -302,25 +308,6 @@ static void vram_tex_forget(const u8 *src)
             vt[i].src = 0;
         }
     }
-}
-/* Extra Slim eDRAM is a separate immutable geometry arena. The lower 2 MB
- * retains framebuffer/depth/texture layout. A kernel helper enables capacity;
- * a 2 MB device simply retains the original RAM pointers. */
-static const void *vram_geometry(const void *src, u32 size)
-{
-    if ((u32)src >= 0x04000000u && (u32)src < 0x04400000u) {
-        return src;
-    }
-    u32 bytes = (size + 15) & ~15u;
-    if (!size || bytes > vram_geometry_capacity - vram_geometry_head) {
-        return src;
-    }
-    u8 *dst = (u8 *)(0x04000000u + vram_geometry_base + vram_geometry_head);
-    memcpy((void *)((u32)dst | 0x40000000u), src, size);
-    copy_bytes[1] += size; copy_count[1]++;
-    __asm__ volatile("sync" ::: "memory");
-    vram_geometry_head += bytes;
-    return dst;
 }
 static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
 {
@@ -392,6 +379,7 @@ typedef struct {
 static MipTex mip_tex[256]; /* 64 sets x 4 ways, LRU */
 static u32 tex_hash(const TexObj *t);
 int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size);
+extern int glue_ge_no_memory;
 static void mip_reset(void) { memset(mip_tex, 0, sizeof mip_tex); }
 static int mip_find(const TexObj *t, const u8 **vp)
 {
@@ -434,6 +422,8 @@ static int mip_find(const TexObj *t, const u8 **vp)
             /* the blob's address can come back for another texture */
             vram_tex_forget((const u8 *)(mb + 4));
             free_late(b);
+        } else if (glue_ge_no_memory) {
+            e->img = 0; /* look again at the next bind */
         }
     }
     e->used = ++tex_tick;
@@ -469,6 +459,7 @@ static void t4_reset(void)
 #define T4_OLD_PALETTES 16384
 static void *t4_old_palettes[T4_OLD_PALETTES];
 static int t4_old_palette_count;
+/* img 0 in the result: no memory for the palette now, do not draw the texture (its texels are not DXT1) */
 static const T4Tex *t4_find(const TexObj *t)
 {
     T4Tex *set = &t4_tex[((u32)t->img >> 5 ^ t->w * 7) % 64 * 4], *e = 0;
@@ -559,7 +550,7 @@ static const T4Tex *t4_find(const TexObj *t)
             free_late(b);
             b = 0;
         }
-        e->img = t->img;
+        e->img = !found && glue_ge_no_memory ? 0 : t->img;
         e->w = t->w;
         e->h = t->h;
         e->pal = b;
@@ -572,12 +563,31 @@ static const T4Tex *t4_find(const TexObj *t)
 }
 static u32 tex_census[16][2]; /* binds by psm, [1] = with mip levels (CLUT4/8 census; gx/model_renderer.inl logs it) */
 #define TEX_CENSUS(p, l) (tex_census[(p) & 15][(l) > 1]++)
+/* TPL formats 7 and 10 (GX does not use them; ps2swap.pal_block): a 256 or 16 colour 8888 CLUT, then swizzled T8 / T4
+ * texels. The PS2's own picture and palette: as RGBA8 it took four to eight times the memory. */
+static int tex_bind_palette(const TexObj *t)
+{
+    int t8 = t->fmt == 7, psm = t8 ? GU_PSM_T8 : GU_PSM_T4;
+    u32 clut_bytes = t8 ? 1024 : 64, texels = (u32)t->w * t->h;
+    clut_load(GU_PSM_8888, t8 ? 32 : 2, t->img);
+    ge_tex_mode(psm, 0, 1);
+    tex_img(0, t->w, t->h, t->w, vram_tex(t->img + clut_bytes, t8 ? texels : texels / 2));
+    bound_mip_levels = 1;
+    TEX_CENSUS(psm, 1);
+    return 1;
+}
 static int tex_bind_native(const TexObj *t)
 {
+    if (t->fmt == 7 || t->fmt == 10) {
+        return tex_bind_palette(t);
+    }
     if (t->fmt == 14 && t->lv <= 1 && t->w >= 32 && t->h >= 8 && !(t->w & (t->w - 1)) && !(t->h & (t->h - 1)) &&
         !(gx_dbg & 0x20000000)) {
         const T4Tex *e = t4_find(t);
         const void *pal = e->pal;
+        if (!e->img) {
+            return 0;
+        }
         if (pal && !e->nl) { /* CLUT and texels into VRAM together, as in the pair texture's T8 */
             const u8 *p = vram_tex(pal, 1024 + (u32)t->w * t->h);
             if (ge_clut != p) {
@@ -829,7 +839,7 @@ static int tex_bind_side(const TexObj *t)
             free(b);
             b = 0;
         }
-        e->img = t->img;
+        e->img = !b && glue_ge_no_memory ? 0 : t->img;
         e->w = t->w;
         e->h = t->h;
         e->fmt = t->fmt;
@@ -886,7 +896,7 @@ static int tex_bind_pair(const TexObj *t, const TexObj *m)
         } else {
             sceKernelDcacheWritebackRange(b, sz);
         }
-        e->img = t->img;
+        e->img = !b && glue_ge_no_memory ? 0 : t->img;
         e->mimg = m->img;
         e->blob = b;
     }

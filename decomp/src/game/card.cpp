@@ -3616,7 +3616,7 @@ void CardID::save(cCard* pCard)
 {
     ID_UNIT* u = IdSys.unitPtr(1, IDC_SSCRN_NEAR_0);
     HERMITE_1_PTR* h = u->curve[0];
-    int n = ((s8*) h)[3];
+    int n = h->nPoint;
     int i;
 
     if (pCard->getRno0() == 5) {

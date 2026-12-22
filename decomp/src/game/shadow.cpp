@@ -1747,3 +1747,272 @@ ShadowMng* GetCastShadowMngPtr(cModel* m)
     }
     return 0;
 }
+
+#ifdef __psp__
+// PSP port (2026-12-22): shape shadows of the characters. The PS2 discs' rooms keep the GameCube's shadow lights, but switched
+// to the foot shadow kind (5): blobs only. Here the same light, with the foot shadow's rules (mask, radius, direction, strength),
+// casts the character's shape instead; the GE part is port/glue/gx/character_shadows.inl.
+#define CHAR_SHADOW_MAX 6
+struct CharShadowMap {
+    f32 row[3][4];   // world -> shadow map (s q, t q, q)
+    f32 axis[4];     // world -> distance behind the first character along the light
+    f32 reach;
+    f32 size;        // mm across
+    int n;
+    int point;       // a point light
+    f32 bound[CHAR_SHADOW_MAX][3][2];   // each character's from, to in s, t and distance
+};
+#define CHAR_SHADOW_SIZE 9000.0f   // the map covers at most this much
+static CharShadowMap charShadowMap;
+static struct {
+    cModel* model;
+    f32 dark;
+} charShadow[CHAR_SHADOW_MAX];
+static u32 charShadowFrame;
+extern "C" int char_shadow_on;
+extern "C" int char_shadow_max;
+extern "C" f32 re4_char_shadow_light[3];
+f32 re4_char_shadow_light[3];
+extern "C" void nr_shadow_mesh(const void* d, const void* tpl, const void* atpl, const f32 pm[3][4], const void* pal);
+extern "C" void nr_shadow_shade(f32 dark);
+extern "C" int nr_shadow_visible(const f32 c[3], f32 r);
+extern int re4ScreenMatDone(cModel* m);   // trans.cpp
+
+// The foot shadow light that reaches `m`: direction, or position for a point light. 0: none.
+static cLight* charShadowLight(cModel* m, Vec* pos, Vec* dir, Vec* lpos, f32* dark)
+{
+    if (re4_char_shadow_light[0] != 0.0f || re4_char_shadow_light[2] != 0.0f) {
+        lpos->x = re4_char_shadow_light[0];
+        lpos->y = re4_char_shadow_light[1];
+        lpos->z = re4_char_shadow_light[2];
+        PSVECSubtract(pos, lpos, dir);
+        *dark = 0.9f;
+        return LightMgr.getActiveWork();
+    }
+    for (cLight* l = LightMgr.getActiveWork(); l != 0; l = LightMgr.getNext(l)) {
+        LIT04_MOVE_FREE* w = (LIT04_MOVE_FREE*) l->work;
+        if ((l->be_flag & 3) != 3 || l->Id != 4 || !(l->EnableMask & m->LightInfo.EnableMask)) {
+            continue;
+        }
+        if (StaFlagChk(pG, STA_BLACKOUT) && (l->Kind & 0x80)) {
+            continue;
+        }
+        l->getPos(lpos);
+        f32 rate = 1.0f;
+        if (l->Radius != 0.0f) {
+            f32 d = PSVECSquareDistance(pos, lpos) / (l->Radius * l->Radius);
+            if (d > 1.0f) {
+                continue;
+            }
+            rate = 1.0f - d * d;
+        }
+        if (l->Type == 0) {
+            PSVECSubtract(pos, lpos, dir);
+        } else {
+            Vec axis = {0.0f, 1.0f, 0.0f};
+            Mtx m1;
+            Mtx m2;
+            dir->x = 0.0f;
+            dir->y = -1.0f;
+            dir->z = 0.0f;
+            PSMTXRotRad(m1, 'x', (f32) w->Ang_x * 6.2831855f / 360.0f);
+            PSMTXRotAxisRad(m2, &axis, (f32) w->Ang_y * 6.2831855f / 360.0f);
+            PSMTXConcat(m2, m1, m1);
+            PSMTXMultVecSR(m1, dir, dir);
+        }
+        *dark = rate * (f32) l->Col.r / 255.0f * (f32) (255 - m->Shd_color) / 255.0f;
+        return l;
+    }
+    return 0;
+}
+
+// After the frame's models are registered (Trans): the nearest characters with a light, their matrices, and the bones of those off
+// the screen (their shadow may be on it).
+void CharacterShadowTrans()
+{
+    struct { cEm* em; f32 dist; } near[CHAR_SHADOW_MAX];
+    int n = 0;
+
+    CharShadowMap* c = &charShadowMap;
+    c->n = 0;
+    charShadowFrame = pG->Frame_cnt;
+    if (!char_shadow_on || DpfFlagChk(pG, DPF_SHADOW)) {
+        return;
+    }
+    for (cEm* em = EmMgr.getActiveWork(); em != 0; em = EmMgr.getNext(em)) {
+        if ((em->be_flag & 0x17) != 0x17 || em->pFsdTbl == 0 || em->Shd_color == 0xFF) {
+            continue;   // drawn models with a foot shadow
+        }
+        if (StaFlagChk(pG, STA_SUSPEND) && !(em->be_flag & 0x800)) {
+            continue;
+        }
+        int hide = em == pPL ? DPF_PL : em == pSUB ? DPF_SUBCHAR : DPF_EM;
+        if (DpfFlagChk(pG, hide)) {
+            continue;
+        }
+        Vec v;
+        PSMTXMultVec(pG->Camera.v_mat, &em->pList->world, &v);
+        if (v.z > 3000.0f || v.z < -15000.0f) {
+            continue;   // behind the camera by more than a shadow's length, or too far to see its shape
+        }
+        f32 d = PSVECSquareMag(&v);
+        if (n == CHAR_SHADOW_MAX && near[n - 1].dist <= d) {
+            continue;
+        }
+        n += n < CHAR_SHADOW_MAX;
+        int i = n - 1;
+        for (; i > 0 && near[i - 1].dist > d; i--) {
+            near[i] = near[i - 1];
+        }
+        near[i].em = em;
+        near[i].dist = d;
+    }
+    // The nearest one's light casts all the shadows in one map. shortcut: characters lit by another shadow light, and the
+    // second one under a point light, keep their foot blobs; one map per light when a room shows the need.
+    cLight* light = 0;
+    int point = 0;
+    Vec dir, side, up = {0.0f, 1.0f, 0.0f}, org, lpos;
+    f32 lo[3], hi[3], dist = 0.0f;   // along side, up, dir from org
+    for (int i = 0; i < n && c->n < char_shadow_max && !(point && c->n); i++) {
+        cEm* em = near[i].em;
+        Vec pos = em->pList->world, d;
+        f32 dark;
+        cLight* l = charShadowLight(em, &pos, &d, &lpos, &dark);
+        if (l == 0 || dark < 0.05f || PSVECMag(&d) < 0.01f || (light && l != light)) {
+            continue;
+        }
+        f32 r = PSVECMag(&em->LightInfo.Size) * em->scale.x;
+        r = r < 1100.0f ? 1100.0f : r > 3000.0f ? 3000.0f : r;
+        if (light == 0) {
+            point = l->Type == 0 || re4_char_shadow_light[0] != 0.0f;
+            dist = PSVECMag(&d);
+            dir = d;
+#line 1900 "D:/Bio4/Prog/shadow.cpp"
+            VECNormalize(&dir, &dir);
+            if (fabsf(dir.y) > 0.99f) {
+                up.x = 1.0f;
+                up.y = 0.0f;
+            }
+            PSVECCrossProduct(&dir, &up, &side);
+            VECNormalize(&side, &side);
+            PSVECCrossProduct(&side, &dir, &up);
+            org = pos;
+            if (point && dist < r * 1.05f) {
+                r = dist / 1.05f;
+            }
+        }
+        Vec o;
+        PSVECSubtract(&pos, &org, &o);
+        f32 at[3] = {PSVECDotProduct(&o, &side), PSVECDotProduct(&o, &up), PSVECDotProduct(&o, &dir)};
+        // the floor and what stands on it; a flat light reaches the next walls
+        f32 reach = dir.y < -0.5f ? 2500.0f / -dir.y : 5000.0f;
+        f32 h = reach * 0.5f;
+        f32 mid[3] = {pos.x + dir.x * h, pos.y + dir.y * h, pos.z + dir.z * h};
+        if (!nr_shadow_visible(mid, SQRTF(h * h + 2.0f * r * r) + 500.0f)) {
+            continue;
+        }
+        f32 nlo[3], nhi[3];
+        for (int x = 0; x < 3; x++) {
+            f32 a = x < 2 ? at[x] - r : at[x], b = x < 2 ? at[x] + r : at[x] + reach;
+            nlo[x] = light && lo[x] < a ? lo[x] : a;
+            nhi[x] = light && hi[x] > b ? hi[x] : b;
+        }
+        if (nhi[0] - nlo[0] > CHAR_SHADOW_SIZE || nhi[1] - nlo[1] > CHAR_SHADOW_SIZE || nhi[2] - nlo[2] > CHAR_SHADOW_SIZE) {
+            continue;
+        }
+        if (em->Motion.Mot_flag & 0x00100000) {
+            MotionPoseNow(em);
+        }
+        if (!re4ScreenMatDone(em) && !commonScreenMat(em)) {
+            continue;
+        }
+        light = l;
+        for (int x = 0; x < 3; x++) {   // along side, up, dir; into the map's units below
+            c->bound[c->n][x][0] = x < 2 ? at[x] - r : at[x];
+            c->bound[c->n][x][1] = x < 2 ? at[x] + r : at[x] + reach;
+        }
+        for (int x = 0; x < 3; x++) {
+            lo[x] = nlo[x];
+            hi[x] = nhi[x];
+        }
+        charShadow[c->n].model = em;
+        charShadow[c->n].dark = dark * 0.72f;   // measured on the PS2 (r100c00): the blinds keep 35 % of their light under a 225 light
+        c->n++;
+    }
+    if (c->n == 0) {
+        return;
+    }
+    c->axis[0] = dir.x;
+    c->axis[1] = dir.y;
+    c->axis[2] = dir.z;
+    c->axis[3] = -PSVECDotProduct(&dir, &org) - lo[2];
+    c->reach = hi[2] - lo[2];
+    c->size = hi[0] - lo[0] > hi[1] - lo[1] ? hi[0] - lo[0] : hi[1] - lo[1];
+    // s = (side.(p - org) - lo) / (hi - lo), t the other way round along up; a point light divides by the distance from it
+    const f32* a[2] = {&side.x, &up.x};
+    for (int j = 0; j < 2; j++) {
+        f32 k = (j ? -1.0f : 1.0f) / (hi[j] - lo[j]), at0;
+        const Vec* o = &org;
+        if (point) {
+            f32 r = hi[j];
+            k = (j ? -0.5f : 0.5f) * SQRTF(dist * dist - r * r) / r;
+            o = &lpos;
+            at0 = -0.5f * PSVECDotProduct(&dir, &lpos);
+        } else {
+            at0 = j ? hi[1] / (hi[1] - lo[1]) : -lo[0] / (hi[0] - lo[0]);
+        }
+        for (int x = 0; x < 3; x++) {
+            c->row[j][x] = k * a[j][x] + (point ? 0.5f * c->axis[x] : 0.0f);
+        }
+        c->row[j][3] = -k * (a[j][0] * o->x + a[j][1] * o->y + a[j][2] * o->z) + at0;
+    }
+    for (int x = 0; x < 3; x++) {
+        c->row[2][x] = point ? c->axis[x] : 0.0f;
+    }
+    c->row[2][3] = point ? -PSVECDotProduct(&dir, &lpos) : 1.0f;
+    c->point = point;
+    for (int i = 0; i < c->n; i++) {
+        f32 (*b)[2] = c->bound[i];
+        for (int x = 0; x < 2; x++) {
+            f32 w = hi[x] - lo[x], from = b[x][0], to = b[x][1];
+            b[x][0] = point ? 0.0f : x ? (hi[x] - to) / w : (from - lo[x]) / w;
+            b[x][1] = point ? 1.0f : x ? (hi[x] - from) / w : (to - lo[x]) / w;
+        }
+        b[2][0] -= lo[2];
+        b[2][1] -= lo[2];
+    }
+}
+
+extern "C" const CharShadowMap* re4_char_shadow_map(void)
+{
+    return charShadowFrame == pG->Frame_cnt && charShadowMap.n ? &charShadowMap : 0;
+}
+
+// 1: `m` casts its shape this frame, so it gets no foot blobs (foot_shadow.cpp).
+int CharacterShadowOf(cModel* m)
+{
+    for (int i = 0; i < charShadowMap.n; i++) {
+        if (charShadow[i].model == m) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+extern "C" void re4_char_shadow_draw(int i)
+{
+    cModel* m = charShadow[i].model;
+    nr_shadow_shade(charShadow[i].dark);
+    for (cModelInfo* info = m->pModelInfo; info != 0; info = info->pList) {
+        cModelData* d = info->model_addr;
+        const u32* pal = (const u32*) info->pNrmBuf[pG->DblBufIdx];
+        if (!(info->be_flag & 8) || (m->be_flag & 0x4000) || (info->be_flag & 2) || pal == 0 ||
+            (d->weight_palette_num <= 1 && d->weight_ext_num <= 0xFF && d->nParts == 1) || pal[0] != 0x4E494B53) {
+            continue;   // only GE-skinned meshes
+        }
+        Mtx pm;
+        PSMTXConcat(m->pList->mat, info->mat, pm);
+        nr_shadow_mesh(d, info->tpl_addr, info->pAddTpl, pm, pal);
+    }
+}
+#endif

@@ -153,7 +153,10 @@ static u32 fog_color;
 static int fog_ramp_on(void) { return fog_on && fog_ramp && fog_ge_end < fog_end; }
 static u32 fog_color_now(void) { return fog_color; }
 /* trans.cpp: the view depth where the fog is solid and covers the sky too (the W1 ramp); 1e9: nowhere */
-f32 glue_fog_solid(void) { return fog_ramp_on() ? fog_ge_end : 1e9f; }
+/* The draws are chosen while the fog is off (GXSetFog 0 after the scene): the last scene's value. */
+static f32 fog_scene_solid = 1e9f;
+static u32 fog_scene_frame;
+f32 glue_fog_solid(void) { return !re4_look_view && stat_frames - fog_scene_frame <= 1 ? fog_scene_solid : 1e9f; }
 /* the cull distance comes before the game's fog end */
 void glue_fog_report(void)
 {
@@ -196,6 +199,10 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
         }
     }
     fog_fit();
+    if (fog_on) {
+        fog_scene_solid = fog_ramp_on() ? fog_ge_end : 1e9f;
+        fog_scene_frame = stat_frames;
+    }
     if (glue_fog_probe && type && (glue_fog_probe++ % 30) == 1) { /* fogprobe.txt: the game's fog (type 0 = off, the filters' own passes) */
         glue_log("fogset: type %d game %.0f..%.0f col %06x -> %.0f..%.0f ge %.0f..%.0f far %.0f\n", type, s, e, fog_color,
                  fog_start, fog_end, fog_ge_start, fog_ge_end, glue_dl_far);

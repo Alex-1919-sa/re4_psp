@@ -503,6 +503,7 @@ void glue_dvd_stats(u32 *opens, u32 *retries)
 }
 
 static const char *converted_dir = "disc/";
+void glue_gx_out_of_memory(void); /* gx.c */
 /* GE sidecars (port/tools/gemodel.py): <converted file>.ge holds the model display lists of that file as GE-ready
  * geometry. Its index (sorted {k1, k2, offset, size}) stays in memory from the file's first open; gx.c reads an entry
  * the first time a part is drawn (glue_ge_find). */
@@ -571,9 +572,12 @@ static void ge_open(const char *path) /* caller holds fd_lock */
     ge_nside++;
     glue_log("dvd: GE sidecar %s: %u lists\n", p, hd[2]);
 }
+/* the last glue_ge_find found its entry but had no memory for it: the caller must not remember that as "no entry" */
+int glue_ge_no_memory;
 /* the entry for keys (k1, k2): read into a new 16-aligned block (the caller frees it); 0 when no sidecar has it */
 int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
 {
+    glue_ge_no_memory = 0;
     fd_lock();
     for (int s = 0; s < ge_nside; s++) {
         const u32 *x = ge_side[s].idx;
@@ -593,6 +597,10 @@ int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
                     static int nfail;
                     if (nfail++ < 8) {
                         glue_log("dvd: GE sidecar read failed (%u bytes, %s)\n", r[3], b ? "io" : "out of memory");
+                    }
+                    if (!b) {
+                        glue_ge_no_memory = 1;
+                        glue_gx_out_of_memory();
                     }
                     free(b);
                     fd_unlock();

@@ -79,6 +79,10 @@ void shadowModelTrans(cModel* m, class cModelInfo* info, Mtx viewMat, ShadowMng*
 void shadowModelTrans2(cModel* m, class cModelInfo* info, Mtx viewMat);
 void TransLightTexture(GXTexObj* tex, GXTlutObj* tlut, s16 x, s16 y, s16 z, s16 w, s16 h, ShadowMng* mng, int flag2, int flag1);
 ShadowMng* GetCastShadowMngPtr(cModel* m);
+#ifdef __psp__
+void CharacterShadowTrans();          // shape shadows of the characters (PSP)
+int CharacterShadowOf(cModel* m);     // 1: m casts one this frame
+#endif
 
 // game/shadow.cpp: self shadow switches and the shadow texture matrix constants (trans.cpp SelfShadowSetup).
 extern int isSelfUse;

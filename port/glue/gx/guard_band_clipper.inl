@@ -119,10 +119,10 @@ static int nr_clipbox_masked(const GeometryHeader *h, f32 k, const f32 pl[5][4],
 /* 1 = the part was drawn here (state + draws); 0 = it stays inside the guard band: the caller draws its fragment */
 /* a cliptab.py cell box (s16 sidecar units) against the guard planes (k folded in): 0 inside all, 1 straddles, 2
  * outside one */
-static inline int nr_cell_class(const s16 *b, const f32 pk[5][4], const f32 sk[4][4])
+static inline int nr_cell_class(const s16 *b, const f32 pk[5][4], const f32 sk[5][4])
 {
     int r = 0;
-    for (int q = 0; q < 4; q++) { /* outside the visible screen */
+    for (int q = 0; q < 5; q++) { /* outside the visible screen, or all of it in solid fog */
         f32 hi = sk[q][3];
         for (int a = 0; a < 3; a++) {
             hi += sk[q][a] * b[sk[q][a] > 0.0f ? 3 + a : a];
@@ -331,6 +331,7 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
     /* the loop lives in me_task.c (me_clip_run): the same code on the ME or here */
     MeClip c;
     c.vb = vb;
+    c.ge_vb = vb = vram_vertices((VramVertices *)&e->clip_vertices[vb == (const u8 *)e->vb_lod && vb], vb, cnv * vs);
     c.ix = ix;
     c.ni = ni;
     c.nv = cnv;
@@ -362,13 +363,20 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
             }
             pk[q][3] = pl[q][3];
         }
-        f32 sk[4][4];
+        f32 sk[5][4];
         for (int q = 0; q < 4; q++) {
             for (int a = 0; a < 3; a++) {
                 sk[q][a] = nr_clip_planes[q][a] * k;
             }
             sk[q][3] = nr_clip_planes[q][3];
         }
+        /* past the solid fog a cell has the colour of everything behind it. No fog wall: never outside */
+        const f32 *vz = position_matrices[current_position_matrix][2];
+        int fog = fog_ramp_on() && projection_type == 0;
+        for (int a = 0; a < 3; a++) {
+            sk[4][a] = fog ? vz[a] * k : 0.0f;
+        }
+        sk[4][3] = fog ? vz[3] + fog_ge_end : 1.0f;
         const u8 *cp = e->ck;
         /* the open run of inside cells / of straddling cells (one draw / one clip job each) */
         u32 r0 = 0, rn = 0, c0 = 0, cn = 0;

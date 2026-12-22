@@ -27,6 +27,7 @@ Every script explains its arguments in the comment at its top. Run them from the
 | `avconv.py`, `pmf.py` | movies |
 | `ps2roominfo.py` | the table of rooms |
 | `gemodel.py`, `strips.py`, `cliptab.py` | models as GE geometry: distance versions, triangle strips, cells for clipping |
+| `shadowmesh.py` | one small mesh per character for its cast shadow |
 | `texconv.py`, `quant.py` | textures and palettes in GE formats |
 | `pvs.py`, `pvsrast.c`, `occl.py`, `lod_export.py` | what is hidden from where |
 | `gedup.py`, `asset_index.py` | pack all geometry and palettes into `ge.pak`; the list of files |

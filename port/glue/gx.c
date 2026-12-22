@@ -11,6 +11,7 @@
 #include <pspgu.h>
 #include <pspgum.h>
 #include <pspge.h>
+#include <pspdmac.h>
 #include <pspsysmem.h>
 #include <string.h>
 #include <stdlib.h>
@@ -93,7 +94,8 @@ typedef struct {
 static u32 skin_packet_bytes, skin_packet_hits, skin_packet_builds, skin_packet_fallbacks;
 
 /* ------------------------------------------------------------------ state */
-static u32 __attribute__((aligned(64))) ge_command_lists[2][128 * 1024]; /* commands (vertices: vpool) */
+#define GE_LIST_BYTES (512u * 1024u)
+extern u32 *ge_command_lists[2]; /* os.c re4_bufs_init */ /* commands (vertices: vpool) */
 static int current_list, frame_open, swap_pending, clear_pending = 1, gu_ready;
 static int efb_copies; /* copy_make */
 /* id_sys.cpp IdShimmerTrans: the copy over the codec's portraits */
@@ -154,10 +156,12 @@ static u8 channel_material_source[4] = {1, 1, 1, 1}, channel_lighting_on[4], cha
 #include "gx/mesh_build.inl"
 #include "gx/billboards.inl"
 #include "gx/mesh_cache.inl"
+#include "gx/geometry_residency.inl"
 #include "gx/render_options.inl"
 #include "gx/guard_band_clipper.inl"
 #include "gx/mesh_culling.inl"
 #include "gx/mesh_debug.inl"
+#include "gx/character_shadows.inl"
 #include "gx/mesh_draw.inl"
 #include "gx/foot_shadows.inl"
 #include "gx/sun_shadows.inl"

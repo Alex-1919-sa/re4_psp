@@ -65,15 +65,6 @@ static NR_COLD void nr_plain(NrMesh *m)
         if (un && !l && !(gx_dbg & 0x200000)) {
             geometry_trim((GeometryEntry *)e);
         }
-        if (un && vram_geometry_capacity) {
-            const void *old = e->unv[l];
-            const void *resident = vram_geometry(old, e->unc[l] * e->unvs);
-            for (int q = 0; q < NR_LEVELS; q++) {
-                if (e->unv[q] == old) {
-                    ((GeometryEntry *)e)->unv[q] = resident;
-                }
-            }
-        }
         u32 *u = (u32 *)((u32)m->frag[i] | 0x40000000u), a = (u32)(un ? e->unv[l] : e->vb_plain);
         /* to the RET: VTYPE without the colour, VADDR (and its BASE) = vb_plain */
         for (; *u >> 24 != 0x0B; u++) {

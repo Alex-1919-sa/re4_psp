@@ -421,6 +421,7 @@ void Trans()
         u = u->getNext();
         func((cModel*) cur);
     }
+    CharacterShadowTrans();
     ProcessTickGet(5, "objTrans");
     // me.c: the skin palettes' writeback (one WritebackAll covers the prims too)
     if (!re4_bone_wb_flush()) {
@@ -650,13 +651,19 @@ void ModelTrans(cModel* m)
     if (m->kindid != 2 && !isBit(m->be_flag, 0x1000)) {
         Vec c;
         re4_occl_note(pG->room_id, pG->Camera.v_mat, pG->Camera.ProjMat[1][1], pG->Frame_cnt);
-        if (!(re4_smalloff & 0x10) && !re4_occl_enabled()) {
-            goto occl_done;   // P5: occlusion off (no occl.txt): no frustum test, no bone box (the AddOt cull below still culls)
-        }
         if (li->PartsNo > 0) {
             LIGHT_POS(m, li, c);
         } else {
             PSVECAdd(&m->pos, &li->Offset, &c);
+        }
+        {   // in solid fog (what sticks out is nearly all fog): the same colour as everything behind it. In every room
+            const f32* z = pG->Camera.v_mat[2];
+            if (-(z[0] * c.x + z[1] * c.y + z[2] * c.z + z[3]) - radius * 0.5f > glue_fog_solid()) {
+                return;
+            }
+        }
+        if (!(re4_smalloff & 0x10) && !re4_occl_enabled()) {
+            goto occl_done;   // P5: occlusion off (no occl.txt): no frustum test, no bone box (the AddOt cull below still culls)
         }
         GEOM_SPHERE sph;   // off screen (the AddOt cull below drops it anyway): no bone walk, no depth-map test
         sph.pos = c;
@@ -688,12 +695,6 @@ void ModelTrans(cModel* m)
             f32 k = sz > 1.0f ? radius / sz : 1.0f;   // the model's largest scale
             h[0] = h[2] = (li->Size.x > li->Size.z ? li->Size.x : li->Size.z) * k + 200.0f;   // cylinder (x radius) or box
             h[1] = li->Size.y * k + 200.0f;
-        }
-        {   // its middle in solid fog (what sticks out is over 90 % fogged): the same colour as everything behind it
-            const f32* z = pG->Camera.v_mat[2];
-            if (-(z[0] * c.x + z[1] * c.y + z[2] * c.z + z[3]) > glue_fog_solid()) {
-                return;
-            }
         }
         int hidden = (nb || h[1] > 200.0f) && re4_occl_hidden(pG->room_id, pG->Camera.v_mat, &c.x, h);
         if (!hidden && nb && re4_occl_usable(pG->Camera.v_mat)) {   // the box may be seen where no part of the body is: bone by bone
@@ -842,6 +843,20 @@ occl_done:
     }
 }
 
+// The characters commonScreenMat has built this frame (CharacterShadowTrans builds the others it needs).
+static cModel* screenMatDone[64];
+static u32 screenMatFrame;
+static int screenMatNum;
+int re4ScreenMatDone(cModel* m)
+{
+    for (int i = 0; screenMatFrame == pG->Frame_cnt && i < screenMatNum; i++) {
+        if (screenMatDone[i] == m) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Builds this frame's vertex buffers for a model (and its shadow model info). 0 when the model is
 // off / hidden or a buffer could not be had.
 int commonScreenMat(cModel* m)
@@ -863,6 +878,15 @@ int commonScreenMat(cModel* m)
     if (m->pShadowModelInfo != 0) {
         if (re4TimedMatSub(m, m->pShadowModelInfo) == 0) {
             return 0;
+        }
+    }
+    if (m->kindid == 0) {
+        if (screenMatFrame != pG->Frame_cnt) {
+            screenMatFrame = pG->Frame_cnt;
+            screenMatNum = 0;
+        }
+        if (screenMatNum < 64) {
+            screenMatDone[screenMatNum++] = m;
         }
     }
     return 1;

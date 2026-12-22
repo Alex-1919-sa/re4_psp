@@ -38,17 +38,22 @@ static int game_thread(SceSize args, void *argp)
     return 0;
 }
 
+void re4_exit(const char *why)
+{
+    glue_log("re4: exit (%s)\n", why);
+    glue_log_flush();
+    glue_volatile_release();
+    me_exit();
+    glue_log_flush();
+    sceKernelExitGame();
+}
 /* HOME -> Exit: the system calls this on the callback thread */
 static int exit_cb(int a, int b, void *c)
 {
     (void)a;
     (void)b;
     (void)c;
-    glue_log("re4: exit (HOME menu)\n");
-    glue_log_flush();
-    glue_volatile_release();
-    me_exit();
-    sceKernelExitGame();
+    re4_exit("HOME menu");
     return 0;
 }
 static int cb_thread(SceSize args, void *argp)

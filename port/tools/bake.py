@@ -231,6 +231,13 @@ def gx_rgba(tpl, tid):
         return None
     th, chd = _be32(tpl, desc + 8 * tid), _be32(tpl, desc + 8 * tid + 4)
     h, w, fmt, data = _be16(tpl, th), _be16(tpl, th + 2), _be32(tpl, th + 4), _be32(tpl, th + 8)
+    if fmt in (7, 10):                           # ps2swap.pal_block: CLUT, then swizzled T8 / T4
+        n, row = (256, w) if fmt == 7 else (16, w // 2)
+        t = np.frombuffer(tpl[data + 4 * n:data + 4 * n + row * h], np.uint8).reshape(h // 8, row // 16, 8, 16)
+        t = t.transpose(0, 2, 1, 3).reshape(h, row)
+        if fmt == 10:
+            t = np.stack([t & 15, t >> 4], -1).reshape(h, w)
+        return np.frombuffer(tpl[data:data + 4 * n], np.uint8).reshape(n, 4)[t]
     if fmt not in texconv.TILE or not w or not h:
         return None
     pw, ph, bpp = texconv.level_dims(w, h, fmt)

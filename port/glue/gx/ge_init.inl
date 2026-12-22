@@ -17,9 +17,14 @@ static void gu_init(void)
     {
         int bytes = sceGeEdramGetSize();
         vram_geometry_base = vram_textures_on ? 0x200000u : RE4_FB_END;
+        vram_tex_arena_size -= EFFECT_MAP_BYTES;
         if (vram_textures_on && bytes >= 0x400000) {
-            vram_tex_arena_size += VRAM_TEX_EXTRA;
-            vram_geometry_base += VRAM_TEX_EXTRA;
+            vram_tex_arena_size = TEXTURE_BYTES;
+            vram_geometry_base = RE4_FB_END + EFFECT_MAP_BYTES + TEXTURE_BYTES;
+        }
+        if (vram_textures_on && bytes >= 0x400000 && !glue_switch_present("nobonevram.txt")) {
+            bone_vram = 0x04000000u + vram_geometry_base;
+            vram_geometry_base += BONE_VRAM_BYTES;
         }
         vram_geometry_capacity = bytes > 0x200000 ? bytes - vram_geometry_base : 0;
         /* the EFB copy target (GXCopyTex) right after the depth buffer, before the texture arena
@@ -27,14 +32,13 @@ static void gu_init(void)
          * into the upper 2 MB, and device title runs hung in the GE right after a copied GXCopyTex (dev_mf100t_1128
          * frame 159; dev_sqrt1 x2, dev_g7103_1127).
          */
-        vram_tex_arena_size -= EFB_COPY_BYTES + SUN_MAP_BYTES;
         if (vram_textures_on) {
             efb_copy_vram_offset = RE4_FB_END;
         }
         /* 2 MB eDRAM (PSP-1000, PPSSPP) with the 8888 framebuffers: less is left than the immediate path's ring alone
          * (VI_SIZE), the arena size wrapped below zero and textures overwrote each other (codec faces, 2026-12-22).
          * shortcut: textures stay in RAM there, a smaller ring when the PSP-1000 needs the speed */
-        if (vram_tex_arena_size <= 448u * 1024u) {
+        if (vram_tex_arena_size <= VI_SIZE) {
             vram_textures_on = 0;
             glue_log("gx: no room for VRAM textures (%u KB)\n", vram_tex_arena_size >> 10);
         }
@@ -106,7 +110,6 @@ static void gu_init(void)
         sceGuSetDither(&d);
         sceGuEnable(GU_DITHER);
     }
-    sceGuClearStencil(0);
     glue_log("gx: native %s targets %u KB, texture arena %u KB, geometry %u KB\n", RE4_FB32 ? "8888" : "5650",
              RE4_FB_END >> 10, vram_tex_arena_size >> 10, vram_geometry_capacity >> 10);
     sceGuOffset(2048 - SCR_W / 2, 2048 - SCR_H / 2);
@@ -119,9 +122,7 @@ static void gu_init(void)
     sceGuLightMode(GU_SINGLE_COLOR);
     sceGuModelColor(0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0);
     sceGuColorMaterial(0);
-    sceGuClearColor(0xFF000000);
-    sceGuClearDepth(0);
-    sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_STENCIL_BUFFER_BIT | GU_FAST_CLEAR_BIT);
+    ge_clear(0, 0, GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT | GU_STENCIL_BUFFER_BIT);
     sceGuFinish();
     ge_wait(-1, __func__);
     sceDisplayWaitVblankStart();

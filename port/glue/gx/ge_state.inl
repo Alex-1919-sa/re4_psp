@@ -236,8 +236,9 @@ static __attribute__((noinline)) void apply_state_slow(void)
     }
     if (all || k.fog != last.fog || k.fs != last.fs || k.fe != last.fe || k.fc != last.fc) {
         if (fog_on && projection_type == 0) {
-            /* the ramp to the cull distance only for depth-writing draws (not the sky dome) */
-            int ramp = depth_test_on && depth_write_on;
+            /* the ramp to the cull distance for all depth-tested draws, effects too: with the game's weak fog they
+             * floated in front of fogged houses. (PS2: the fog is a filter over the picture, effects included) */
+            int ramp = depth_test_on;
             sceGuEnable(GU_FOG);
             sceGuFog(ramp ? fog_ge_start : fog_start, ramp ? fog_ge_end : fog_end, fog_color);
         } else {
@@ -391,12 +392,13 @@ static int warned_mem, warned_list;
 
 /* GE list memory for `need` bytes of vertices: near the end of the list, run it and start it again (the GE keeps
  * its state across lists; the list holds the commands as well as the vertices). 0 when it can never fit. */
+static void csh_forget(void); /* character_shadows.inl */
 static int ge_room(u32 need)
 {
-    if ((u32)sceGuCheckList() + need + 64 * 1024 <= sizeof ge_command_lists[0]) {
+    if ((u32)sceGuCheckList() + need + 64 * 1024 <= GE_LIST_BYTES) {
         return 1;
     }
-    if (need + 128 * 1024 > sizeof ge_command_lists[0]) {
+    if (need + 128 * 1024 > GE_LIST_BYTES) {
         if (!warned_mem++) {
             glue_log("gx: draw of %u bytes larger than the GE list, dropped\n", need);
         }
@@ -407,6 +409,7 @@ static int ge_room(u32 need)
     kick_end();
     sceGuFinish();
     ge_wait(-1, __func__);
+    csh_forget();
     sceGuStart(GU_DIRECT, ge_command_lists[current_list]);
     kick_begin();
     proj_dirty = vp_dirty = model_dirty = 1;

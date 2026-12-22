@@ -27,6 +27,7 @@ typedef struct NrMesh {
     /* rigid: triangles of frag[3i] near, frag[3i+1] far, frag[3i+2] far2 (NR_LEVELS) */
     u32 *ptri;
     const GeometryEntry **ent;
+    const GeometryEntry *shadow; /* skinned: the mesh that casts (shadowmesh.py) or 0 */
     /* big parts (flags 0x20): the texture state alone, for the guard-band clipper (nr_clip_part) */
     u32 **sfrag;
     /* entry after immutable texture state in each rigid fragment */
@@ -50,7 +51,7 @@ typedef struct NrMesh {
     struct NrPBox {
         s16 bmin[3], bmax[3];
         u8 small, skip, cutout; /* cutout: alpha-tested part */
-        u8 pad;
+        u8 seen; /* geometry_stamp of the last draw from its list */
     } *pbox;
     /* rigid, NR_GROUP_MIN parts or more: draw order (solid parts by NR_GROUP_CELL cell, then the cut-out ones) and one box
      * and call list per cell, so a far cell is one test and one call (nr_submit_rigid) */
@@ -58,12 +59,15 @@ typedef struct NrMesh {
     struct NrGroup {
         s16 bmin[3], bmax[3];
         u16 first, n;
+        u8 seen;
         u32 *list[3];
         u32 tris[3];
     } *grp;
     u16 ngrp;
     /* sun shadows (sun_shadows.inl): part indices, receivers (flat) first then casters, built on first use */
     u16 *sunp, sun_nr, sun_nc;
+    u8 *resident; /* per part and level: its vertices are in eDRAM (geometry_residency.inl) */
+    u8 packet_seen;
 } NrMesh;
 
 /* (r50d candle glow in wrong colours, PSP only): the DXT -> CLUT reset (gx.c ge_clut_pre) was recorded into a fragment
@@ -71,11 +75,13 @@ typedef struct NrMesh {
  * fragments never hold it: the mesh draw does it before, the few meshes with a DXT part before every state list and for
  * the next draw after them. */
 static int nr_dxt_bound;
+static const u32 *gu_state_end; /* list position after the last state list, or the start of a part (character_shadows.inl) */
 static inline void nr_state_call(const void *list)
 {
     ge_clut_pre();
     sceGuCallList(list);
     ge_tex_dxt = nr_dxt_bound;
+    gu_state_end = gu_list->current;
 }
 
 #define NR_HASH 256
@@ -128,6 +134,7 @@ static u32 nr_clip_mask_parts[2];
 /* room change / sidecar entries freed: the lists point into them */
 static void nr_flush(void)
 {
+    geometry_residency_forget(0);
     for (int i = 0; i < t4_old_palette_count; i++) {
         free_late(t4_old_palettes[i]);
     }
@@ -168,6 +175,7 @@ static void nr_flush(void)
             free(m->state_id);
             free(m->pbox);
             free(m->sunp);
+            free(m->resident);
             free(m);
             m = n;
         }
@@ -329,6 +337,7 @@ static GeometryEntry *geometry_rigid_twin(GeometryEntry *e)
     }
     GeometryEntry *t = calloc(1, sizeof *t);
     if (!t) {
+        glue_gx_out_of_memory();
         free(blob);
         return 0;
     }

@@ -130,8 +130,10 @@ static int npad_evt = -1;
 u32 pad_reads; /* gx.c logs it with SHOTF shots (test) */
 u32 glue_shotf[16];
 int glue_shotf_n;   /* SHOTF frames (gx.c) */
+u32 glue_quit_frame; /* QUIT (gx.c swap_now) */
 int glue_shot_user; /* SELECT + Circle: gx.c swap_now writes shot_rNNN_NN.png */
 u32 glue_shot_req;  /* gx.c swap_now writes the finished frame */
+int glue_pad_scripted(void) { return npad_evt > 0; }
 static void pad_script_load(void)
 {
     npad_evt = 0;
@@ -175,6 +177,12 @@ static void pad_script_load(void)
             if (glue_shotf_n < 16) {
                 glue_shotf[glue_shotf_n++] = at;
             }
+            continue;
+        }
+        /* "<frame> QUIT": leave the game as HOME does, by presented frame (test). psplink's reset kills the game with the
+         * Media Engine still running, which froze the PSP */
+        if (sscanf(line, "%u %63s", &at, btn) == 2 && !strcmp(btn, "QUIT")) {
+            glue_quit_frame = at;
             continue;
         }
         /* "<read no> SHOT": framebuffer to shot_<no>.tga (test) */

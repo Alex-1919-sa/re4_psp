@@ -315,21 +315,9 @@ PATCHES = {
     "src/game/read.cpp": [("        iTaskExec(decodeData);\n", "        while (iTaskExec(decodeData) == 0) {   // PSP port: the slot can still be ending the last iTask (scheduler.cpp)\n            TaskSleep(1);\n        }\n", 1), ("            pArc = MEM_ALLOC(newSize, 1, 0xD);\n            if (pArc != old) {\n                return 0;",
          "            pArc = MEM_ALLOC(newSize, 1, 0xD);\n            if (pArc != old) {\n"
          "                OSReport(\"re4: readEmData %s: grown block moved %p -> %p (len %x size %x)\\n\", name, old, pArc, len, size);   // PSP port: test log\n                return 0;", 1),
-        ("        req = DVD_READ_N(name, (void*) ((u32) MemGetHeapEndAddr(MemGetCurrentHeap()) - READ_BUFF_OFS), 0, 0, 0, 0x8120);",
-         "        {   // PSP port: a room larger than its buffer would overwrite what lies below it\n"
-         "            DVDFileInfo fi_;\n"
-         "            if (DVDOpen(name, &fi_)) {\n"
-         # sound nests (conv.py --snd) are appended behind the room body: only the header's first part (the body) counts
-         "                u32 h_[10], n_ = fi_.length;\n"
-         "                if (DVDReadPrio(&fi_, h_, 0x28, 0, 2) == 0x28 && h_[8] == 0 && h_[9] + 0x400 < n_) n_ = h_[9] + 0x400;\n"
-         "                if (n_ > 0x5E0000) glue_fatal(\"Room file %s is %u bytes, the room buffer holds 0x5E0000\\n\", name, (unsigned) n_);\n"
-         "            }\n"
-         "        }\n"
-         "        req = DVD_READ_N(name, (void*) (re4_room_buf + 0x5E0000), 0, 0, 0, 0x8120);   // PSP port: own buffer (raw rooms); filled downwards from here", 1),
-        ("    if (pG->pRoom == NULL || (u32) pG->pRoom + out_data_size >= (u32) in_data_addr) {",
-         "    if (pG->pRoom == NULL) {   // PSP port: the read buffer is not in the heap any more", 1), ("#define CORE_DATA_ADDR ((void*) 0x80578000)\n#define CORE_DATA_MAX 0x234000",
+        ("#define CORE_DATA_ADDR ((void*) 0x80578000)\n#define CORE_DATA_MAX 0x234000",
                            "extern \"C\" unsigned char *re4_core_buf;   // PSP port: port/src/psp/gcram.c\n"
-                           "extern \"C\" unsigned char *re4_room_buf;\nextern \"C\" void glue_fatal(const char*, ...);\n#include <dolphin/dvd.h>\n#define CORE_DATA_ADDR ((void*) re4_core_buf)\n#define CORE_DATA_MAX 0x280000", 1),
+                           "extern \"C\" void glue_fatal(const char*, ...);\n#include <dolphin/dvd.h>\n#define CORE_DATA_ADDR ((void*) re4_core_buf)\n#define CORE_DATA_MAX RE4_CORE_BYTES", 1),
         # the Ganado modules (em10..em20) share one linked copy of em10.cpp (build.py SHARED_UNITS), so its
         # Em10SetFunc is one variable: each module slot keeps the value its prolog set (port/src/psp/compat.cpp)
         ("        m->EmInitFunc = EmInitFunc;\n", "        m->EmInitFunc = EmInitFunc;\n        re4_em10_slot_save(m - EmReadModule);   // PSP port\n", 1),

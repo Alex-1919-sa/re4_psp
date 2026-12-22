@@ -14,6 +14,62 @@ static void ge_dump_vertex_type(const char *what, const u32 *v, int n)
     }
     glue_log("%s\n", b);
 }
+/* who reads main RAM: list words and vertices by the kind of list they are in */
+enum { GD_MAIN, GD_BONE, GD_SKIN, GD_PART, GD_PACKET, GD_KINDS };
+static const char *const gd_kind_name[GD_KINDS] = {"main", "bones", "skin", "part", "packet"};
+/* a called address (and its kind) already seen in this frame? */
+static int gd_seen(u32 *table, u32 address)
+{
+    u32 i = (address >> 4) * 2654435761u >> 20;
+    for (int k = 0; k < 64; k++, i = (i + 1) & 4095) {
+        if (table[i] == address) {
+            return 1;
+        }
+        if (!table[i]) {
+            table[i] = address;
+            return 0;
+        }
+    }
+    return 0;
+}
+/* the vertex buffers read from main RAM: bytes and vertices of each */
+static struct GdBuffer {
+    u32 address, bytes, count, vtype, kind;
+} gd_buffer[256];
+static u32 gd_buffer_count;
+static void gd_buffer_add(u32 address, u32 bytes, u32 count, u32 vtype, u32 kind)
+{
+    u32 i = 0;
+    while (i < gd_buffer_count && gd_buffer[i].address != address) {
+        i++;
+    }
+    if (i == 256) {
+        return;
+    }
+    if (i == gd_buffer_count) {
+        gd_buffer_count++;
+        gd_buffer[i] = (struct GdBuffer){address, 0, 0, vtype, kind};
+    }
+    gd_buffer[i].bytes += bytes;
+    gd_buffer[i].count += count;
+}
+static void gd_buffer_log(void)
+{
+    for (int r = 0; r < 24; r++) {
+        u32 best = 0;
+        for (u32 i = 1; i < gd_buffer_count; i++) {
+            if (gd_buffer[i].bytes > gd_buffer[best].bytes) {
+                best = i;
+            }
+        }
+        if (!gd_buffer_count || !gd_buffer[best].bytes) {
+            return;
+        }
+        glue_log("gedump: RAM vertices at %08x: %u B read, %u vertices, type %06x, %s\n", gd_buffer[best].address,
+                 gd_buffer[best].bytes, gd_buffer[best].count, gd_buffer[best].vtype, gd_kind_name[gd_buffer[best].kind]);
+        gd_buffer[best].bytes = 0;
+    }
+}
 static void ge_dump_frame(const u32 *start)
 {
     /* every ~120 frames: lists alternate main frame / OSD, so up to 240 calls */
@@ -29,7 +85,7 @@ static void ge_dump_frame(const u32 *start)
     u32 v_big = 0, v_total = 0, prims = 0, cmds = 0, calls = 0, clut_words = 0, small_prims = 0;
     u32 base = 0, offset = 0, vtype = 0, lte = 0, len[4] = {0}, ltype[4] = {0}, tme = 0, abe = 0, tpsm = 0, tmode = 0;
     u32 tbp = 0, tbw = 0, tsize = 0, alpha = 0, lpos[4][3] = {{0}}, v_duplight = 0, bw[8] = {0}, bv[8] = {0}, nbw = 0,
-        ate = 0, v_ate = 0;
+        ate = 0, v_ate = 0, n_ram_tex = 0, zte = 0, depth_gone = 0, v_bad_depth = 0;
     const u32 *stack[16];
     u32 sbase[16], soff[16];
     int sp = 0;
@@ -39,6 +95,14 @@ static void ge_dump_frame(const u32 *start)
     static u32 tex_seen[512];
     /* lint (renderer tests, checks/R2-gelint.json): addresses the GE would read outside RAM / eDRAM, empty prims, CALL
      * overflow */
+    static u32 gd_lists[4096], gd_vertices[4096];
+    gd_buffer_count = 0;
+    u32 vstart = 0;
+    memset(gd_lists, 0, sizeof gd_lists);
+    memset(gd_vertices, 0, sizeof gd_vertices);
+    u32 kind = GD_MAIN, skind[16], first_visit = 1, svisit[16];
+    u32 k_words[GD_KINDS] = {0}, k_unique[GD_KINDS] = {0}, k_plain[GD_KINDS] = {0}, k_indexed[GD_KINDS] = {0},
+        k_vertex_unique[GD_KINDS] = {0};
     u32 l_vaddr = 0, l_iaddr = 0, l_tex = 0, l_empty = 0, l_deep = 0;
 #define GD_OK(x)                                                              \
     ((((x) & 0x1FFFFFFF) >= 0x04000000 && ((x) & 0x1FFFFFFF) < 0x04400000) || \
@@ -51,6 +115,8 @@ static void ge_dump_frame(const u32 *start)
                 b_vram[0] += 4;
             } else {
                 b_ram[0] += 4;
+                k_words[kind] += 4;
+                k_unique[kind] += first_visit * 4;
             }
         }
         u32 w = *pc++, op = w >> 24, a = w & 0xFFFFFF;
@@ -78,7 +144,18 @@ static void ge_dump_frame(const u32 *start)
                 stack[sp] = pc;
                 sbase[sp] = base;
                 soff[sp] = offset;
+                skind[sp] = kind;
+                svisit[sp] = first_visit;
                 sp++;
+                {
+                    const u32 *to = (const u32 *)(rel | 0x40000000u);
+                    u32 op0 = to[0] >> 24;
+                    kind = op0 == 0x2A || op0 == 0x2B                     ? GD_BONE
+                           : op0 == 0x12 && to[0] & (3 << 9)              ? GD_SKIN
+                           : op0 == 0x10 && to[1] >> 24 == 0x0A           ? GD_PACKET
+                                                                          : GD_PART;
+                    first_visit = !gd_seen(gd_lists, rel);
+                }
                 pc = (const u32 *)(rel | 0x40000000u);
             }
             break;
@@ -87,13 +164,15 @@ static void ge_dump_frame(const u32 *start)
                 goto done;
             }
             sp--;
+            kind = skind[sp];
+            first_visit = svisit[sp];
             pc = stack[sp];
             base = sbase[sp];
             offset = soff[sp];
             break;
         case 0x08: pc = (const u32 *)(rel | 0x40000000u); break;
         case 0x12: vtype = a; break;
-        case 0x01: vaddr = rel; break;
+        case 0x01: vaddr = vstart = rel; break;
         case 0x02: iaddr = rel; break;
         case 0x17: lte = a & 1; break;
         case 0x18:
@@ -106,6 +185,7 @@ static void ge_dump_frame(const u32 *start)
         case 0x62: ltype[op - 0x5F] = (a >> 8) & 3; break;
         case 0x1E: tme = a & 1; break;
         case 0x21: abe = a & 1; break;
+        case 0x23: zte = a & 1; break;
         case 0x22: ate = a & 1; break;
         case 0xDF: alpha = a; break;
         case 0x63:
@@ -176,6 +256,11 @@ static void ge_dump_frame(const u32 *start)
                     b_vram[1] += vb;
                 } else {
                     b_ram[1] += vb;
+                    gd_buffer_add(vstart, vb, n, vtype, kind);
+                    *(isz ? &k_indexed[kind] : &k_plain[kind]) += vb;
+                    if (!isz && !gd_seen(gd_vertices, vaddr)) {
+                        k_vertex_unique[kind] += vb;
+                    }
                 }
                 if (isz) {
                     if ((iaddr & 0x1FFFFFFF) >= 0x04000000 && (iaddr & 0x1FFFFFFF) < 0x04800000) {
@@ -218,7 +303,13 @@ static void ge_dump_frame(const u32 *start)
                     v_duplight += n;
                 }
             }
+            if (zte && depth_gone && !(vtype & (3 << 7) && (vtype >> 2 & 7) == 4)) {
+                v_bad_depth += n; /* not the occluders (5650 colours), they bring their own */
+            }
             if (tme) {
+                if ((((tbw & 0x0F0000) << 8) | tbp) == 0x04000000 + RE4_FB_DEPTH) {
+                    depth_gone = 1;
+                }
                 v_tex += n;
                 psm_v[tpsm] += n;
                 if (!(tmode & 1)) {
@@ -247,6 +338,11 @@ static void ge_dump_frame(const u32 *start)
                             b_vram[3] += tb;
                         } else {
                             b_ram[3] += tb;
+                            if (n_ram_tex++ < 24) {
+                                glue_log("gedump: RAM texture %08x psm %u %ux%u levels %u kind %s 2D %u\n", ta, tpsm,
+                                         1u << (tsize & 15), 1u << ((tsize >> 8) & 15), (tmode >> 16 & 7) + 1,
+                                         gd_kind_name[kind], vtype >> 23 & 1);
+                            }
                         }
                     }
                 }
@@ -293,9 +389,14 @@ done:
              prim_v[0], prim_n[0], prim_v[1], prim_n[1], prim_v[2], prim_n[2], prim_v[3], prim_n[3], prim_v[4],
              prim_n[4], prim_v[5], prim_n[5], prim_v[6], prim_n[6]);
     glue_log("gedump: GE read KB main RAM / eDRAM: lists %u/%u, vertices %u/%u, indices %u/%u, textures %u/%u (%u "
-             "distinct)\n",
+             "distinct); %u vertices test a depth buffer the filter has overwritten\n",
              b_ram[0] >> 10, b_vram[0] >> 10, b_ram[1] >> 10, b_vram[1] >> 10, b_ram[2] >> 10, b_vram[2] >> 10,
-             b_ram[3] >> 10, b_vram[3] >> 10, ntex);
+             b_ram[3] >> 10, b_vram[3] >> 10, ntex, v_bad_depth);
+    for (u32 k = 0; k < GD_KINDS; k++) {
+        glue_log("gedump: RAM %s: list %u B (each once %u), vertices %u B (each once %u), indexed %u B\n", gd_kind_name[k],
+                 k_words[k], k_unique[k], k_plain[k], k_vertex_unique[k], k_indexed[k]);
+    }
+    gd_buffer_log();
     glue_log(
         "gedump: lint bad vertex addr %u, bad index addr %u, bad texture addr %u, empty prims %u, call overflow %u\n",
         l_vaddr, l_iaddr, l_tex, l_empty, l_deep);

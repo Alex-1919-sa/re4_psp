@@ -79,8 +79,10 @@ static u32 us_wait, us_loop, stat_pass_tris, stat_no_cover, stat_passes, stat_py
 /* occldump.txt: the frame (decimal) whose map is written to run/occl_FRAME.pgm */
 static u32 occ_pass_frame, occ_dump_frame, occ_dbg_frame;
 
+static VramVertices chunk_vertices[1024];
 static void occl_load(int room)
 {
+    vram_vertices_forget(chunk_vertices, sizeof chunk_vertices / sizeof *chunk_vertices);
     if (occluder_block >= 0) {
         sceKernelFreePartitionMemory(occluder_block);
     }
@@ -347,7 +349,8 @@ void occl_pass(void *draw_fb)
     const OcclChunk *ch = (const OcclChunk *)(occluder_file + sizeof(OcclHead));
     const u8 *vb = (const u8 *)(ch + occluder_header->nchunks);
     f32 ty = pass.ty, tx = ty * ((f32)OCCL_W / OCCL_H), ny = sqrtf(1.0f + ty * ty), nx = sqrtf(1.0f + tx * tx);
-    u32 first = 0, count = 0;
+    const u8 *first = 0;
+    u32 count = 0;
     for (u32 i = 0; i <= occluder_header->nchunks; i++) {
         int in = 0;
         if (i < occluder_header->nchunks) {
@@ -357,17 +360,24 @@ void occl_pass(void *draw_fb)
             f32 z = -(pass.r[2][0] * d[0] + pass.r[2][1] * d[1] + pass.r[2][2] * d[2]);
             in = z > -r && z < pass.far + r && fabsf(x) - z * tx < r * nx && fabsf(y) - z * ty < r * ny;
         }
-        if (in && count && first + count == ch[i].first) {
+        const u8 *at = 0;
+        if (in) {
+            at = vb + ch[i].first * 8;
+            if (i < sizeof chunk_vertices / sizeof *chunk_vertices) {
+                at = vram_vertices(&chunk_vertices[i], at, ch[i].count * 8);
+            }
+        }
+        if (in && count && first + count * 8 == at) {
             count += ch[i].count;
             continue;
         }
         if (count) {
-            sceGuDrawArray(GU_TRIANGLES, GU_COLOR_5650 | GU_VERTEX_16BIT | GU_TRANSFORM_3D, count, 0, vb + first * 8);
+            sceGuDrawArray(GU_TRIANGLES, GU_COLOR_5650 | GU_VERTEX_16BIT | GU_TRANSFORM_3D, count, 0, first);
             stat_pass_tris += count / 3;
             count = 0;
         }
         if (in) {
-            first = ch[i].first;
+            first = at;
             count = ch[i].count;
         }
     }

@@ -10,6 +10,7 @@ static NrMesh *nr_find_mesh(const void *d, const void *tpl, const void *atpl, in
     }
     m = calloc(1, sizeof *m);
     if (!m) {
+        glue_gx_out_of_memory();
         return 0;
     }
     m->d = d;
@@ -74,7 +75,9 @@ static NrMesh *nr_find_mesh(const void *d, const void *tpl, const void *atpl, in
     }
     nr_built++;
     m->k2 = dl_model_key;
-    if (!skin) {
+    if (skin) {
+        m->shadow = dl_load_shadow();
+    } else {
         m->bb = nr_billboard_load(m, BB_K1);
         m->crown = nr_billboard_load(m, CROWN_K1);
         if (m->bb) {
