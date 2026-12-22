@@ -1,7 +1,7 @@
 # Media Engine libraries -> $(OUT)/lib*.a (flags as in the original CMake files; see README.md). Called by link.py.
 OUT ?= ../../build/me
 SDK := $(shell psp-config --pspsdk-path)
-DEFS = -I$(PSPDEV)/psp/include -I$(SDK)/include -DPSP -D_PSP_FW_VERSION=600 -D__PSP__
+DEFS = -I. -I$(PSPDEV)/psp/include -I$(SDK)/include -DPSP -D_PSP_FW_VERSION=600 -D__PSP__
 LIBFLAGS = $(DEFS) -Os -G0 -Wall -fno-pic
 CORE = me-core-mapper
 MIST = $(addprefix $(OUT)/mist_,me-mist-kcall.o me-mist-utils.o me-mist.o me-mist-eshot.o)
