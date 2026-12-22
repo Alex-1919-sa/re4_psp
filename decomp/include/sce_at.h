@@ -165,8 +165,8 @@ struct SCE_AT_DATA_MES {
 
 // Item use payload (type 0x11): the item that becomes usable from the inventory.
 struct SCE_AT_DATA_USE {
-    u16 pad_0;
-    u16 use_id;           // 0x02 (0x5E)  low half of PS2's u32 use_id
+    u16 use_id;           // 0x00 (0x5C)  low half of PS2's u32 use_id (little-endian: first; the GameCube has it at 0x02)
+    u16 pad_2;
 };
 
 // Position jump payload (type 0x13).

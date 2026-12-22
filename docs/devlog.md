@@ -28,6 +28,13 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22, night: key items do nothing at their door (user report)
+
+r104, Hexagonal Emblem: "Use" had no effect. An item-use area (type 0x11) names the item that becomes usable while the player stands in
+it. The PS2 stores the number as a 32-bit value; `SCE_AT_DATA_USE` read its low half at the GameCube's big-endian place (offset 2), which is
+always 0 here, so `cItemMgr::use` refused every key item. The struct now has `use_id` first. All 49 such areas of the disc (r101 to r51c)
+store the number the same way. No new conversion needed.
+
 ### 2026-12-22, night: windows that do not break, items that cannot be examined (user report)
 
 - **Windows.** `ETS_DATA::type` is the low byte of the u16 slot number. An old literal patch in prep.py put it at the little-endian place,

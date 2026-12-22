@@ -70,6 +70,8 @@ Measured on a PSP-2000, 2026-12-19:
 
 ## Fixed 2026-12-22
 
+- Key items could not be used on doors and locks (user report, Hexagonal Emblem in r104): "Use" did nothing at any of the 49 places of
+  the game that take an item. Checked in PPSSPP: the emblem opens the door to r107.
 - Only the first window in a room could be smashed (user report): Ganados climbed through the others and Leon hopped over them. All
   breakable objects of a room shared one "broken" flag. Checked on a PSP: Leon smashes two windows of r101 one after the other.
 - Items and treasures could not be examined (user report): the converter left out their models. Checked on a PSP with the pistol.
