@@ -28,6 +28,17 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22: mesh simplifier in C (decim.c)
+
+- Profile of one room (r101, 520 s single process): 87 % in gemodel._decimate (edge collapses, near_ok, faces_ok), plus
+  24 s in the far-list gate _surf_err (scipy cKDTree).
+- `port/tools/decim.c` (built on first use into build/bin/libdecim, `-ffp-contract=off`, ctypes): the collapse loop for
+  tol=None / not loose / not sym (the _far and near paths), and the gate as a threshold check (grid search). Integer parts
+  exact as Python's ints (int128), Python int/int division correctly rounded. `RE4_DECIM_PY=1` = the old Python path.
+- Checks: r102 477 of 477 calls identical to Python; r101 output folder byte-identical. r101 520 s -> 54 s.
+- Full player flow (release zip, venv, build.sh with the ISO, 10 cores): 19.6 min (conv 11.8 min), was 69 min; package
+  1920 files, 2.1 GB.
+
 ### 2026-12-21 (night): CI release, player README, docs check
 
 - `.github/workflows/build.yml`: every push to main builds in the `pspdev/pspdev` image (build.py, link.py, edram4 + mefw prx),

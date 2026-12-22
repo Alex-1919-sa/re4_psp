@@ -62,7 +62,7 @@ source .venv/bin/activate
 ./build.sh "/path/to/Resident Evil 4 (USA).iso"
 ```
 
-This takes about an hour. It checks first that everything is there and that the disc is the right one, and says what is
+This takes about 20 minutes on a recent Mac. It checks first that everything is there and that the disc is the right one, and says what is
 missing. If it stops, run the same two lines again: finished steps are skipped. At the end it prints `Done.`
 
 ### 4. Copy to the memory stick
