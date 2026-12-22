@@ -41,11 +41,15 @@ static struct {
     u8 *packs, *work; /* the packet ring, the decoder's memory */
     u32 packs_left;   /* 2 KB packs not read yet */
     volatile int decoded, shown, quit, done;
+    volatile int step, result, put, avail; /* decoder: the call it is in (0 between pictures), last results (log) */
     int open, audio, paused, late, ticks; /* late: ticks whose due picture was not decoded yet */
+    int stall, stall_at; /* ticks since the decoder's last picture, that picture */
     u32 t0, tpause;
     char sound[160]; /* the .vgs, started with the first picture; "" after that */
 } movie;
 static TexObj tob __attribute__((aligned(16)));
+static int mov_lost; /* a decoder thread never came back: no more movies until a restart */
+#define STALL_TICKS 180 /* 3 s at 60 ticks */
 
 #define PMF_PACKS 192 /* packet ring: 384 KB, seconds of film */
 #define PMF_PACK 2048
@@ -82,16 +86,23 @@ static void pmf_decode(SceMpeg *mpeg, SceMpegStream *stream)
     while (!movie.quit) {
         int avail = sceMpegRingbufferAvailableSize(&pmf_ring.r), put = 0;
         if (avail >= 32 && movie.packs_left) {
+            movie.step = 1;
             put = sceMpegRingbufferPut(&pmf_ring.r, 32, avail);
+            movie.put = put;
         }
+        movie.avail = avail;
+        movie.step = 0;
         /* slot k % 4 held picture k - 4: the GE may read shown and shown - 1 */
         if (k > movie.shown + 2) {
             sceKernelDelayThread(2000);
             continue;
         }
         SceInt32 unk = 0, got = 0;
+        movie.step = 2;
         int r = sceMpegGetAvcAu(mpeg, stream, &pmf_au.au, &unk);
         void *picture = movie.ring[k % NRING];
+        movie.result = r;
+        movie.step = 3;
         u32 t0 = sceKernelGetSystemTimeLow();
         if (r == 0) {
             /* the decoder writes behind the cache */
@@ -251,6 +262,9 @@ int re4_mov_open(const char *fname)
 {
     char p[160];
     re4_mov_close();
+    if (mov_lost) {
+        return 0;
+    }
     memset(&movie, 0, sizeof movie);
     movie.fd = -1;
     movie.th = -1;
@@ -311,11 +325,23 @@ int re4_mov_tick(void)
     if (t > movie.shown) {
         movie.shown = (int)t;
     }
-    if (++movie.ticks % 1800 == 0) {
-        glue_log("mov: tick %d shown %d decoded %d audio %d pos %d ended %d paused %d\n", movie.ticks, movie.shown,
-                 movie.decoded, movie.audio, pos, ended, movie.paused);
+    if (++movie.ticks % 600 == 0) {
+        glue_log("mov: tick %d shown %d decoded %d audio %d pos %d ended %d paused %d | step %d au %08x put %d avail %d left %u\n",
+                 movie.ticks, movie.shown, movie.decoded, movie.audio, pos, ended, movie.paused, movie.step, movie.result,
+                 movie.put, movie.avail, movie.packs_left);
     }
     if (movie.shown >= (int)movie.n - 1 && (!movie.audio || ended)) {
+        return 0;
+    }
+    /* 2026-12-22: once in five runs the firmware decoder stopped at a picture without an error (opening, 1627 of 2278)
+     * and the game waited for ever: give the movie up */
+    if (movie.stall_at != movie.decoded || movie.paused || t < movie.decoded || movie.decoded < 0 ||
+        movie.decoded >= (int)movie.n - 1) { /* the sound may run on after the last picture */
+        movie.stall_at = movie.decoded;
+        movie.stall = 0;
+    } else if (++movie.stall >= STALL_TICKS) {
+        glue_log("mov: decoder stalled at picture %d of %u: step %d au %08x put %d avail %d left %u\n", movie.decoded,
+                 movie.n, movie.step, movie.result, movie.put, movie.avail, movie.packs_left);
         return 0;
     }
     /* decoder stopped on an error */
@@ -383,14 +409,23 @@ void re4_mov_close(void)
 {
     if (movie.th >= 0 && movie.open) {
         movie.quit = 1;
-        sceKernelWaitThreadEnd(movie.th, 0);
-        sceKernelDeleteThread(movie.th);
+        SceUInt wait = 2000000;
+        if (sceKernelWaitThreadEnd(movie.th, &wait) < 0) {
+            glue_log("mov: the decoder thread does not end (step %d)\n", movie.step);
+            mov_lost = 1;
+        } else {
+            sceKernelDeleteThread(movie.th);
+        }
     }
     if (movie.open) {
         mus_movie_stop();
         me_request_firmware(0);
         glue_log("mov: closed after frame %d of %u (decoded %d, decoder late on %d ticks)\n", movie.shown, movie.n,
                  movie.decoded, movie.late);
+    }
+    if (mov_lost) { /* the thread may still use its memory and file: left alone */
+        movie.open = 0;
+        return;
     }
     if (movie.fd > 0) {
         sceIoClose(movie.fd); /* 0: the static start state, not a file */

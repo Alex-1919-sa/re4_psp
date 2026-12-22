@@ -28,6 +28,33 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-22: characters, effects, fog and near walls against the PS2; bosses; movie safeguard
+
+Data must be converted again for Leon's textures, the window effect and the missing models.
+
+- Leon too bright: lamps with mask 0xFF belong to one kind of scenery (kind 5) on the PS2; the GameCube code gives them to everybody.
+  light.cpp skips them for characters (9 rooms: r100 r101 r105 r20e r400 r500 r504 r506 r530).
+- Character light is texture x factor x (ambient / 2 + lamps) / 128 without a cap (read from the PS2 while it ran). This replaces the
+  strength cap and the unscaled ambient of 2026-12-20/21. In r208 the enemies' lamps and brightness match the PS2.
+- Leon's textures were halved by the DXT1 path of the converter; full size now (conv.py, ps2body.py). Enemies are still halved.
+- Effect sprites use the PS2's colour rule (0x1eef60, esp_sub.cpp EspGeColor). Flames (flag 0x8000) get a gain of 1.5 because the
+  glow filter behind them (esp46, a screen copy) is off.
+- The house window was not drawn: the PS2 starts effect set 9 for window type 0 (emwindow.cpp).
+- Dog, bear traps and the medallion's popup are back (missing models and records in the conversion).
+- Fog: solid at the draw distance and fitted to the PS2 curve between 4 m and there, so nothing is cut off in plain view.
+- Holes in walls close to the camera (the well in r102): the world's near plane is 4 m. Scenery that reaches the zone between 1 m
+  and 4 m is drawn a second time with a nearer projection, as the characters already were (`nr_near_reach`).
+- Bosses: while one is alive the draw limit and its fog wall go away (game.cpp `bossAliveUpdate`, render_options.inl `boss_limit`,
+  3 % a frame in both directions); the haze is fitted up to 250 m, compared with the PS2 at the lake.
+- Movies: once in five runs the firmware's decoder stopped at a picture without an error. After 3 s the movie is given up and the
+  game goes on (mov.c).
+- PSP, before and after: bonfire 27.26 -> 27.30 fps, village house 27.28 -> 27.14, r109 29.90 both. Bosses with the 18 m limit and
+  with a first rule of 40 m: r119 29.90 both, lake 29.84 -> 29.80, r11e 29.90 both. The final rule without a limit was not run
+  on the PSP yet.
+- The PS2 executable holds a table of 4,890 function names (at 0x38a4f0, 12 bytes: name, address, hash). The lake's water on the PS2 is
+  six id 08 effect sprites; the simulated grid of Espgen42 is not drawn there (Espgen42_Trans is empty). Tile seams: open.
+- Sharpness starts at 5 of 10 when there is no sharp.txt.
+
 ### 2026-12-22: Linux conversion read wrong data ("unpack_from requires a buffer of at least ...", "not a container body at 0x400")
 
 Cause: since 8ea3b92 conv.py converts in a process pool. Python 3.13 on Linux forks the workers, so they inherit the
@@ -63,7 +90,7 @@ Not run on a real Linux machine. Data made on Linux with 8ea3b92 must be convert
   are not what costs there; enemy logic, characters and scenery are. In the look view effects are about 5 ms.
 - A quarter of the effects' drawing time was one memcpy: frames of animated sheets copied into the eDRAM ring and never used again
   (3 a frame, 35 KB). `vram_imm_warm`: a texture is copied in its 4th frame of use, one copy a frame at most; until then the GE reads
-  it from RAM. Not measured on the PSP yet.
+  it from RAM. PSP: look view 25.58 -> 26.70 fps (38.78 -> 37.14 ms CPU), bonfire 24.42 -> 24.90 fps (43.40 -> 42.54 ms).
 - Fog cut, same village view: 18 m 42.0 ms, 30 m 43.1, 40 m 44.1. Left at 18 m.
 - Data: build/disc_r2 is a full reconvert now (1,922 files); the set before it is build/disc_r2_before_full.
 
@@ -232,7 +259,8 @@ offline (conv.MES_REPLACE; codes: a-z ASCII + 0x60, A-Z + 0x66, space 0x80, '.' 
 WIDESCREEN ON / OFF row (layout unit 0x0E and its children; the GC code never read it, CFG_WIDE_MODE only moves debug
 bars) is hidden (option.cpp hideWideRow). disc_r2: etc/core.das and ss/eng/option.dat reconverted and installed (old ones
 in build/disc_r2_bak_1221), gedup + cliptab rerun. PPSSPP: label, help text, slider 0 -> 3 -> 6, row gone (build/run/opt9s).
-Leon's textures: PS2 pl00 is at most 256 x 256 and PL_CAP is 256 (2026-12-19), so Leon is already at full PS2 resolution.
+Leon's textures: PS2 pl00 is at most 256 x 256 and PL_CAP is 256 (2026-12-19). Wrong conclusion at the time: they were still
+halved on the DXT1 path, see 2026-12-22 (characters).
 
 ### 2026-12-21: Ganado cap off, occlusion culling on (big boss's order)
 
@@ -1002,7 +1030,7 @@ historical cuts are outstanding work, not completion exemptions. Older dated not
   larger ones in effect packs (ps2body.eff_be, gc_tpl soft_t4=True: the 128 x 128 glows) quantize with alpha
   (ps2swap.quantize_rgba) and go T4 on any path (T4_FX, conv.ps2_fx). core.das 4.04 MB. Tried: small soft effect
   textures as T4 too (core 2.36 MB): r208's torch stands, their flames and the aim laser were not drawn (cause not found).
-  (3) Pink, thin, gappy torch flames: the PS2 effect colours are GS values (128 = 1.0). esp_sub.cpp EspGeColor sets
+  (3) (Replaced 2026-12-22 by the PS2 colour rule.) Pink, thin, gappy torch flames: the PS2 effect colours are GS values (128 = 1.0). esp_sub.cpp EspGeColor sets
   GE_DBL for every effect draw and doubles the alpha (torch: dark gaps gone, B < G). EspGeChanCol keeps colour x 1
   (untextured trails: GS has no x 2 there). Whole PS2 disc reconverted with the live T4 registry.
 - 2026-12-05 (PS2 data: partner Ashley HALT in model.cpp(1907), "EspDataLoad():EffData [PL01] Invalid", then

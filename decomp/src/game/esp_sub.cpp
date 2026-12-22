@@ -102,52 +102,32 @@ void EspGeMode(cEsp* esp, GeMode* m)
     }
 }
 
-// PSP: ChannelSet's colour as the GE vertex colour (texture x colour on the GE). Tool_flg 0x40: lit by the effect
-// lights (ambient + each light's colour x intensity; the GX channel had no diffuse term), 0x40 / 0x80: colour x 4 (x 2
-// here, x 2 by the GE's colour doubling: GE_DBL), 0x20000: alpha x 4.
+// PSP: ChannelSet's colour as the GE vertex colour, after the PS2's routine (0x1eef60): colour and alpha are halved for the GS
+// (128 = 1.0), so 255 is full brightness; Tool_flg 0x80 doubles the colour, 0x20000 takes the alpha x 4; blend types 2 / 3 use
+// 1/8 of the colour. The PS2 ignores 0x40 (the GameCube's lit sprites).
 extern "C" u32 re4_r2off;
-static int esp_inb, espLit_ok;   // PSP: inside EspBatchAdd; espLit valid for this run
-static f32 espLit[3];
 u32 EspGeColor(cEsp* esp, GXColor col, GeMode* m)
 {
-    f32 r = col.r, g = col.g, b = col.b, a = col.a;
-    if (esp->m_Tool_flg & 0x40) {
-        f32 lr, lg, lb;
-        if (esp_inb && espLit_ok && !(re4_r2off & 0x200000)) {   // PSP: the light sum is constant within one ExecOt run
-            lr = espLit[0], lg = espLit[1], lb = espLit[2];
-        } else {
-        cEspSystem* sys = g_pEspSys;
-        GXColor amb = LightMgr.getEnvPtr()->AmbientEsp;
-        lr = amb.r, lg = amb.g, lb = amb.b;
-        for (int i = 0; i < sys->EspLightEnv.Light_num; i++) {
-            cLight* l = sys->EspLightEnv.LightData[i];
-            if (l != NULL) {
-                lr += l->Col.r * l->Intensity;
-                lg += l->Col.g * l->Intensity;
-                lb += l->Col.b * l->Intensity;
-            }
-        }
-        if (esp_inb) {
-            espLit[0] = lr, espLit[1] = lg, espLit[2] = lb, espLit_ok = 1;
-        }
-        }
-        r *= (lr > 255.0f ? 255.0f : lr) * (1.0f / 255.0f);
-        g *= (lg > 255.0f ? 255.0f : lg) * (1.0f / 255.0f);
-        b *= (lb > 255.0f ? 255.0f : lb) * (1.0f / 255.0f);
+    u32 a = col.a;
+    if ((esp->m_Blend_type == 2 || esp->m_Blend_type == 3) && a > 1) {
+        col.r >>= 3;
+        col.g >>= 3;
+        col.b >>= 3;
     }
-    if (esp->m_Tool_flg & 0xC0) {
-        r *= 2.0f;
-        g *= 2.0f;
-        b *= 2.0f;
+    if (esp->m_Tool_flg & 0x80) {
+        m->tfx |= GE_DBL;
+    } else if (esp->m_Tool_flg & 0x8000) {
+        // shortcut: the PS2 marks these sprites (flames) in the frame's alpha, blurs a small copy of them and adds it back.
+        // No screen copy here: only the gain on the sprite itself, x 1.5, not the halo around it.
+        m->tfx |= GE_DBL;
+        col.r = col.r * 3 >> 2;
+        col.g = col.g * 3 >> 2;
+        col.b = col.b * 3 >> 2;
     }
-    // PSP: the effect data is the PS2's (BIO4DAT EFF), its colours GS values (128 = 1.0, GS MODULATE):
-    // x 2 by the GE's colour doubling. Without it r208's torch flames (record colour c8c3ff) drew pink and dim
-    m->tfx |= GE_DBL;
     if (esp->m_Tool_flg & 0x20000) {
-        a *= 4.0f;
+        a = a > 63 ? 255 : a * 4;
     }
-    a *= 2.0f;   // the alpha too (GS 0x80 = 1.0): r208 torch flames drew thin with dark gaps without it
-    return ge_rgba(r > 255.0f ? 255 : (u32) r, g > 255.0f ? 255 : (u32) g, b > 255.0f ? 255 : (u32) b, a > 255.0f ? 255 : (u32) a);
+    return ge_rgba(col.r, col.g, col.b, a);
 }
 
 // PSP: the effect texture's GXTexObj for pattern ptn (its TLUT loaded for CI formats) and its work in *out (the
@@ -588,7 +568,6 @@ void EspBatchReset()
     esp_bn = esp_bcur = 0;
     sprStatReset();
     espAnm_id = -1;
-    espLit_ok = 0;
 }
 class cEsp0b;
 void Esp0b_Trans(cEsp0b* esp);
@@ -612,9 +591,7 @@ int EspBatchAdd(void* p, void (*func)(void*))   // 0: the run is full
 }
 static void espBatchPrep(cEsp* esp)
 {
-    esp_inb = 1;
     espPrep(esp, &esp_b[esp_bn++]);
-    esp_inb = 0;
 }
 int EspBatchAdd(void* p)   // 0: the run is full
 {
@@ -625,9 +602,7 @@ int EspBatchAdd(void* p)   // 0: the run is full
         esp_bn++;
         return 1;
     }
-    esp_inb = 1;
     espPrep((cEsp*) p, &esp_b[esp_bn++]);
-    esp_inb = 0;
     return 1;
 }
 // fx2: the whole run is drawn at its first EspBatchDraw (ExecOt draws nothing else between the entries of a
@@ -1350,7 +1325,7 @@ int EspSeqSet(cEspSeqTbl* pSeq, cEffectCore* pCore, u32* pRand_seed, cModel* pMo
               ESPSEQ_CONTROL* pSct, Vec* pOffset)
 {
     static int bl[6][4] = {
-        {1, 4, 5, 0}, {1, 4, 1, 0}, {1, 1, 1, 0}, {1, 2, 1, 0}, {1, 2, 0, 0}, {1, 4, 3, 0},
+        {1, 4, 5, 0}, {1, 4, 1, 0}, {1, 1, 1, 0}, {1, 4, 1, 0}, {1, 2, 0, 0}, {1, 4, 5, 0},   // 3, 5: as the PS2 (0x322c70)
     };
     Vec v;
     Mtx m;

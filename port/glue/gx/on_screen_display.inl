@@ -11,7 +11,7 @@ static f32 osd_camera[12];
  * game's brightness slider, option.cpp). 0 = the full half-pixel blur, SHARP_MAX = no blur. Kept in sharp.txt in the
  * game folder. */
 #define SHARP_MAX 10
-static int sharp_level, sharp_loaded;
+static int sharp_level = 5, sharp_loaded;
 static char menu_label[56]; /* a line for the pause menu (bottom centre); empty: none */
 static void sharp_file(int write)
 {

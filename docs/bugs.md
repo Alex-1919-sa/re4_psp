@@ -7,6 +7,11 @@ The single list of open defects. A line goes away only after a check on a real P
 - r20b: part of a hedge / wall missing. r30c: the camera is inside a wall. r11c: camera. r212: edge of the jacket.
 - r328 grey water; r333 white spike; r105 white streak; r100 sky: no clouds (TexRender copy not made; the white corner patch is fixed); r308 overlay; r214 water texture; r404.
 - A hole in Leon's nape.
+- r10b (lake): seams between the water's tiles.
+- r11f: the cutscene with button prompts shows no characters.
+- r117: rain that the PS2 does not have. r100: outlines around trees, the light pool in front of the house. r224: lava does not glow.
+- r208: textures flicker. r102 well: the rock is blurry. Enemies' textures are half the PS2's size.
+- Movies look coarse.
 - Character shape shadows missing (GameCube: projected from Id 4 lights; the port draws foot blobs, as the PS2 data does).
   Scenery sun shadows: GE prototype in r100 behind sunshadow.txt (2026-12-21, PSP: visible, +5.5 ms CPU / +4.4 ms GE:
   too slow for default). Sun per room and the ME move still open. The PS2 disc has no shadow light for them.
@@ -45,7 +50,7 @@ Measured on a PSP-2000, 2026-12-19:
 - Freeze after the r101 bell cutscene (once, 2026-12-21): the game thread stayed suspended. Not reproduced since; the freeze
   dump now names the stuck task.
 - Ganados never grab Leon (the grab check is not reached within 1.1 m).
-- r103: shooting a medallion shows no popup.
+- r103: shooting a medallion showed no popup. Fixed in the code, not checked on a PSP yet.
 - The PS2's ambient sound emitters, door sounds and reverb tables (ESE, DSE, STB entries) are dropped by the converter.
 - r106: sound effects keep looping (one short effect about every 0.7 s; `selog.txt` logs the requests).
 - r101 house at x -5878 z -13142: 24 fps, 42 ms CPU in a simple view.

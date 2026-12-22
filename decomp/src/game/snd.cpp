@@ -1004,6 +1004,13 @@ u32 SndCall(u16 blk, u16 no, Vec* pos, int id, int vol, cUnit* obj)
             }
         }
 
+#ifdef __psp__
+        if (glue_switch_present("selog.txt")) {   // PSP port: what the request became
+            Vec* e = &pG->Camera.param.Campos;
+            OSReport("sev: blk %d no %d vol %d svol %d pan %d dist %d curve %d\n", blk, no, v, sv, pan,
+                     pos ? (int) sqrtf((pos->x - e->x) * (pos->x - e->x) + (pos->z - e->z) * (pos->z - e->z)) : -1, vol_calc);
+        }
+#endif
         History.idx++;
         History.idx = LOOP_IDX(History.idx, 24);
         History.blk[History.idx] = blk;

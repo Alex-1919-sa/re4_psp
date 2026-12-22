@@ -141,13 +141,9 @@ def tpl(d, base=0, fit=True):
         if not (fit and th):
             continue
         if top == "em":
-            # 2026-12-05: not the colour + mask pairs of player / partner models (plNN): Leon's PS2 hair (128 x 64 colour
-            # + strand mask) at 64 x 32 lost the strand tips and drew as a solid cap
-            pair = i + 1 < count and order0[i + 1] and be32(d, base + th + 4) == 14 and be32(d, base + order0[i + 1] + 4) in (0, 1) \
-                and d[base + th:base + th + 4] == d[base + order0[i + 1]:base + order0[i + 1] + 4]
-            mask = i > 0 and order0[i - 1] and be32(d, base + th + 4) in (0, 1) and be32(d, base + order0[i - 1] + 4) == 14 \
-                and d[base + th:base + th + 4] == d[base + order0[i - 1]:base + order0[i - 1] + 4]
-            if not (CUR_PATH.split("/")[-1].startswith("pl") and (pair or mask)):
+            # not the player and partner models (plNN): PL_CAP. Until 2026-12-22 they were halved here too, through DXT1:
+            # Leon's jacket 128 x 128, blotchy, without the leather grain
+            if not CUR_PATH.split("/")[-1].startswith("pl"):
                 half.add(th)
         elif top.startswith("st") and i + 1 < count and order0[i + 1]:
             a, b = base + th, base + order0[i + 1]
@@ -1554,6 +1550,7 @@ ENTRY["SAR"] = sar
 ENTRY["EMI"] = emi
 ENTRY["FSE"] = fse
 NEUTRAL.add("OSD")      # only stored (pG->pOsd), never read
+NEUTRAL |= {"STB", "DSE", "ESE"}      # sound tables of the rooms: little-endian from the PS2 disc (ps2body.py)
 def vib(d, base, size):
     """VIB (pad.h VibDataTbl): u32 num, u32 ofs[num] (from the table) -> VIB_INFO {u32 num; VIB_DATA[num]
     (u16 flag, delay, time; u8 start, end level)}."""

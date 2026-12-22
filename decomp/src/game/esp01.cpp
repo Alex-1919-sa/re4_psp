@@ -298,19 +298,14 @@ GXTexObj* EspGeStd(cEsp* esp, GeMode* m, ESP_TEX_WK** tw, u32* c)
     return tex;
 }
 
-// The ChannelSet colour alone (lit by the effect lights with Tool_flg 0x40), for draws that set their own TEV
-// afterwards (PASSCLR or a scale-1 stage): EspGeColor without the TEV scales.
+// The ChannelSet colour alone, for draws that set their own TEV afterwards (PASSCLR or a scale-1 stage): EspGeColor without the
+// colour and alpha scales.
 u32 EspGeChanCol(cEsp* esp, GXColor col)
 {
     GeMode t;
     u32 f = esp->m_Tool_flg;
 
-    if (f & 0x40) {   // EspGeColor doubles lit colours (ChannelSet's TEV x4): halve first
-        col.r >>= 1;
-        col.g >>= 1;
-        col.b >>= 1;
-    }
-    esp->m_Tool_flg = f & 0x40;
+    esp->m_Tool_flg = 0;
     u32 c = EspGeColor(esp, col, &t);
     esp->m_Tool_flg = f;
     return c;

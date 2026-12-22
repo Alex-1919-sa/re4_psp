@@ -229,6 +229,28 @@ static int nr_clip_emit(MeClip *cc, u32 vt, const u8 *vb, int vs, const void *st
     return 1;
 }
 
+/* Scenery between the game's near plane and near_plane_min (a wall beside a cramped camera: r102's well tunnel showed the void
+ * behind it). A cell that reaches into that small part of the view asks for the near pass (renderer_state.inl near_pass_on);
+ * nr_draw then draws the model a second time, and only such cells pass here. */
+static int near_scenery_hit;
+static int nr_near_reach(const f32 lo[3], const f32 hi[3])
+{
+    const f32(*m)[4] = position_matrices[current_position_matrix];
+    f32 reach[3] = {near_plane_min / proj[0][0], near_plane_min / proj[1][1], (near_plane_min - NEAR_PASS_ZNEAR) * 0.5f};
+    f32 mid[3] = {0.0f, 0.0f, (near_plane_min + NEAR_PASS_ZNEAR) * -0.5f};
+    for (int r = 2; r >= 0; r--) {
+        f32 c = m[r][3] - mid[r], h = reach[r];
+        for (int a = 0; a < 3; a++) {
+            c += m[r][a] * (lo[a] + hi[a]) * 0.5f;
+            h += fabsf(m[r][a]) * (hi[a] - lo[a]) * 0.5f;
+        }
+        if (fabsf(c) > h) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* trisdump.txt: one scenery cell (cliptab.py): how it was drawn: C clipped, I inside, H hidden by the occluders, O off screen */
 static NR_COLD void nr_dump_cell(const NrMesh *m, u32 pi, u32 cell, u32 n, char how, const s16 *b, f32 k)
 {
@@ -256,7 +278,7 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
             nr_clipbox_mode >= 3 && !m->dyn && m->np > 2 && m->box.nv ? nr_clipbox_mesh_mask(&m->box, k, pl) : 31;
     }
     const GeometryHeader *h = e->h;
-    int outside;
+    int outside, near_test = 0;
     if (!nr_clipbox_mode) {
         outside = nr_clipbox_corners(h, k, pl);
     } else if (*guard_mask == 31) {
@@ -272,6 +294,21 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
                 glue_log("clipbox mismatch: frame %u part %u\n", stat_frames, pi);
             }
             outside = reference;
+        }
+    }
+    if (!m->dyn && (outside || near_pass_drawing)) {
+        f32 lo[3], hi[3];
+        for (int a = 0; a < 3; a++) {
+            lo[a] = h->bmin[a] * k;
+            hi[a] = h->bmax[a] * k;
+        }
+        int reach = nr_near_reach(lo, hi);
+        if (near_pass_drawing && !reach) {
+            return 1;
+        }
+        near_test = reach && (near_pass_drawing || !near_scenery_hit);
+        if (near_test && !e->nck) {
+            near_scenery_hit = 1;
         }
     }
     if (!outside) {
@@ -339,6 +376,15 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
         for (u32 i = 0; i <= e->nck; i++, cp += 20) {
             u32 first = i < e->nck ? ((const u32 *)cp)[0] : ni, cnt = i < e->nck ? ((const u32 *)cp)[1] : 0;
             int cls = i < e->nck ? nr_cell_class((const s16 *)(cp + 8), pk, sk) : 3;
+            if (near_test && cls < 2) {
+                const s16 *b = (const s16 *)(cp + 8);
+                f32 lo[3] = {b[0] * k, b[1] * k, b[2] * k}, hi[3] = {b[3] * k, b[4] * k, b[5] * k};
+                if (nr_near_reach(lo, hi)) {
+                    near_scenery_hit = 1;
+                } else if (near_pass_drawing) {
+                    cls = 2;
+                }
+            }
             if (cls < 2 && i < e->nck && nr_occ_v) { /* occlusion (occl.c) per cell */
                 const s16 *b = (const s16 *)(cp + 8);
                 f32 lo[3] = {b[0] * k, b[1] * k, b[2] * k}, hi[3] = {b[3] * k, b[4] * k, b[5] * k};

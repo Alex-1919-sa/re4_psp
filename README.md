@@ -104,7 +104,7 @@ To update to a new release, do steps 2 to 4 again with the new zip and copy over
 | SELECT / START | map / options |
 | hold SELECT, press Circle | screenshot |
 
-Options, Screen Adjust, Sharpness: 0 is the soft picture, 10 the sharp one.
+Options, Screen Adjust, Sharpness: 0 is the soft picture, 10 the sharp one (5 at first).
 
 ## Known problems
 
@@ -232,6 +232,6 @@ After a change to a converter, convert again into a new folder: `port/tools/ps2b
 - The decompilation: https://github.com/adonis-singh/re4 and its contributors
 - Media Engine libraries: mcidclan (MIT, `port/third_party`)
 - The PSP toolchain: pspdev
-- Discord user .milk for extensive testing of the alpha
+- Special thanks to discord user .milk for extensive alpha testing and countless bug reports
 
 Resident Evil 4 belongs to Capcom. This project is not connected with Capcom, Nintendo or Sony.

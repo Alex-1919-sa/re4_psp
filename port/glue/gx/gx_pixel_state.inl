@@ -103,11 +103,29 @@ extern f32 glue_dl_far;
 /* Fog hides the draw-distance cut (re4dc idea): the game's linear fog keeps its value 5000 units before the
  * cull distance and reaches 100 % at it. The GE fog is one linear ramp, so the faint fog nearer than that is lost. */
 int glue_fog_probe;
-int glue_fog_var; /* fogvar.txt test: 2 no ramp in every room; 9 the type-4 ramp as before 2026-12-21 */
+int glue_fog_var; /* fogvar.txt test: 2 no ramp in every room; 9 type 4 ramped like the linear fogs */
 static int fog_curve;
+#define FOG_FIT_FAR 250000.0f /* the far end of that line at most: with no draw limit (bosses) this matched the PS2 lake best */
+#define FOG_NEAR 400.0f /* the view depth where a type-4 line keeps the game's fog value */
+static f32 fog_near_value;
 static void fog_fit(void)
 {
     f32 s = fog_start, e = fog_end, far = glue_dl_far;
+    /* Rule (user, 2026-12-22): the fog is solid at the draw distance in every room, so nothing is seen falling apart or
+     * popping in there (r100's farmhouse lost its walls at 30 m in 60 % fog). Type 4: the haze near the camera as the
+     * game has it, 100 % at the cut. */
+    int ramp = e > far && fog_ramp && !re4_look_view && glue_fog_var != 2;
+    if (ramp && fog_curve && fog_near_value < 0.99f && far > FOG_NEAR) {
+        f32 k = (far - FOG_NEAR) / (1.0f - fog_near_value);
+        fog_ge_start = FOG_NEAR - fog_near_value * k;
+        fog_ge_end = far;
+        return;
+    }
+    if (ramp && far <= fog_original_start) { /* the game's fog starts past the cut: only the last 30 % before it */
+        fog_ge_start = far * 0.7f;
+        fog_ge_end = far;
+        return;
+    }
     if (far > fog_original_start) {
         if (e > far && fog_ramp) {
             s = fog_original_start;
@@ -120,10 +138,7 @@ static void fog_fit(void)
     }
     /* the game's fog start kept, full fog at the cull distance (moving the start out to meet the cull
      * distance took the haze off everything nearer: r101 3161 -> 16870, distant trees black, scenes far too dark) */
-    /* the PS2 fog curve (type 4, fitted to the cut distance in GXSetFog) is not ramped to full fog at the cut: the ramp
-     * left r100 without haze nearer than 25 m (PSP vs PS2 at the spawn: mean 34 / 48, p10 7 / 20; without: 46 / 48,
-     * 21 / 20). Distant objects appear about 60 % fogged at the cut. */
-    if (e > far && fog_ramp && far > s && !fog_curve && !re4_look_view && glue_fog_var != 2) {
+    if (ramp && far > s) {
         e = far;
         /* W1: a short cut distance makes the game's ramp (village start -7 m) nearly solid near the camera:
          * the start moves out to 30 % of the distance (closer fog wall, a deliberate concession) */
@@ -166,7 +181,7 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
      * distance keep the W1 ramp */
     fog_curve = 0;
     if ((type & 7) == 4 && fog_on) {
-        f32 z0 = 400.0f, z1 = re4_w1_far, x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
+        f32 z0 = FOG_NEAR, z1 = fminf(re4_w1_far, FOG_FIT_FAR), x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
         f32 f0 = x0 > 0.0f ? 1.1f - 0.11f / (x0 + 0.1f) : 0.0f, f1 = x1 > 0.0f ? 1.1f - 0.11f / (x1 + 0.1f) : 0.0f;
         if (f1 > 1.0f) {
             f1 = 1.0f;
@@ -177,6 +192,7 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
             fog_end = fog_start + k;
             fog_original_start = fog_start;
             fog_curve = glue_fog_var != 9;
+            fog_near_value = f0;
         }
     }
     fog_fit();

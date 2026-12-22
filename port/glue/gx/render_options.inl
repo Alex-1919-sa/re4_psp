@@ -61,7 +61,12 @@ static void nr_budget_frame(void)
         w1_boot = re4_w1_far;
     }
     extern unsigned char *pG;
-    re4_w1_far = re4_look_view ? LOOK_FAR : pG && *(u16 *)(pG + 0x4F9C) == 0x100 && w1_boot == 18000.0f ? 30000.0f : w1_boot;
+    f32 limit = pG && *(u16 *)(pG + 0x4F9C) == 0x100 && w1_boot == 18000.0f ? 30000.0f : w1_boot;
+    /* no port limit while a boss lives: he is never hidden by the fog wall (user, 2026-12-22). The limit moves 3 % a frame, so
+     * the wall does not jump when he appears or dies. */
+    static f32 boss_limit;
+    boss_limit = re4_boss_alive ? fminf(fmaxf(boss_limit, limit) * 1.03f, NO_FAR) : fmaxf(boss_limit * 0.97f, limit);
+    re4_w1_far = re4_look_view ? LOOK_FAR : boss_limit;
     if (re4_w1_on && !(re4_worldoff & 2) && fog_on && far > re4_w1_far) {
         /* W1: draw distance cut to re4_w1_far under fog (fog_fit ends the fog there); the game's scenery models
          * (trans.cpp kindid 2) past it get no batch, lights or draw. No fog (interiors): unchanged. worldoff 2: off */

@@ -146,6 +146,8 @@ int re4_w1_on;
  * own thin fog stays: at 18 m the view was a wall of fog (2026-12-22) */
 int re4_look_view;
 #define LOOK_FAR 130000.0f
+extern int re4_boss_alive; /* game.cpp */
+#define NO_FAR 1000000.0f
 /* trans.cpp / trans_lit.cpp: 1 = all scenery (kindid 2) takes the room ambient only. Never defined until 2026-12-20:
  * link.py stubbed the name as a function and the game read its first instruction word (non-zero), so lit scenery
  * (r100's tree trunks) got no lights and drew black. 0: the game's lights (PS2 baked scenery still skips them) */

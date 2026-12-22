@@ -74,6 +74,36 @@
 #include "etc_model.h"
 #include "light_area.h"
 
+#ifdef __psp__
+// PSP port: 1 = a boss is alive. render_options.inl then lifts the draw limit and the fog wall that comes with it.
+extern "C" { int re4_boss_alive; }
+static void bossAliveUpdate()
+{
+    if (pG->Frame_cnt & 7) {
+        return;
+    }
+    re4_boss_alive = 0;
+    for (u32 i = 0; i < EmMgr.getArrayNum(); i++) {
+        cEm* em = EmMgr.at(i);
+        if (!(em->be_flag & 1)) {
+            continue;
+        }
+        switch (em->id) {
+        case 0x2B:   // El Gigante
+        case 0x2C:   // Verdugo
+        case 0x2F:   // Del Lago
+        case 0x31:   // Saddler
+        case 0x32:   // U3
+        case 0x35:   // Mendez
+        case 0x38:   // Salazar
+        case 0x39:   // Krauser
+            re4_boss_alive = 1;
+            return;
+        }
+    }
+}
+#endif
+
 // game/read.cpp (C++ linkage)
 void* GetDataExt(void* arc, const char* tag, int no);
 // game/cons.cpp (C++ linkage)
@@ -610,6 +640,9 @@ void gameMainLoop()
     }
     if (slow) {
         EmMgr.move();
+#ifdef __psp__
+        bossAliveUpdate();
+#endif
         EmListWaitDelete();
         StaFlagOff(pG, STA_SE_BURST);
         ProcessTickGet(5, "EmMgr.move");

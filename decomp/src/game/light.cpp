@@ -514,6 +514,8 @@ static inline int lightHitCheckTab(cModel* pMod, int type, const LTabEnt* e)
     li->getPos(pMod, &pos);
     return GetDistance3(&pos, &lpos) < li->Size.x + e->Radius || e->Radius == 0.0f;
 }
+// PS2 0x223ba0: a light with mask 0xFF is for models of kind 5 alone (scenery with SMX flag 0x80, not made here), nobody
+// else gets it. The GameCube code gave it to every model: r100's house lit Leon with a white ambient of 255.
 void cLightMgr::setModel2(cModel* pMod)
 {
     if (s_ltab_frame != glue_frames_presented || s_ltab_gframe != pG->Frame_cnt || s_ltab_arr != nArray) {
@@ -524,7 +526,7 @@ void cLightMgr::setModel2(cModel* pMod)
         s_ltab_over = 0;
         for (u32 i = 0; i < nArray; i++) {
             cLight* l = fastAt(i);
-            if ((l->be_flag & 3) != 3 || l->Id == 4 || !checkKind(l->Kind) || (l->DispCol.r | l->DispCol.g | l->DispCol.b) == 0) {
+            if ((l->be_flag & 3) != 3 || l->EnableMask == 0xFF || l->Id == 4 || !checkKind(l->Kind) || (l->DispCol.r | l->DispCol.g | l->DispCol.b) == 0) {
                 continue;
             }
             if (s_ltab_n == 128) {
@@ -618,7 +620,7 @@ static void setModel2_full(cLightMgr* mgr, cModel* pMod)
     memclr_asm(pMod->LightInfo.pLight, sizeof(pMod->LightInfo.pLight));
     for (i = 0; i < mgr->nArray; i++) {
         l = mgr->fastAt(i);
-        if ((l->be_flag & 3) != 3) {
+        if ((l->be_flag & 3) != 3 || l->EnableMask == 0xFF) {
             continue;
         }
         if (l->EnableMask & pMod->LightInfo.EnableMask) {

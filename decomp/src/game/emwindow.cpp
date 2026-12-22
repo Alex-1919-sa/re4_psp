@@ -322,7 +322,10 @@ void cEmWindow::move()
         r_no_0 = 1;
         if ((!(this->ChkStatus() & 1))) {
             if (WindowData[type].breakEff == 1) {
-                EstSet(0, -1, &pos, &ang, eff, 8, 0x801, ESP_CORE_KIND_EMWINDOW00, this, 0);
+                EstSet(0, -1, &pos, &ang, eff, 8, pG->room_id == 0x311 ? 0xA01 : 0x801, ESP_CORE_KIND_EMWINDOW00, this, 0);
+            } else if (type == 0 && pG->room_id != 0x11F) {
+                // PS2 0x1e7e48, not in the GameCube code: the intact pane of et00 is effect 9 (its model is one tiny triangle)
+                EstSet(0, -1, &pos, &ang, eff, 9, 0x801, ESP_CORE_KIND_EMWINDOW00, this, 0);
             }
         }
         break;

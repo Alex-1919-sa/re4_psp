@@ -26,9 +26,9 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
                                                                    const void *pal, f32 depth)
 {
     /* lit: always with the GE's doubling (the PS2's sum reaches 255 = 2.0) */
-    /* characters: the PS2's colour factor below 1 (PS2_FACTOR 0.5 / 0.75) is not applied to them: Leon at the PS2
-     * spawns r103 / r100 / r102 (factor 0.5 / 0.75 / 1.5) PS2 48 / 53 / 42, PSP with it 21 / 43 / 42 (2026-12-21) */
-    f32 f = (pal && s < 1.0f ? 1.0f : s) * 0.5f;
+    /* characters too: texture x factor x (ambient / 2 + lights) / 128, exact in a GS dump of the r100 house (2026-12-22: floor
+     * 21 = 56 x 0.75 / 2, peak 195 = 21 + 155 x 1.5 x 0.75) */
+    f32 f = s * 0.5f;
     /* vertex colours only when the game's channel takes them (as material()): most scenery carries colours but is lit
      * with the material colour; with lighting on the GE ignores the stored colours (sceGuColorMaterial(0)) */
     if (__builtin_expect(!m->vc, 0)) {
@@ -93,13 +93,7 @@ static inline __attribute__((always_inline)) int nr_setup_lighting(NrMesh *m, u3
             sceGuMaterial(GU_AMBIENT | GU_DIFFUSE, color);
             ge_diffuse = color;
             ge_diff_bad = 0;
-            /* skinned (characters): no doubling. With it Leon came out 2x the PS2 (r100 frame 1480, PSP and PPSSPP: coat
-             * 101 / 54 against the PS2's 49 / 35, without 46 / 25): lit colours saturated, no shading (user 2026-12-20).
-             * Rigid lit scenery keeps it: not compared yet */
-            /* the codec / menu heads (f 2): PCSX2 GS dump of the codec (2026-12-17 snap): Leon's vertex colours floor
-             * 32 / 128 (ambient 15 x 2.1), median ~110, many 255 (2.0). Without the doubling: floor 0.12, cap 1.0 (dark
-             * hair and eyes, flat skin). With it: floor 0.24, cap 2.0. In-game characters (f <= 1) as measured 12-20 */
-            set_double_color(!pal || f > 1.0f);
+            set_double_color(1);
             set_light_bound(&m->box, pal ? 1.5f : 1.0f); /* skinned: the bind-pose box, grown for the pose */
             {
                 int ar = ambient_colors[0].r + (int)selected_extra_ambient[0],
@@ -511,7 +505,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             return 0;
         }
     }
-    int grouped = m->grp && test_box && !nr_far_off && projection_type == 0 && cr < 0 && !nr_nostatic &&
+    int grouped = m->grp && test_box && !nr_far_off && projection_type == 0 && cr < 0 && !nr_nostatic && !near_pass_drawing &&
                   !nr_dumping() && !(gx_dbg & (0x400 | 0x40000));
     const struct NrGroup *next_group = m->grp;
     for (u32 q = 0; q < m->np; q++) {
@@ -574,7 +568,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             continue;
         }
         const void *clip_state = test_guard ? m->sfrag[i] : NULL;
-        if (clip_state && (guard_mask || nr_clipbox_mode == 4)) {
+        if (clip_state && (guard_mask || near_pass_drawing || nr_clipbox_mode == 4)) {
             int reuse_clip_state = nr_clip_state_reuse && last_clip_state == m->state_id[i];
             if (nr_clip_part(m, i, clip_state, e, pf, k, planes, &guard_mask, !reuse_clip_state)) {
                 if (reuse_clip_state) {
@@ -811,7 +805,12 @@ int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const voi
     f32 depth = nr_culled_depth;
     int twice = m && depth < near_plane_min + 450.0f && projection_type == 0 && nr_near_model(m, mv, pal || m->dyn) &&
                 near_pass_on;
+    near_scenery_hit = 0;
     int r = nr_draw_run(v, pm, mv, d, tpl, atpl, color, scale, pal);
+    if (near_scenery_hit && m && !pal) {
+        near_pass_wanted = 1;
+        twice = near_pass_on;
+    }
     if (!pal && model_state_blend == 0) {
         sun_shadow_record(m, pm, mv);
     }

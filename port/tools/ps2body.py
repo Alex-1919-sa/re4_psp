@@ -27,6 +27,9 @@ import ps2swap
 # DMY / PTH / EFF have no converter on GC either: blanked). Override: PS2SWAP=A,B,...
 SWAP = set(os.environ.get("PS2SWAP", "BLK,CNS,SAR,FCV,SEQ,FSE,SAT,EAT,AEV,RTP,ETS,EAR,EMI,CAM,SMX,ITA,UWF,MDT,VIB,EFF").split(","))
 KEEP = {"OSD", "TEX", "SHD", "EVS"}        # identical bytes on both discs (TEX 36/36, SHD 31/36 rooms, OSD u8 data)
+# the game's own structs, already little-endian: STB distance curves and reverb of the room's sounds (without them every
+# sound of the room played at full volume whatever its distance, until 2026-12-22), DSE door sounds. conv.py keeps them
+KEEP |= {"STB", "DSE"}
 MARK = b"PS2B"
 STATS = {"rooms": 0, "dropped": {}}
 
@@ -79,6 +82,21 @@ def emi_be(b):
         o = 0x10 + 0x40 * i
         out += b[o + 0x14:o + 0x18] + struct.pack(">4f", *struct.unpack_from("<3f4xf", b, o)) + bytes(0x2C)
     return bytes(out) + bytes(8)
+
+
+def ese_le(b):
+    """PS2 ESE (ambient sound emitters): 16-byte head as SeAtHead, records of 0x30 {Vec4 pos, u8 be_flg, at_no, u16 flag,
+    u32 blk, u32 se_no, u16 interval, delay, ctr, s16 call_num, u16 rnd_base, rnd_interval, 8 bytes} -> SE_AT_DATA (snd.h,
+    0x2C), little-endian: conv.py keeps the entry as it is. 2026-12-22, before that dropped"""
+    ver, n = struct.unpack_from("<2H", b, 4)
+    if b[:4] != b"ESE\0" or ver != 0x100 or 0x10 + 0x30 * n > len(b):
+        return None
+    out = bytearray(b[:0x10])
+    for i in range(n):
+        o = 0x10 + 0x30 * i
+        blk, se = struct.unpack_from("<2I", b, o + 0x14)
+        out += b[o + 0x10:o + 0x14] + b[o:o + 12] + struct.pack("<4H", 0, blk, 0, se) + b[o + 0x1C:o + 0x30]
+    return bytes(out)
 
 
 def option_label(b, otpl, i):
@@ -966,6 +984,8 @@ def body_be(p):
             # ShdInit followed a 0x50000000 table offset (bus error on the PSP, 2026-12-17). Dropped: SHD only feeds the
             # projected shadows, which need the A8 copy the PSP port does not have.
             r = None
+        elif tag == "ESE":
+            r = ese_le(b)
         elif tag in KEEP:
             r = b
         if r is None:
