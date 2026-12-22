@@ -229,6 +229,24 @@ static int nr_clip_emit(MeClip *cc, u32 vt, const u8 *vb, int vs, const void *st
     return 1;
 }
 
+/* trisdump.txt: one scenery cell (cliptab.py): how it was drawn: C clipped, I inside, H hidden by the occluders, O off screen */
+static NR_COLD void nr_dump_cell(const NrMesh *m, u32 pi, u32 cell, u32 n, char how, const s16 *b, f32 k)
+{
+    f32 c[3], h[3];
+    if (!nr_occ_pm) {
+        return;
+    }
+    for (int r = 0; r < 3; r++) {
+        c[r] = nr_occ_pm[r][3];
+        h[r] = 0.0f;
+        for (int x = 0; x < 3; x++) {
+            c[r] += nr_occ_pm[r][x] * (b[x] + b[3 + x]) * 0.5f * k;
+            h[r] += fabsf(nr_occ_pm[r][x]) * (b[3 + x] - b[x]) * 0.5f * k;
+        }
+    }
+    glue_log("tcell %08x %u %u %c tris %u c %.0f %.0f %.0f h %.0f %.0f %.0f\n", m->k2, pi, cell, how, n / 3, c[0], c[1], c[2], h[0], h[1], h[2]);
+}
+#define NR_DUMPING (__builtin_expect(nr_dump_tris_frame && stat_frames == nr_dump_tris_frame, 0))
 static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const void *state, const GeometryEntry *e,
                                                   int far, f32 k, f32 pl[5][4], int *guard_mask, int send_state)
 {
@@ -321,6 +339,20 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
         for (u32 i = 0; i <= e->nck; i++, cp += 20) {
             u32 first = i < e->nck ? ((const u32 *)cp)[0] : ni, cnt = i < e->nck ? ((const u32 *)cp)[1] : 0;
             int cls = i < e->nck ? nr_cell_class((const s16 *)(cp + 8), pk, sk) : 3;
+            if (cls < 2 && i < e->nck && nr_occ_v) { /* occlusion (occl.c) per cell */
+                const s16 *b = (const s16 *)(cp + 8);
+                f32 lo[3] = {b[0] * k, b[1] * k, b[2] * k}, hi[3] = {b[3] * k, b[4] * k, b[5] * k};
+                if (re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi)) {
+                    if (NR_DUMPING) {
+                        nr_dump_cell(m, pi, i, cnt, 'H', b, k);
+                    }
+                    cls = 2;
+                    nr_occl_cells_hidden++;
+                }
+            }
+            if (NR_DUMPING && i < e->nck) {
+                nr_dump_cell(m, pi, i, cnt, "ICO"[cls], (const s16 *)(cp + 8), k);
+            }
             if (rn && (cls != 0 || r0 + rn != first)) {
                 nr_cell_draw(vt, vb, ix + r0, rn, state, &ss);
                 rn = 0;

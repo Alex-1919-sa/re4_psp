@@ -408,7 +408,11 @@ void me_init(void)
         jobs[0].kind = ME_JOB_PING;
         sceKernelDcacheWritebackRange(&jobs[0], sizeof jobs[0]);
         u32 t0 = sceKernelGetSystemTimeLow(), dt = 0;
+        glue_log("me: saving the firmware's boot code\n");
+        glue_log_flush();
         run_mefw(MEFW_SAVE); /* before the library replaces the firmware's sleep handler */
+        glue_log("me: starting the worker\n");
+        glue_log_flush();
         int rc = me_worker_boot(&ctl);
         if (rc < 0) {
             me_mode = 2;
@@ -418,9 +422,19 @@ void me_init(void)
         sync_mem();
         CTL_U->wr = 1;
         ctl.wr = 1;
-        while (CTL_U->rd != 1 && (dt = sceKernelGetSystemTimeLow() - t0) < 200000) {
-            sceKernelDelayThread(100);
+        for (int tries = 0;; tries++) {
+            u32 t1 = sceKernelGetSystemTimeLow();
+            while (CTL_U->rd != 1 && sceKernelGetSystemTimeLow() - t1 < 200000) {
+                sceKernelDelayThread(100);
+            }
+            if (CTL_U->rd == 1 || tries == 2) {
+                break;
+            }
+            glue_log("me: worker does not answer: reset %d\n", tries + 2);
+            glue_log_flush();
+            me_worker_reboot(); /* the ping is still in the ring */
         }
+        dt = sceKernelGetSystemTimeLow() - t0;
         if (CTL_U->rd != 1) {
             me_mode = 2;
             harvested_jobs = ctl.wr;

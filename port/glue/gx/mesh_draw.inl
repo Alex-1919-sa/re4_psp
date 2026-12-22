@@ -298,6 +298,75 @@ static __attribute__((noinline)) int nr_submit_packet(NrMesh *m, f32 k)
     return 1;
 }
 
+/* occlusion per cliptab cell (big parts): 1 = drawn here (runs of the visible cells), 0 = no cell hidden */
+static int nr_occl_cells(const NrMesh *m, u32 i, const GeometryEntry *e, f32 k)
+{
+    u32 n = e->nck;
+    if (n < 2 || n > 256 || !m->sfrag[i] || (re4_r2off & 0x400000)) {
+        return 0;
+    }
+    u8 hid[256];
+    int any = 0;
+    const u8 *cp = e->ck;
+    for (u32 c = 0; c < n; c++, cp += 20) {
+        const s16 *b = (const s16 *)(cp + 8);
+        f32 lo[3] = {b[0] * k, b[1] * k, b[2] * k}, hi[3] = {b[3] * k, b[4] * k, b[5] * k};
+        hid[c] = (u8)re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi);
+        any |= hid[c];
+        if (NR_DUMPING) {
+            nr_dump_cell(m, i, c, ((const u32 *)cp)[1], hid[c] ? 'H' : 'I', b, k);
+        }
+    }
+    nr_occl_cells_tested += n;
+    if (!any) {
+        return 0;
+    }
+    const GeometryHeader *h = e->h;
+    int col = h->col && m->vc != 2, nrm = h->flags & 1;
+    const u8 *vb = (const u8 *)(col || !h->col ? e->vb : e->vb_plain);
+    const u16 *ix = e->idx;
+    if (!vb || !ix) {
+        return 0;
+    }
+    u32 vt =
+        GU_TEXTURE_16BIT | (nrm ? GU_NORMAL_8BIT : 0) | GU_VERTEX_16BIT | GU_TRANSFORM_3D | (col ? GU_COLOR_8888 : 0);
+    int ss = 1;
+    u32 r0 = 0, rn = 0;
+    cp = e->ck;
+    for (u32 c = 0; c < n; c++, cp += 20) {
+        u32 first = ((const u32 *)cp)[0], cnt = ((const u32 *)cp)[1];
+        if (hid[c]) {
+            nr_occl_cells_hidden++;
+            continue;
+        }
+        if (rn && r0 + rn == first) {
+            rn += cnt;
+            continue;
+        }
+        if (rn) {
+            nr_cell_draw(vt, vb, ix + r0, rn, m->sfrag[i], &ss);
+        }
+        r0 = first;
+        rn = cnt;
+    }
+    if (rn) {
+        nr_cell_draw(vt, vb, ix + r0, rn, m->sfrag[i], &ss);
+    }
+    return 1;
+}
+static NR_COLD void nr_dump_hidden(const f32 lo[3], const f32 hi[3]) /* trisdump.txt: a hidden part's or model's box */
+{
+    f32 c[3], h[3];
+    for (int r = 0; r < 3; r++) {
+        c[r] = nr_occ_pm[r][3];
+        h[r] = 0.0f;
+        for (int x = 0; x < 3; x++) {
+            c[r] += nr_occ_pm[r][x] * (lo[x] + hi[x]) * 0.5f;
+            h[r] += fabsf(nr_occ_pm[r][x]) * (hi[x] - lo[x]) * 0.5f;
+        }
+    }
+    glue_log("thide c %.0f %.0f %.0f h %.0f %.0f %.0f\n", c[0], c[1], c[2], h[0], h[1], h[2]);
+}
 static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, const f32 mv[3][4], f32 depth, f32 k)
 {
     /* hybrid far level (hybrid.py): the far lists hold only the thick triangles, the twigs are the crown billboard. One
@@ -339,6 +408,20 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
     if (!pb) {
         test_box = 0; /* (allocation failed: draw every part) */
     }
+    if (nr_occ_v && m->box.nv) { /* the whole model behind the occluders (models of one part have no other test) */
+        f32 lo[3], hi[3];
+        for (int x = 0; x < 3; x++) {
+            lo[x] = m->box.bmin[x] * k;
+            hi[x] = m->box.bmax[x] * k;
+        }
+        if (re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi)) {
+            nr_occl_parts += m->np;
+            if (__builtin_expect(nr_dumping(), 0)) {
+                nr_dump_hidden(lo, hi);
+            }
+            return 0;
+        }
+    }
     for (u32 i = 0; i < m->np; i++) {
         f32 pd = depth;
         if (test_box) {
@@ -356,12 +439,35 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
                 nr_draw_level_parts[3]++;
                 continue;
             }
+            if (nr_occ_v && re4_occl_scenery_hidden(nr_occ_v, nr_occ_pm, lo, hi)) {
+                stat_culled++;
+                nr_occl_parts++;
+                if (__builtin_expect(nr_dumping(), 0)) {
+                    nr_dump_hidden(lo, hi);
+                }
+                continue;
+            }
         }
         const GeometryEntry *e = m->ent[i];
         if (!e) {
             continue;
         }
         int pf = cr >= 0 ? cr : projection_type != 0 || pd <= dl_lod_dist ? 0 : pd > dl_lod2_dist ? 2 : 1;
+        if (__builtin_expect(nr_dump_tris_frame && stat_frames == nr_dump_tris_frame, 0) && nr_occ_pm) { /* trisdump.txt */
+            const struct NrPBox *b = test_box ? &pb[i] : 0;
+            f32 c[3], h[3];
+            for (int r = 0; r < 3; r++) {
+                c[r] = nr_occ_pm[r][3];
+                h[r] = 0.0f;
+                for (int x = 0; x < 3; x++) {
+                    f32 l = (b ? b->bmin[x] : m->box.bmin[x]) * k, u = (b ? b->bmax[x] : m->box.bmax[x]) * k;
+                    c[r] += nr_occ_pm[r][x] * (l + u) * 0.5f;
+                    h[r] += fabsf(nr_occ_pm[r][x]) * (u - l) * 0.5f;
+                }
+            }
+            glue_log("tpart %08x %u lv %d tris %u cells %u occ %d blend %d guard %d c %.0f %.0f %.0f h %.0f %.0f %.0f\n", m->k2, i, pf,
+                     m->ptri[NR_LEVELS * i + pf], e->nck, nr_occ_v != 0, model_state_blend, guard_mask, c[0], c[1], c[2], h[0], h[1], h[2]);
+        }
         nr_draw_level_parts[pf]++;
         if (__builtin_expect(nr_nostatic == 1, 0)) {
             continue;
@@ -389,6 +495,10 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             continue;
         }
         last_clip_state = ~0u;
+        if (nr_occ_v && pf == 0 && e->nck && nr_occl_cells(m, i, e, k)) {
+            last_state = ~0u;
+            continue;
+        }
         if (last_state == m->state_id[i]) {
             sceGuCallList(m->draw[NR_LEVELS * i + pf]);
         } else {
@@ -435,6 +545,9 @@ static int nr_draw_run(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4]
         }
     } else {
         apply_state(); /* blend, z, cull the caller set (GX calls) */
+    }
+    if (nr_dump_tris_step && stat_frames > nr_dump_tris_frame) {
+        nr_dump_tris_frame += nr_dump_tris_step;
     }
     u32 idp = nr_dump_tris_frame && stat_frames == nr_dump_tris_frame ? nr_draw_id_begin() : 0;
     glue_gx_view_model(v, pm);
@@ -520,7 +633,11 @@ static int nr_draw_run(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4]
     } else if (pal) {
         nr_submit_skin(m, pal, far);
     } else {
+        /* occlusion (occl.c): placed models, not effects */
+        nr_occ_v = !m->dyn && projection_type == 0 ? v : 0;
+        nr_occ_pm = pm;
         int cr = nr_submit_rigid(m, mv, depth, k);
+        nr_occ_v = 0;
         if (cr > 0) { /* nr_billboard_best_view: the view nr_billboard_pick_view picked above */
             if (nr_color_material_on) {
                 sceGuColorMaterial(0);

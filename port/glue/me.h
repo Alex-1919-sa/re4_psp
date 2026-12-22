@@ -53,7 +53,8 @@ typedef struct {
  * levels 64x32, 32x16, 16x8, 8x4 of the red byte, OCCL_PYR bytes */
 #define OCCL_W 128
 #define OCCL_H 64
-#define OCCL_PYR (64 * 32 + 32 * 16 + 16 * 8 + 8 * 4)
+#define OCCL_LEVELS (64 * 32 + 32 * 16 + 16 * 8 + 8 * 4)
+#define OCCL_PYR (OCCL_LEVELS + OCCL_W * OCCL_H) /* then the full map, holes closed */
 /* *done = stamp once dst is written back */
 typedef struct {
     const u32 *src;
@@ -180,6 +181,7 @@ void me_occl_run(const MeOccl *o); /* the pyramid (CPU and ME) */
 void me_job_run(MeJob *j, u32 *cursor, u8 *const *arena);
 int me_task(int index, void *param); /* the MIST task: param = MeCtl */
 
+#define ME_CTL_MAGIC 0x4D454354u
 typedef struct {
     MeJob *jobs;       /* ME_RING */
     u8 *arena[2];      /* ME_ARENA per GE list (vertex pool tails, gx.c) */
@@ -189,7 +191,8 @@ typedef struct {
     /* CPU, set before the worker boots: ME_CTL_MIX_BATCH = the mix is served only between job batches (old, meoff 0x1)
      */
     u32 flags;
-    u32 pad0[9];
+    u32 magic; /* ME_CTL_MAGIC: me_worker.cpp, the ME checks it before it uses this */
+    u32 pad0[8];
     volatile u32 rd;           /* jobs done (ME) */
     volatile u32 ntask, nkern; /* tasks run, jobs run (ME) */
     volatile u32 quit_ack;     /* ME worker: the worker loop ended (ME) */

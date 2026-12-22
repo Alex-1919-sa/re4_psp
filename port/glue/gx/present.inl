@@ -81,6 +81,13 @@ void glue_gx_present(void)
     }
     if (stat_frames % 120 == 0) {
         static u32 t_last;
+        glue_log("occl: per 120 frames parts hidden %u, cells tested %u hidden %u\n", nr_occl_parts, nr_occl_cells_tested, nr_occl_cells_hidden);
+        nr_occl_parts = nr_occl_cells_tested = nr_occl_cells_hidden = 0;
+        glue_log("kicks per frame %u: %u us, stall update %u us\n", kick_n / 120, kick_us / 120, kick_stall_us / 120);
+        kick_n = kick_us = kick_stall_us = 0;
+        glue_log("copies per 120 frames: flipbook from RAM %u, imm %u x %u KB, geometry %u x %u KB, tex %u x %u KB, mips %u x %u KB\n", vram_imm_flip, copy_count[0],
+                 copy_bytes[0] >> 10, copy_count[1], copy_bytes[1] >> 10, copy_count[2], copy_bytes[2] >> 10, copy_count[3], copy_bytes[3] >> 10);
+        memset(copy_bytes, 0, sizeof copy_bytes); memset(copy_count, 0, sizeof copy_count); vram_imm_flip = 0;
         if (ge_cycle) {
             vp_dirty = 1; /* game frames per second of PSP time */
         }

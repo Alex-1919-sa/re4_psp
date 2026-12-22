@@ -142,6 +142,8 @@ static struct {
     u32 off, size, frame;
 } vi[64];
 static u32 vram_imm_head;
+static const u8 *flip_next[8];   /* expected next frame of each animated sheet */
+static int vram_flip_ram = 1;
 static const u8 *vram_imm(const u8 *src, u32 size)
 {
     /* runs of sprites bind one texture: the last hit first, then the scan */
@@ -155,6 +157,27 @@ static const u8 *vram_imm(const u8 *src, u32 size)
             vi[i].frame = stat_frames;
             vram_imm_last = i;
             return (const u8 *)(0x04000000u + VT_BASE + VT_SIZE - VI_SIZE + vi[i].off);
+        }
+    }
+    /* Animated sheets (fire, smoke) bind the next frame each game frame: src moves by exactly the frame size, so this
+     * cache never hits and every frame was a 16 KB uncached copy (r101 house: ~7 a frame, ~3 ms CPU). The GE samples
+     * those frames from RAM instead, like any other miss. noflipram.txt: copy them as before. */
+    if (vram_flip_ram) {
+        for (int i = 0; i < 8; i++) {
+            if (flip_next[i] == src) {
+                flip_next[i] = src + size;
+                vram_imm_flip++;
+                return src;
+            }
+        }
+        for (int i = 0; i < 64; i++) {
+            if (vi[i].src && vi[i].src + size == src && vi[i].frame + 2 > stat_frames) {
+                static int flip_head;
+                flip_next[flip_head] = src + size;
+                flip_head = (flip_head + 1) & 7;
+                vram_imm_flip++;
+                return src;
+            }
         }
     }
     u32 sz = (size + 511) & ~511u;
@@ -216,6 +239,7 @@ static const u8 *vram_imm(const u8 *src, u32 size)
      * not in PPSSPP). The range is free: no entry of the last two frames overlaps it, and the GE is at most one frame
      * behind */
     memcpy((void *)((u32)dst | 0x40000000u), src, size);
+    copy_bytes[0] += size; copy_count[0]++;
     __asm__ volatile("sync" ::: "memory");
     sceGuTexFlush();
     vi[slot].src = src;
@@ -231,6 +255,7 @@ static void vram_tex_reset(void)
 {
     memset(vt, 0, sizeof vt);
     memset(vi, 0, sizeof vi);
+    memset(flip_next, 0, sizeof flip_next);
     vram_imm_head = 0;
     vram_tex_head = vram_geometry_head = 0;
     mip_reset();
@@ -260,6 +285,7 @@ static const void *vram_geometry(const void *src, u32 size)
     }
     u8 *dst = (u8 *)(0x04000000u + vram_geometry_base + vram_geometry_head);
     memcpy((void *)((u32)dst | 0x40000000u), src, size);
+    copy_bytes[1] += size; copy_count[1]++;
     __asm__ volatile("sync" ::: "memory");
     vram_geometry_head += bytes;
     return dst;
@@ -300,6 +326,7 @@ static const u8 *vram_tex_any(const u8 *src, u32 size, int unaligned_ok)
      * newly reserved range cannot be in use by an earlier draw. */
     u8 *uncached = (u8 *)((u32)dst | 0x40000000u);
     memcpy(uncached, src, size);
+    copy_bytes[2] += size; copy_count[2]++;
     if (sz > size) {
         memset(uncached + size, 0, sz - size);
     }
@@ -465,6 +492,7 @@ static const T4Tex *t4_find(const TexObj *t)
                         u8 *r = (gx_dbg & 0x1000) ? 0 : memalign(16, total);
                         if (r) {
                             memcpy(r, src, total);
+                            copy_bytes[3] += total; copy_count[3]++;
                             sceKernelDcacheWritebackRange(r, total);
                             mp = r;
                             mpram = 1;

@@ -5,6 +5,8 @@
  * sceSasCore and sceAtrac do not work in this mode (snd.c mixes on the ME ring, mus.c music is off until ATRAC is
  * converted offline). Sleep / resume: own bounded handlers below (the library's default ones spin without a timeout).
  * C++ only because the library's handler macros declare extern "C". */
+/* the video hardware's bus setup in the start code: not used here, and it waits for that hardware without a limit */
+#define DISABLE_AVC_CONFIG
 #include <me-core-mapper/me-core.h>
 
 extern "C" {
@@ -65,7 +67,11 @@ extern "C" __attribute__((noinline, aligned(4))) void meLibOnWake(void)
 __attribute__((noinline, aligned(4))) void meLibOnProcess(void)
 {
     meLibExceptionHandlerInit(0);
-    me_worker_loop(worker_ctl);
+    /* a wrong address would let the ME write anywhere (no memory protection): then rather no worker (the ping fails, me_init tries again) */
+    MeCtl *c = *(MeCtl *volatile *)(0xA0000000u | ((u32)&worker_ctl & 0x1FFFFFFFu));
+    if ((u32)c >= 0x08800000u && (u32)c < 0x0C000000u && !((u32)c & 63) && ((volatile MeCtl *)(0xA0000000u | (u32)c))->magic == ME_CTL_MAGIC) {
+        me_worker_loop(c);
+    }
     meLibHalt();
 }
 
@@ -73,6 +79,8 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void)
 extern "C" int me_worker_boot(MeCtl *ctl)
 {
     worker_ctl = ctl;
+    ctl->magic = ME_CTL_MAGIC;
+    sceKernelDcacheWritebackRange(ctl, 64);
     sceKernelDcacheWritebackRange((void *)&worker_ctl, 4);
     return meLibDefaultInit();
 }

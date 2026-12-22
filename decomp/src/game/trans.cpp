@@ -546,6 +546,12 @@ extern "C" u32 re4_r2off;
 extern "C" int re4_occl_hidden(int room, const f32 (*v)[4], const f32* c, const f32* h);
 extern "C" int re4_occl_dry;
 extern "C" int re4_occl_enabled(void);
+extern "C" f32 glue_fog_solid(void);
+extern "C" int nr_dumping(void);
+extern "C" void glue_log(const char* fmt, ...);
+extern "C" int re4_occl_bone_hidden(const f32* p, f32 radius);
+extern "C" int re4_occl_usable(const f32 (*v)[4]);
+extern "C" u32 re4_occl_hidden_n;
 extern "C" u32 re4_smalloff;
 static u32 re4_pvs_frame;
 static int re4_pvs_nhid;
@@ -639,7 +645,8 @@ void ModelTrans(cModel* m)
 #ifdef __psp__
     // PSP port (port/glue/occl.c): a character behind the room's occluders (GE depth map of the predicted
     // camera) gets no draw, skin palette or lights this frame (its logic and motion still run).
-    if (m->kindid == 0 && !isBit(m->be_flag, 0x1000)) {
+    // Objects (kindid 1: the bonfire's woodpile, held items) the same since 2026-12-22; kindid 2 is the room's scenery.
+    if (m->kindid != 2 && !isBit(m->be_flag, 0x1000)) {
         Vec c;
         re4_occl_note(pG->room_id, pG->Camera.v_mat, pG->Camera.ProjMat[1][1], pG->Frame_cnt);
         if (!(re4_smalloff & 0x10) && !re4_occl_enabled()) {
@@ -656,7 +663,8 @@ void ModelTrans(cModel* m)
         if (!(re4_r2off & 0x200) && !collision_sphere_hexahedron(&sph, CameraViewFrustumPtr(&pG->Camera))) {
             goto occl_done;
         }
-        // the box: the bones' world positions + 350 mm (flesh, head top); no bones: the light box (Size, loose)
+        // the box: a character's bones + 200 mm (flesh, head top). Anything else: the model's own size: a crate has one bone in its middle,
+        // and the 400 mm box around it flickered in a window (2026-12-22)
         f32 lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f}, h[3];
         int nb = 0;
         for (cParts* q = m->pList; q && nb < 160; q = q->pList, nb++) {
@@ -666,10 +674,13 @@ void ModelTrans(cModel* m)
                 if (t > hi[i]) hi[i] = t;
             }
         }
+        if (m->kindid != 0 || nb < 10) {
+            nb = 0;
+        }
         if (nb) {
             for (int i = 0; i < 3; i++) {
                 (&c.x)[i] = (lo[i] + hi[i]) * 0.5f;
-                h[i] = (hi[i] - lo[i]) * 0.5f + 350.0f;
+                h[i] = (hi[i] - lo[i]) * 0.5f + 200.0f;
             }
         } else {
             f32 sz = SQRTF(li->Size.x * li->Size.x + li->Size.y * li->Size.y + li->Size.z * li->Size.z);
@@ -677,7 +688,29 @@ void ModelTrans(cModel* m)
             h[0] = h[2] = (li->Size.x > li->Size.z ? li->Size.x : li->Size.z) * k + 200.0f;   // cylinder (x radius) or box
             h[1] = li->Size.y * k + 200.0f;
         }
-        if ((nb || h[1] > 200.0f) && re4_occl_hidden(pG->room_id, pG->Camera.v_mat, &c.x, h)) {
+        {   // its middle in solid fog (what sticks out is over 90 % fogged): the same colour as everything behind it
+            const f32* z = pG->Camera.v_mat[2];
+            if (-(z[0] * c.x + z[1] * c.y + z[2] * c.z + z[3]) > glue_fog_solid()) {
+                return;
+            }
+        }
+        int hidden = (nb || h[1] > 200.0f) && re4_occl_hidden(pG->room_id, pG->Camera.v_mat, &c.x, h);
+        if (!hidden && nb && re4_occl_usable(pG->Camera.v_mat)) {   // the box may be seen where no part of the body is: bone by bone
+            cParts* q = m->pList;
+            int n = nb;
+            for (; n > 0; q = q->pList, n--) {
+                f32 p[3] = {q->mat[0][3], q->mat[1][3], q->mat[2][3]};
+                if (!re4_occl_bone_hidden(p, 150.0f)) {
+                    break;
+                }
+            }
+            hidden = n == 0;
+            re4_occl_hidden_n += hidden;
+        }
+        if (nr_dumping()) {
+            glue_log("tchar %s kind %d bones %d c %.0f %.0f %.0f h %.0f %.0f %.0f\n", hidden ? "HIDDEN" : "drawn", m->kindid, nb, c.x, c.y, c.z, h[0], h[1], h[2]);
+        }
+        if (hidden) {
             if (!re4_occl_dry) {
                 return;
             }

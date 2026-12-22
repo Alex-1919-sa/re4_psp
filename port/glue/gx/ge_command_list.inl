@@ -204,6 +204,7 @@ static void ge_step_after(void)
     }
     glue_log("gs: state %d after %u us\n", st, (unsigned)(sceKernelGetSystemTimeLow() - t0));
 }
+static u32 kick_n, kick_us, kick_stall_us; /* per 120 frames (present.inl) */
 static void kick(void)
 {
     int gs = ge_step_armed() && !ge_step_trace;
@@ -213,6 +214,7 @@ static void kick(void)
         return;
     }
     kick_draw_count = 0;
+    u32 kt0 = sceKernelGetSystemTimeLow();
     u32 *cur = gu_list->current;
     vpool_writeback();
     list_writeback();
@@ -225,7 +227,12 @@ static void kick(void)
         }
     }
     kick_last_position = cur;
+    u32 kt1 = sceKernelGetSystemTimeLow();
     sceGeListUpdateStallAddr(ge_list_executed[0], cur);
+    u32 kt2 = sceKernelGetSystemTimeLow();
+    kick_n++;
+    kick_us += kt2 - kt0;
+    kick_stall_us += kt2 - kt1;
     if (ge_step_armed() && !ge_step_trace) {
         ge_step_after();
     }

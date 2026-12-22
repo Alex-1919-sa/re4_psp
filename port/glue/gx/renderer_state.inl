@@ -95,7 +95,12 @@ static u32 vram_tex_arena_size = 0x200000u - RE4_FB_END; /* texture arena bytes 
 /* VRAM offset of the target; 0: no copies (VRAM textures off) */
 static u32 efb_copy_vram_offset;
 /* the immediate path's VRAM ring (vram_imm) */ /* VRAM texture cache (vram_tex) */
-static u32 vram_imm_copies, vram_imm_misses;
+static u32 vram_imm_copies, vram_imm_misses, vram_imm_flip;
+int re4_occl_scenery_hidden(const f32 v[3][4], const f32 pm[3][4], const f32 lo[3], const f32 hi[3]);
+static const f32 (*nr_occ_v)[4], (*nr_occ_pm)[4];
+static u32 nr_occl_parts;
+static u32 nr_occl_cells_hidden, nr_occl_cells_tested;   /* occlusion per cliptab cell (mesh_draw.inl) */
+static u32 copy_bytes[4], copy_count[4];   /* per 120 frames: vram_imm, vram_geometry, vram_tex, T4 mips (present.inl) */
 static u32 vram_geometry_head, vram_geometry_capacity, vram_geometry_base = 0x200000u;
 /* tex_probe (texprobe.txt, TEMP): every texture reads VRAM garbage: bounds the texel traffic */
 static int vram_textures_on = 1, tex_probe;

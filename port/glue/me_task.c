@@ -232,24 +232,49 @@ void me_clip_run(MeClip *c)
 
 /* a clip job: outputs from the list's arena half, then the sublist the CPU's CALL points at. No room: the part is
  * drawn unclipped (as nr_clip_part's caller does when the vertex pool is full). */
+/* The red bytes, with holes of a single pixel closed: at most the farthest neighbour's depth (cracks between wall pieces
+ * kept whole houses visible, r101; such a hole is ~5 screen pixels). Must be quick: the characters are tested right after
+ * the frame starts, and a test before the pyramid is ready counts as visible (2026-12-22: 19 a frame did). */
+static u8 occl_red[OCCL_H][OCCL_W] __attribute__((aligned(64)));
 void me_occl_run(const MeOccl *o)
 {
     const u32 *s = o->src;
     u8 *d = o->dst;
+    for (int y = 0; y < OCCL_H; y++) {
+        for (int x = 0; x < OCCL_W; x++) {
+            occl_red[y][x] = (u8)*s++;
+        }
+    }
+    for (int y = 1; y < OCCL_H - 1; y++) {
+        const u8 *a = occl_red[y - 1], *c = occl_red[y + 1];
+        u8 *b = occl_red[y];
+        for (int x = 1; x < OCCL_W - 1; x++) {
+            u32 v = b[x];
+            if (v <= b[x - 1] || v <= b[x + 1] || v <= a[x] || v <= c[x]) {
+                continue;
+            }
+            u32 m = 0;
+            const u8 nb[8] = {a[x - 1], a[x], a[x + 1], b[x - 1], b[x + 1], c[x - 1], c[x], c[x + 1]};
+            for (int k = 0; k < 8; k++) {
+                m = nb[k] > m ? nb[k] : m;
+            }
+            if (m < v) {
+                b[x] = (u8)m;
+            }
+        }
+    }
+    {
+        u32 *f = (u32 *)(o->dst + OCCL_LEVELS);
+        const u32 *r = (const u32 *)occl_red[0];
+        for (int i = 0; i < OCCL_W * OCCL_H / 4; i++) {
+            f[i] = r[i];
+        }
+    }
     for (int y = 0; y < OCCL_H / 2; y++) {
-        for (int x = 0; x < OCCL_W / 2; x++) {
-            const u32 *a = s + 2 * y * OCCL_W + 2 * x, *b = a + OCCL_W;
-            u32 m = a[0] & 0xFF, t;
-            if ((t = a[1] & 0xFF) > m) {
-                m = t;
-            }
-            if ((t = b[0] & 0xFF) > m) {
-                m = t;
-            }
-            if ((t = b[1] & 0xFF) > m) {
-                m = t;
-            }
-            d[y * (OCCL_W / 2) + x] = (u8)m;
+        const u8 *a = occl_red[2 * y], *b = occl_red[2 * y + 1];
+        for (int x = 0; x < OCCL_W / 2; x++, a += 2, b += 2) {
+            u8 m = a[0] > a[1] ? a[0] : a[1], n = b[0] > b[1] ? b[0] : b[1];
+            d[y * (OCCL_W / 2) + x] = m > n ? m : n;
         }
     }
     for (int w = OCCL_W / 2, h = OCCL_H / 2; w > 8; w >>= 1, h >>= 1) {

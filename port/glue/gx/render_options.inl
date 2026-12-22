@@ -88,7 +88,8 @@ static void nr_budget_frame(void)
 int nr_pvs_cur;
 static f32 nr_scenery_ratio_sq = 80.0f * 80.0f;
 /* trisdump.txt: the frame (decimal) whose draws are logged one per line */
-static u32 nr_dump_tris_frame;
+static u32 nr_dump_tris_frame, nr_dump_tris_step; /* trisdump.txt: "FRAME [STEP]" */
+int nr_dumping(void) { return nr_dump_tris_frame && stat_frames == nr_dump_tris_frame; }
 static int nr_popl; /* popl.txt: log instances that appear / vanish near the screen centre (pop-in probe, 2026-12-20) */
 /* trisdump: this instance's parts at near / far / far2 / culled (skinned: [1] = LOD body) */
 static u32 nr_draw_level_parts[4], nr_small_hit;
@@ -210,10 +211,11 @@ static NR_COLD void nr_load_switches(void)
     }
     f = glue_switch_open("trisdump.txt");
     if (f >= 0) {
-        char b[12] = {0};
-        sceIoRead(f, b, 11);
+        char b[20] = {0}, *e;
+        sceIoRead(f, b, 19);
         sceIoClose(f);
-        nr_dump_tris_frame = (u32)atoi(b);
+        nr_dump_tris_frame = strtoul(b, &e, 10);
+        nr_dump_tris_step = strtoul(e, 0, 10);
         glue_log("nr: trisdump at frame %u\n", nr_dump_tris_frame);
     }
     nr_popl = glue_switch_present("popl.txt");
@@ -238,6 +240,7 @@ static NR_COLD void nr_load_switches(void)
     }
     extern int glue_fog_probe;
     glue_fog_probe = glue_switch_present("fogprobe.txt");
+    vram_flip_ram = !glue_switch_present("noflipram.txt");
     {
         extern int glue_fog_var;
         char v[8] = {0};

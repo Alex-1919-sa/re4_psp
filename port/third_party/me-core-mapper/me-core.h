@@ -35,6 +35,36 @@ void meLibHandler() { // size 0x108 (264)
   HW_SYS_NMI_FLAGS             = 0xffffffff;
   meLibSync();
   
+  // RE4 port (2026-12-22): the cache contents are undefined after a reset. Clear every tag before the first cached
+  // fetch, as the firmware's boot code does (uOFW src/kd/me_wrapper/init.S, me_boot_code). Without it the ME could
+  // run cache lines of an earlier program: no answer at boot, or a frozen console.
+  asm volatile(
+    ".set push                       \n"
+    ".set noreorder                  \n"
+    "mfc0           $k0, $16         \n" // Config
+    "mtc0           $0, $28          \n" // TagLo
+    "mtc0           $0, $29          \n" // TagHi
+    "ext            $8, $k0, 9, 3   \n" // I-cache: 2048 << field bytes
+    "li             $9, 2048        \n"
+    "sllv           $k1, $9, $8    \n"
+    "1:                              \n"
+    "addi           $k1, $k1, -64    \n"
+    "bnez           $k1, 1b          \n"
+    "cache          0x1, 0($k1)      \n"
+    "ext            $8, $k0, 6, 3   \n" // D-cache
+    "sllv           $k1, $9, $8    \n"
+    "2:                              \n"
+    "addi           $k1, $k1, -64    \n"
+    "bnez           $k1, 2b          \n"
+    "cache          0x11, 0($k1)     \n"
+    "mtc0           $0, $13          \n" // Cause
+    "sync                            \n"
+    ".set pop                        \n"
+    :
+    :
+    : "k0", "k1", "$8", "$9", "memory"
+  );
+  
   meLibUnlockHwUserRegisters();
   meLibUnlockMemory();
   

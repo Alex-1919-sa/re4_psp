@@ -266,4 +266,17 @@ static NR_COLD void nr_dump_tris_log(const f32 v[3][4], const f32 pm[3][4], cons
                        : m->box.bmax[2] - m->box.bmin[2]) *
                  k,
              nr_pvs_cur);
+    {   /* world box (model box through pm) */
+        f32 c[3], h[3];
+        for (int i = 0; i < 3; i++) {
+            f32 lc[3], lh[3];
+            for (int a = 0; a < 3; a++) {
+                lc[a] = (m->box.bmin[a] + m->box.bmax[a]) * 0.5f * k;
+                lh[a] = (m->box.bmax[a] - m->box.bmin[a]) * 0.5f * k;
+            }
+            c[i] = pm[i][0] * lc[0] + pm[i][1] * lc[1] + pm[i][2] * lc[2] + pm[i][3];
+            h[i] = fabsf(pm[i][0]) * lh[0] + fabsf(pm[i][1]) * lh[1] + fabsf(pm[i][2]) * lh[2];
+        }
+        glue_log("tbox %08x np %u c %.0f %.0f %.0f h %.0f %.0f %.0f\n", m->k2, m->np, c[0], c[1], c[2], h[0], h[1], h[2]);
+    }
 }

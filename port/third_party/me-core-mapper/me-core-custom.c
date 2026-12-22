@@ -245,17 +245,37 @@ void meLibExceptionHandlerInit(const u8 ip7) {
 
 u32 SC_HW_RESET = 0x14;
 
+// RE4 port: the firmware's sceDdrFlush: what the caches wrote back has reached the memory before the other CPU reads it
+static void ddrFlush(u32 value) {
+  meLibSync();
+  HW_DDR_FLUSH = value;
+  for (volatile int i = 0; i < 100000 && HW_DDR_FLUSH != 0; i++) { // as in me-mist-utils.h, with a limit
+  }
+  meLibSync();
+}
+
 void meLibReset() {
 
   #define me_section_size (&__stop__me_section - &__start__me_section)
+  // RE4 port (2026-12-22): the firmware's order (uOFW me_wrapper.c sub_00001C30): hold the ME in reset, replace its code, write the
+  // caches back, flush the memory controller, release the VME, then the ME, then the AVC. It was: copy under the running ME and a reset
+  // pulse without any length. Without the flush the ME could still read the old worker address and ran on garbage (1 start in 20).
+  HW_SYS_RESET_ENABLE |= SC_HW_RESET; // 0x14: ME, VME
+  meLibSync();
+  for (volatile int i = 0; i < 2000; i++) {
+  }
   memcpy((void*)ME_HANDLER_BASE, (void*)&__start__me_section, me_section_size);
   
   sceKernelDcacheWritebackInvalidateAll();
   sceKernelIcacheInvalidateAll();
+  ddrFlush(4);
   
-  HW_SYS_RESET_ENABLE = SC_HW_RESET; // 0x14;
-  HW_SYS_RESET_ENABLE = 0x00;
+  HW_SYS_RESET_ENABLE &= ~0x10;
   meLibSync();
+  HW_SYS_RESET_ENABLE &= ~SC_HW_RESET;
+  meLibSync();
+  HW_SYS_RESET_ENABLE &= ~0x20;
+  ddrFlush(8);
 }
 
 static inline int meLibInit() {

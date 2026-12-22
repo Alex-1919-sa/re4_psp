@@ -137,6 +137,8 @@ static void fog_fit(void)
 static u32 fog_color;
 static int fog_ramp_on(void) { return fog_on && fog_ramp && fog_ge_end < fog_end; }
 static u32 fog_color_now(void) { return fog_color; }
+/* trans.cpp: the view depth where the fog is solid and covers the sky too (the W1 ramp); 1e9: nowhere */
+f32 glue_fog_solid(void) { return fog_ramp_on() ? fog_ge_end : 1e9f; }
 /* the cull distance comes before the game's fog end */
 void glue_fog_report(void)
 {

@@ -103,7 +103,9 @@ int main(int argc, char **argv)
     /* MIST first: it restarts the ME; the AV modules load after it (me.c) */
     {
         void me_init(void);
+        glue_log_flush(); /* two boots froze the console in here (2026-12-22): the log must name the step */
         me_init();
+        glue_log_flush();
     }
     {
         void glue_snd_init(void);

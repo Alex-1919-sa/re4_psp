@@ -76,7 +76,7 @@ def rot(ang):
                      [-sy, cy * sx, cy * cx]])
 
 
-def occluders(data):
+def occluders(data, parts=False):
     tris, used, skipped = [], 0, 0
     for w in data["works"]:
         if w["binofs"] is None:
@@ -111,6 +111,8 @@ def occluders(data):
                     continue
             tris.append(t[keep])
             used += 1
+    if parts:      # occl.py: one array a part
+        return tris, used, skipped
     t = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
     return t.astype(np.float32), used, skipped
 

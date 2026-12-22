@@ -41,6 +41,12 @@ Interrupts, reset, boot:
 11. RESETEN 0xBC10004C is written read-modify-write (bit 2 = ME). Exit: stop the loop (quit / quit_ack, 50 ms bound), then
     the ME halts (meLibHalt).
 
+11a. (2026-12-22) The library's start broke rule 9: it copied the start code under the running ME, pulsed the reset without any length,
+    never cleared the cache tags, and never flushed the memory controller (0xBD000004 = 4, wait for 0). Seen as "Starting..." freezes and `worker ping timeout`.
+    First fix (tags, order): 19 logged starts, 1 needed the second reset, 1 froze the console. Second fix: the DDR flush, VME released before the
+    ME, the unused video bus setup left out (DISABLE_AVC_CONFIG: it waits without a limit), and the worker only starts with a checked control block (magic): with a stale
+    address it could write anywhere. port/third_party me-core.h, me-core-custom.c; port/glue/me_worker.cpp. Check: `port/tools/device/boottest.sh SNAP 20`.
+
 Sleep / suspend:
 12. me_wrapper's SceMeRpc handler saves ME eDRAM on suspend (command 399) and waits for the ME; uOFW notes this is what
     hangs mediaengine.prx on standby. No ME RPC during suspend.

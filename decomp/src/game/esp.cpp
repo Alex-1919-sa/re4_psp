@@ -532,6 +532,7 @@ extern "C" int sceIoOpen(const char* file, int flags, int mode);
 extern "C" int sceIoRead(int fd, void* data, unsigned int size);
 extern "C" int sceIoClose(int fd);
 extern "C" u32 re4_fxoff;
+extern "C" int re4_occl_effect_hidden(const f32 (*v)[4], const f32* c, f32 radius);
 u32 re4_fxoff;
 u32 esp_fx_drawn;   // espEmit quads this log period
 static u32 fx_frames, fx_capped, fx_skipped, fx_made, fx_live;
@@ -1025,6 +1026,13 @@ int EspTrans()
             *wp = esp->m_Pos;
         }
         wp = &wpos;
+#ifdef RE4_PSP
+        // PSP port: an effect behind the room's occluders (port/glue/occl.c) is not queued: no preparation, texture or draw.
+        // These sprites test depth (EspGeMode), so they would be invisible anyway. Beams (m_Flg 2) reach past their radius.
+        if (esp->m_Radius > 0.0f && !(esp->m_Flg & 2) && re4_occl_effect_hidden(cam->v_mat, &wpos.x, esp->m_Radius)) {
+            continue;
+        }
+#endif
         zlimit = 0.0f;
         if (esp->m_Radius == zlimit) {
             AddOtWorldPos(esp, (void (*)(void*)) trans, wp, prio, 200.0f);
