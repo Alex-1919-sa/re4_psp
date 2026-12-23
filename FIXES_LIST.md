@@ -90,7 +90,7 @@ Causes marked *(probable)* fit the code and data but are not proven.
 | 6.14 | Grey screen between play and movies | `SYS_SCREEN_STOP` (keep the last picture) had no effect: frames without a scene were shown | The last picture stays, for 10 s at most | `main_sub.cpp`, `event.cpp`, `present.inl`, `frame.inl`, `screenshot.inl`, `io.c`, `mov.c` | Confirmed |
 | 6.15 | Skipping the r317 scene: the rest of it has no movie | `r317s03c` was not in the list of movies to convert | Added | `ps2iso.py` | To confirm |
 | 6.16 | Yes / No questions and Continue: the d-pad does nothing, a diagonal push of the stick can undo the choice | The d-pad was passed on only in menus; the two directions of a diagonal arrive one after the other | The d-pad works there too; the second direction is ignored | `mes.cpp`, `io.c`, `compat.cpp` | Confirmed |
-| 6.17 | A movie with a button prompt (r104: dodge the axe): the buttons are not visible, but they work | The movie is drawn after the HUD units and covers them | HUD units drawn again over the movie while a prompt is active | `main.cpp` | To confirm |
+| 6.17 | A movie with a button prompt (r104: dodge the axe): the buttons and their word ("Dodge") are not visible, but they work | The movie is drawn after the HUD units and covers them | HUD units and the message queue drawn again over the movie while a prompt is active | `main.cpp` | To confirm |
 
 ## 7. Stability and memory
 

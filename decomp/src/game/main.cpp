@@ -337,6 +337,12 @@ RESTART:
             FadeControl(0);
             cMes.Move();
             cMes.Trans();
+#if RE4_PSP
+            // The prompt's word (r104: "Dodge") goes through the ordering table 0x15, which Render draws under the next movie picture.
+            if (EvtMovieOn() && ActBtn.isActive()) {
+                ExecOt(0x15);
+            }
+#endif
             CinescoMove();
 #if RE4_PSP
             // The game's black bars frame this picture (play, item pick-up, fades): the part between them fills the PSP screen.
