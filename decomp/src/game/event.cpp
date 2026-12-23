@@ -241,8 +241,28 @@ void EvtBlackEnd()
     evt_black = evt_black_left = 0;
 }
 
+// The end of a movie: the event may have a few frames left, and the room needs a moment. Its empty scene (grey: the fog
+// colour) was on the screen between the movie and the game (user, 2026-12-23): the last picture stays until the event is
+// gone and the game's camera is back.
+static int evt_hold;   // frames left, main_sub.cpp Render_swap
+
+int EvtHoldOn()
+{
+    return evt_hold > 0;
+}
+
+static void EvtHoldRelease()   // the event is over: the first frames of the game are drawn, not shown
+{
+    if (evt_hold > 3) {
+        evt_hold = 3;
+    }
+}
+
 void EvtBlackMove()   // main.cpp, each frame
 {
+    if (evt_hold > 0) {
+        evt_hold--;
+    }
     if (evt_black_left > 0 && --evt_black_left == 0) {
         EvtBlackEnd();
     }
@@ -272,6 +292,7 @@ static void EvtMovieOpen(Event* e)
     }
     if (re4_mov_exists(name) && re4_mov_open(name)) {   // "event/evd/r300s00.evd": mov.c takes the base name
         evt_movie = e;
+        evt_hold = 0;
         evt_movie_start = name == evt_file ? e->NowTotalFrame : 0;
         if (evt_black_left > 0) {
             FadeKill(FADE_NO_ERROR);
@@ -307,6 +328,7 @@ static int EvtMovieSteps(Event* e)
         return 1;
     }
     if (re4_mov_tick() == 0) {
+        evt_hold = evt_black ? 0 : 30;
         EvtMovieClose();
         return 1;
     }
@@ -1662,6 +1684,7 @@ void Event::ExeEndEvt(Event* pEvt, u32 FlagCommon)
 
 #if RE4_PSP
     if (evt_movie == pEvt) {
+        evt_hold = evt_black ? 0 : 30;
         EvtMovieClose();
     }
 #endif
@@ -2328,10 +2351,16 @@ int EventMgr::Run()
             }
             if (e->FlgCkStatus(EvtStfEndSleepOrder)) {
                 e->FlgOnStatus(EvtStfEndSleep);
+#if RE4_PSP
+                EvtHoldRelease();
+#endif
                 continue;
             }
             if (e->FlgCkStatus(EvtStfEndWaitOrder)) {
                 e->FlgOnStatus(EvtStfEndWait);
+#if RE4_PSP
+                EvtHoldRelease();
+#endif
                 continue;
             }
             DelEvt(e, 1);
@@ -2783,6 +2812,9 @@ int EventMgr::DelEvt(void* pEvt, int delEvtFlag)
         DelEvd(p);
     }
     DelNowExeEvtName();
+#if RE4_PSP
+    EvtHoldRelease();
+#endif
     zero = 0; // COMPILER-DIFF: #13 (single-use zero set in another block: update_equiv_regs moves the li to the store, r0)
     if (fade) {
         FadeKill(FADE_NO_ROOM);

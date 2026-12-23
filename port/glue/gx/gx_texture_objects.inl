@@ -13,6 +13,12 @@ void GXInitTexObj(void *obj, void *image, u16 w, u16 h, int fmt, int ws, int wt,
     t->ws = (u8)ws;
     t->wt = (u8)wt;
 }
+/* no GX_ENTER: the object only, no GX state (id_sys.cpp, for each HUD quad: the open batch stays) */
+void GXInitTexObjWrapMode(void *obj, int ws, int wt)
+{
+    ((TexObj *)obj)->ws = (u8)ws;
+    ((TexObj *)obj)->wt = (u8)wt;
+}
 void GXInitTexObjCI(void *obj, void *image, u16 w, u16 h, int fmt, int ws, int wt, u8 mip, u32 tlut)
 {
     GX_ENTER();

@@ -358,6 +358,9 @@ void gameStageInit()
                     pG->game_costume = 0;
                     break;
                 }
+#if RE4_PSP
+                re4_now_loading = 1;
+#endif
                 PlSetCostume();
             }
         }
@@ -1326,6 +1329,9 @@ void gameDoordemo()
     pG->Disp_flg = 0xFFFFFFFF;
     TaskSleep(2);
     SysFlagOn(pG, SYS_TRANS_STOP);
+#if RE4_PSP
+    re4_now_loading = 1;   // from the black screen on, in every mode and after Continue (gameRoomInit ends it)
+#endif
     TaskSleep(2);
     DC.initDataUnit();
     Dvd.ReadCancelAll();

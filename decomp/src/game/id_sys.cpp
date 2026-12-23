@@ -18,6 +18,7 @@
 #include "ge_imm.h"
 #include "sscrn.h"
 GXTexObj* IdGeTex(u8 id, u8 no);   // id_tex.cpp
+extern "C" void GXInitTexObjWrapMode(void* obj, int ws, int wt);   // port/glue/gx/gx_texture_objects.inl
 
 
 Mtx IDSystem::m_scrn_mat;
@@ -1244,6 +1245,15 @@ void IdCommonTrans(ID_UNIT* u)
     GXTexObj* tex = IdGeTex(u->texId, u->texNo);
     if (tex == NULL) {
         return;
+    }
+    // PSP: the textures repeat. A picture drawn once (uv in 0..1) got a line of its other edge from the filter: the life
+    // meter's lower edge in a thin line over it (user, 2026-12-23). Only the tiled and scrolled ones need the repeat.
+    GXTexObj once;
+    if (u->u0 >= 0.0f && u->u0 <= 1.0f && u->u1 >= 0.0f && u->u1 <= 1.0f && u->v0 >= 0.0f && u->v0 <= 1.0f &&
+        u->v1 >= 0.0f && u->v1 <= 1.0f) {
+        once = *tex;
+        GXInitTexObjWrapMode(&once, 0, 0);   // GX_CLAMP
+        tex = &once;
     }
     GXTexObj mobj;
     GXTexObj* mask = IdGeMask(u, &mobj);

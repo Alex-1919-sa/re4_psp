@@ -5,6 +5,7 @@
 static void *late_free[256];
 static int late_free_count;
 static int swap_deferred;
+static int swap_hold; /* this frame is not shown (present.inl) */
 static u32 osd_ge_us; /* CPU time spent waiting for the GE (swap_now, frame_end) */
 u32 glue_vsync_us;    /* io.c VIWaitForRetrace */
 static struct re4_frame_stats swap_stats;

@@ -711,6 +711,7 @@ static inline void U16Zero(u16& d) { d = 0; }  // HImode zero (its own `li`), re
 
 // Chapter end task (SceSetChapterEnd): swaps the room data out to show the ChapterEnd screen with
 // its save prompt, then restores everything and executes the door or restarts the BGM.
+extern int re4_now_loading;   // main.cpp loadingDraw
 int re4_chapter_end;   // PSP: the chapter result is shown (main.cpp: full screen)
 void SceChapterEnd()
 {
@@ -769,7 +770,9 @@ void SceChapterEnd()
     ce = (ChapterEnd*) __builtin_new(sizeof(ChapterEnd));
 #line 994 "D:/Bio4/Prog/sce_com.cpp"
     req = DVD_READ_N(chap_data_name, 0, 0, 0, 0, 5);
+    re4_now_loading = 1;
     Dvd.ReadCheck(req, 0, 0, &data);
+    re4_now_loading = 0;
     re4_chapter_end = 1;
     ce->init(data, SceSys.m_chapter_no);
     ce->move();
@@ -913,7 +916,9 @@ static void SceMissionEnd()
     swap.SwapOut((u32) pG->pRoom, len + 0x24000, 0);
     IDAdaMissionEnd* ms = new IDAdaMissionEnd;
     i = DvdReadN(name, 0, 0, 0, 0, 5, __FILE__, __LINE__);
+    re4_now_loading = 1;
     Dvd.ReadCheck(i, 0, 0, &data);
+    re4_now_loading = 0;
     re4_chapter_end = 1;
     ms->init(data);
     ms->move();

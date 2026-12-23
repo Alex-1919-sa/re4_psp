@@ -20,7 +20,8 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 ISO = os.environ.get("RE4_PS2_ISO", os.path.join(os.path.dirname(ROOT), "Resident Evil 4 (USA).iso"))
 # The movies the game code opens by name. GC-only names point at PS2 ones in game code: demo0 -> demo1, adaend_c ->
 # adaend_m, ending -> r333s20 (the PS2 ending, 243 s), opening -> r120s99 (r120.cpp; an event movie, converted with those).
-GAME_MOVIES = ["r214_ev", "r229_ev", "r333_ev", "adaend_m", "demo1", "r333s20", "r500_ev", "r51d_ev"]
+GAME_MOVIES = ["r214_ev", "r229_ev", "r333_ev", "adaend_m", "demo1", "r333s20", "r500_ev", "r51d_ev",
+               "r317s03c"]     # a rest of a scene (event.cpp EvtMovieOpenRest) without an evd of its own
 # Cutscenes on the disc that no game code starts: not converted, they would only take memory stick space. (r221s00, r332s30 and
 # r332s41 are used since Separate Ways: its movie browser, r51f.cpp, and r51e.cpp.)
 UNUSED_MOVIES = {"r332s40", "r517s00", "r517s02"}

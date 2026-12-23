@@ -518,6 +518,13 @@ void SsShopMain::init(SUB_SCREEN* wk)
     u->be_flag &= ~8;
     u = IdSub.unitPtr(0x57, IDC_SSCRN_CKPT_2);
     u->be_flag &= ~8;
+#if RE4_PSP
+    // PS2 (sscrn.rel 0x288d0): unit 1 is a plate over "Tune Up", for Separate Ways only
+    if (!SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
+        u = IdSub.unitPtr(1, IDC_SSCRN_CKPT_2);
+        u->be_flag &= ~8;
+    }
+#endif
     shop_pos_save = IdSub.unitPtr(0, IDC_SSCRN_PESETA)->pos0;
     levelItemDisp(wk, 0);
     IdSub.unitPtr(0, IDC_SSCRN_CKPT_3)->be_flag &= ~8;
@@ -816,6 +823,11 @@ void ShopTopMenu::move(SUB_SCREEN* wk)
                 exit = 0;
             }
             cursor = cursor < 0 ? 0 : (cursor > 2 ? 2 : cursor);
+#if RE4_PSP
+            if (cursor > 1 && SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // no Tune Up for Ada (PS2 sscrn.rel 0x299b0)
+                cursor = 1;
+            }
+#endif
             if (oldCursor != cursor || oldExit != exit) {
                 SndCall(0, 0xA, 0, 0, 0, 0);
             }

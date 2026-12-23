@@ -1,6 +1,12 @@
 /* present.inl: presents a frame and logs the renderer's statistics. Part of gx.c. */
 /* VIFlush (io.c): show the finished frame */
 u32 glue_frames_presented; /* io.c watchdog */
+/* main_sub.cpp Render_swap: SYS_SCREEN_STOP (an event loads, starts or ends) keeps the last picture on the screen: the
+ * frame is drawn but not shown, the next one goes into the same buffer. For one present; never longer than HOLD_MAX in a
+ * row, so that a flag left on cannot freeze the screen. */
+#define HOLD_MAX 300
+static int hold_request;
+void glue_present_hold(int on) { hold_request = on; }
 void glue_gx_present(void)
 {
     if (!swap_pending) {
@@ -263,6 +269,12 @@ void glue_gx_present(void)
     }
     swap_now(); /* the frame before, when no draw came since */
     swap_deferred = 1;
+    {
+        static int held;
+        held = hold_request ? held + 1 : 0;
+        swap_hold = held > 0 && held <= HOLD_MAX;
+        hold_request = 0;
+    }
     if (nr_draw_id_on) {
         nr_draw_id_on = 0;
         nr_draw_id_ready = 1;

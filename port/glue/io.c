@@ -66,7 +66,8 @@ void VIInit(void)
 void VIConfigure(const void *rm) { (void)rm; }
 void glue_gx_present(void);
 void VIFlush(void) { glue_gx_present(); }
-void VISetBlack(BOOL black) { (void)black; }
+int glue_vi_black; /* mov.c re4_mov_black */
+void VISetBlack(BOOL black) { glue_vi_black = black; }
 void VISetNextFrameBuffer(void *fb) { next_fb = fb; }
 extern u32 glue_vsync_us;
 void VIWaitForRetrace(void)
@@ -433,13 +434,23 @@ u32 PADRead(PADStatus *st)
     /* title, options, inventory, map, files, save: the d-pad moves the cursor too */
     int re4_menu_open(void);
     int menu = re4_menu_open();
+    static int menu_before;
+    static u16 dp_held; /* the d-pad was looking around when the menu came up: no choice until it is let go */
+    if (menu && !menu_before) {
+        dp_held = dp;
+    }
+    menu_before = menu;
+    dp_held &= dp;
     if (menu) {
+        const u16 dp_look = dp;
+        dp &= ~dp_held;
         st[0].button |= dp;
         if (!st[0].stickX && !st[0].stickY) { /* and the analog nub pushed to its end: turning an item, moving the map */
             int f = dp & (GC_LEFT | GC_RIGHT) && dp & (GC_UP | GC_DOWN) ? 90 : 127;
             st[0].stickX = (s8)(dp & GC_RIGHT ? f : dp & GC_LEFT ? -f : 0);
             st[0].stickY = (s8)(dp & GC_UP ? f : dp & GC_DOWN ? -f : 0);
         }
+        dp = dp_look;
     }
     /* C stick (look / scope zoom); 59 = the game's C_RANGE (full GC deflection). A pad script's UP .. RIGHT are the
      * game's d-pad too */

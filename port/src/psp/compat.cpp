@@ -257,7 +257,14 @@ extern "C" void *re4_em10_set_get(void *em, void *fallback)
 }
 
 // io.c PADRead: a menu is open (title, options, sub screen, typewriter), the d-pad is the GameCube d-pad as well
+// The same for a question in play (Yes / No: an item, the save after a chapter; mes.cpp code08 sets re4_mes_select) and
+// for Continue / Quit.
+int re4_mes_select;
 extern "C" int re4_menu_open(void)
 {
-    return pG != 0 && (StaFlagChk(pG, STA_SUB_SCRN) || StaFlagChk(pG, STA_TITLE) || SysFlagChk(pG, SYS_TYPEWRITER) || pG->Rno0 == 6);
+    if (re4_mes_select > 0) {
+        re4_mes_select--;
+        return 1;
+    }
+    return pG != 0 && (StaFlagChk(pG, STA_DIEDEMO) || StaFlagChk(pG, STA_SUB_SCRN) || StaFlagChk(pG, STA_TITLE) || SysFlagChk(pG, SYS_TYPEWRITER) || pG->Rno0 == 6);
 }

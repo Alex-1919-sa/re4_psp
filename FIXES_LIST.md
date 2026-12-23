@@ -28,6 +28,7 @@ Causes marked *(probable)* fit the code and data but are not proven.
 | 1.10 | A line between the panels of the main menu and examine backgrounds | Filtering at the texture edges | Half a texel inside, small overlap | `id_sys.cpp`, `examine.cpp` | To confirm |
 | 1.11 | "A hole in Leon's nape" (in `docs/bugs.md`) | The hair strands are half transparent and also write depth. Grouping the triangles by bones and joining strips changed their order: 637 pairs that cover each other were drawn the wrong way round | New step at the end of the conversion: the hair is put back in the PS2 order, same triangles, same size | `port/tools/hairorder.py`, `ps2build.sh` | Confirmed |
 | 1.12 | Menu and memory card pictures: pink and green stripes in the greys | DXT1 | The PS2's own 16 colours when the picture has them | `conv.py`, `ps2swap.py`, `ps2body.py` | To confirm |
+| 1.13 | A thin line over the life meter | *(probable)* The HUD textures repeat, so the filter brings in the opposite edge of the plate | Pictures with uv inside 0..1 are clamped | `id_sys.cpp`, `gx_texture_objects.inl` | Confirmed |
 
 ## 2. Doors, stairs and loading
 
@@ -37,7 +38,7 @@ Causes marked *(probable)* fit the code and data but are not proven.
 | 2.2 | Some passages, mostly stairs, only go black | *(probable)* Another effect had taken the shared buffer | The blur has its own buffer | `filter09.cpp` | Confirmed |
 | 2.3 | A black edge appears from the bottom during the blur | The copy included the game's black bars | Only the picture between the bars is copied | `filter09.cpp` | Confirmed |
 | 2.4 | No door sounds | The PS2 keeps them in the room's sound bank, not in a door file | Read from the room's bank and its door table | `snd.cpp`, `game.cpp` | To confirm |
-| 2.5 | No "Loading..." text between rooms | Not drawn | PS2-style text, bottom right | `main.cpp` | To confirm |
+| 2.5 | No "Loading..." text, or only late | Not drawn; later only while the room itself was read | PS2-style text, bottom right, in every load: start, menu to game, doors, Continue, chapter end | `main.cpp`, `title.cpp`, `game.cpp`, `sce_com.cpp`, `main_sub.cpp` | Confirmed |
 
 ## 3. Assignment Ada
 
@@ -85,6 +86,10 @@ Causes marked *(probable)* fit the code and data but are not proven.
 | 6.10 | Options opened from the main menu: no explanation line | The message layout was only set by the boot card check, which this port skips | `cMes.setLayout(0, 0)` before `OptScrn.init(1)` | `title.cpp` | Confirmed |
 | 6.11 | Main menu and EXTRAS: entries too close to the title | Layout | Moved lower | `title.cpp` | Confirmed |
 | 6.12 | The main menu flashes for a moment when you leave an extra mode | Drawn once before the fade | Skipped | `title.cpp` | To confirm |
+| 6.13 | Merchant: "Tune Up" is missing from the menu | A plate the PS2 shows only in Separate Ways covers it | Hidden outside Separate Ways; there the cursor stops before it, as on the PS2 | `ss_shop.cpp` | Confirmed |
+| 6.14 | Grey screen between play and movies | `SYS_SCREEN_STOP` (keep the last picture) had no effect: frames without a scene were shown | The last picture stays, for 10 s at most | `main_sub.cpp`, `event.cpp`, `present.inl`, `frame.inl`, `screenshot.inl`, `io.c`, `mov.c` | Confirmed |
+| 6.15 | Skipping the r317 scene: the rest of it has no movie | `r317s03c` was not in the list of movies to convert | Added | `ps2iso.py` | To confirm |
+| 6.16 | Yes / No questions and Continue: the d-pad does nothing, a diagonal push of the stick can undo the choice | The d-pad was passed on only in menus; the two directions of a diagonal arrive one after the other | The d-pad works there too; the second direction is ignored | `mes.cpp`, `io.c`, `compat.cpp` | Confirmed |
 
 ## 7. Stability and memory
 

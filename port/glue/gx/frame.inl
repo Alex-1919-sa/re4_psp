@@ -98,7 +98,9 @@ static void swap_now(void)
         nr_draw_id_ready = 0;
         draw_id_count();
     }
-    gx_draw_fb = sceGuSwapBuffers();
+    if (!swap_hold) {
+        gx_draw_fb = sceGuSwapBuffers();
+    }
     {
         u32 now = sceKernelGetSystemTimeLow();
         swap_dt_us = swap_stats.ready ? now - swap_stats.last_us : 0;

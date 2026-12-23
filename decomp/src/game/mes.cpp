@@ -1275,6 +1275,9 @@ int Message::code07()
 #define SEL_PREV_H 0x08000000
 #define SEL_NEXT_H 0x04000000
 #endif
+#if RE4_PSP
+extern int re4_mes_select;   // port/src/psp/compat.cpp
+#endif
 int Message::code08()
 {
     int ret = 2;
@@ -1282,6 +1285,16 @@ int Message::code08()
     if (attrCk(0x02000000)) {
         return 0;
     }
+#if RE4_PSP
+    if (m_selTbl_size != 0) {
+        re4_mes_select = 4;   // the d-pad moves the cursor too (io.c PADRead)
+    }
+    // A stick pushed towards a corner gives its two directions one after the other: the second one took the choice back.
+    const u32 trg = (u32) Key.trg & 0x0F000000, held = (u32) Key.on & 0x0F000000 & ~trg;
+    const u32 dir = held != 0 ? 0 : trg;
+#else
+    const u32 dir = Key.trg;
+#endif
     if (m_btn == 0) {
         if (attrCk(0x00400000)) {
             m_cur = m_selTbl_size - 1;
@@ -1327,12 +1340,12 @@ int Message::code08()
             }
         } else if (attrCk(0x00800000)) {
             s8 old = m_cur;
-            if (Key.trg & SEL_PREV_V) {
+            if (dir & SEL_PREV_V) {
                 m_cur--;
                 if (m_cur < 0) {
                     m_cur = m_selTbl_size - 1;
                 }
-            } else if (Key.trg & SEL_NEXT_V) {
+            } else if (dir & SEL_NEXT_V) {
                 m_cur++;
                 if (m_cur >= m_selTbl_size) {
                     m_cur = 0;
@@ -1351,12 +1364,12 @@ int Message::code08()
             }
         } else {
             s8 old = m_cur;
-            if (Key.trg & SEL_PREV_H) {
+            if (dir & SEL_PREV_H) {
                 m_cur--;
                 if (m_cur < 0) {
                     m_cur = m_selTbl_size - 1;
                 }
-            } else if (Key.trg & SEL_NEXT_H) {
+            } else if (dir & SEL_NEXT_H) {
                 m_cur++;
                 if (m_cur >= m_selTbl_size) {
                     m_cur = 0;

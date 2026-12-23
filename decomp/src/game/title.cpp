@@ -170,7 +170,7 @@ void titleInit(TITLE_WORK* w)
     w->scroll_add = 1.5f;
     StaFlagOn(pG, STA_TITLE);
 #if RE4_PSP
-    re4_now_loading = pRK->logo_skip_enable != 0 ? 2 : 0;   // back from the game to the main menu: "Loading..."
+    re4_now_loading = 2;   // the start, and back from the game to the main menu: "Loading..."
 #endif
     IdAllocBuffer();
 }
@@ -1868,6 +1868,9 @@ void titleExit(TITLE_WORK* w)
 #if RE4_PSP
         int wait = 0;
         while (SndEndCheck(w->se_id) == 0 && wait++ < 300) {   // 10 s at most
+            if (!(Fade[0].flags & 1)) {
+                re4_now_loading = 2;   // the menu is gone: black
+            }
 #else
         while (SndEndCheck(w->se_id) == 0) {
 #endif

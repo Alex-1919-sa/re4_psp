@@ -400,13 +400,19 @@ int re4_mov_frame(void) { return movie.open ? movie.shown : -1; }
  * movie browser showed the room's grey fog colour) */
 int re4_mov_black(void)
 {
-    static int left;
+    extern int glue_vi_black; /* io.c: the game keeps the screen black after a movie until the next room is there */
+    static int left, black;
     if (movie.open) {
         left = 4;
+        black = 300;
     } else if (left > 0) {
         left--;
+    } else if (!glue_vi_black) {
+        black = 0;
+    } else if (black > 0) {
+        black--;
     }
-    return left > 0;
+    return left > 0 || black > 0;
 }
 int re4_mov_started(void) { return movie.open && movie.shown >= 0; }
 

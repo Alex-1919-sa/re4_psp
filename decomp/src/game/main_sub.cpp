@@ -168,8 +168,16 @@ void Render_done()
 }
 
 // Presents the current XFB (unless System_flg 0x400 holds the picture) and flips buffers.
+#if RE4_PSP
+extern "C" void glue_present_hold(int on);   // port/glue/gx/present.inl
+int EvtHoldOn();                             // event.cpp
+extern int re4_now_loading;                  // main.cpp
+#endif
 void Render_swap()
 {
+#if RE4_PSP
+    glue_present_hold(!re4_now_loading && (SysFlagChk(pG, SYS_SCREEN_STOP) || EvtHoldOn()));   // "Loading..." is always shown
+#endif
     if (!SysFlagChk(pG, SYS_SCREEN_STOP)) {
         VISetNextFrameBuffer(pCurrent_buff);
         if (pCurrent_buff == pFrame_buff[0]) {
