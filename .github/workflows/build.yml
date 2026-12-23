@@ -57,4 +57,4 @@ jobs:
           V: ${{ needs.build.outputs.version }}
         run: |
           gh release create "v$V" "re4-psp-$V.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "re4-psp $V" --notes "Automatic build of ${GITHUB_SHA::7}. Code only: run build.sh with your own PS2 disc image."
+            --title "re4-psp $V" --notes "Automatic build of ${GITHUB_SHA::7}. Code only: run build.sh with your own PS2 disc image. Special thanks to Discord user .milk for extensive alpha testing and countless bug reports."
