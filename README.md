@@ -63,7 +63,7 @@ source .venv/bin/activate
 ```
 
 This takes about 15 minutes on a recent Mac. It checks first that everything is there and that the disc is the right one, and says what is
-missing. If it stops, run the same two lines again: finished steps are skipped. At the end it prints `Done.`
+missing. If it stops, run the same two lines again: it goes on where it stopped. At the end it prints `Done.`
 
 ### 4. Copy to the memory stick
 
@@ -76,7 +76,8 @@ missing. If it stops, run the same two lines again: finished steps are skipped. 
 
 On the PSP: Game, Memory Stick, "Resident Evil 4 (PSP port)". Save at a typewriter.
 
-To update to a new release, do steps 2 to 4 again with the new zip and copy over the old folder. Your saves
+To update to a new release: unpack the new zip, move the folder `build` from the old folder into the new one, and do steps 3 and 4
+again. Only the files that changed are converted, which takes a few minutes. Copy over the old folder on the stick. Your saves
 (`PSP/GAME/RE4PSP/save.bin`) stay.
 
 ### If something goes wrong

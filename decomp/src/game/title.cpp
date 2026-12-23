@@ -88,6 +88,9 @@ static int TTL_CANCEL_DOLBY = 345;
 // The title screen task (scheduler slot after boot): allocates the save buffer, item manager, the
 // core / option data, then runs the title state machine (TITLE_WORK Rno0) every frame until
 // titleExit chains into GameTask.
+#if RE4_PSP
+extern "C" void glue_band_force(void); // port/glue/gx/gx_transform.inl
+#endif
 void Title_task()
 {
     static void (*titleFuncTbl[8])(TITLE_WORK*) = {
@@ -103,6 +106,12 @@ void Title_task()
     w = (TITLE_WORK*) MEM_CALLOC(sizeof(TITLE_WORK), 1, 13);
     for (;;) {
         titleFuncTbl[w->Rno0](w);
+#if RE4_PSP
+        // logos, title and its menus leave the top and bottom of the 4:3 picture black: the part between fills the PSP screen
+        if (w->Rno0 <= 5 && !StaFlagChk(pG, STA_SUB_SCRN)) {
+            glue_band_force();
+        }
+#endif
         TaskSleep(1);
     }
 }

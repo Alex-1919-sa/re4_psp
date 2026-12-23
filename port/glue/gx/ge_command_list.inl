@@ -266,6 +266,14 @@ static void kick_flush(void)
     }
 }
 static int ge_lighting_on, ge_light_count, ge_double_color;
+/* the texture as it is, for full-screen passes: the GE doubles colours here too when the last model draw left that on (the
+ * contrast filter and the shadow maps came out up to twice as bright, frame by frame; r20e) */
+static void ge_tex_replace(int tcc)
+{
+    sceGuDisable(GU_FRAGMENT_2X);
+    ge_double_color = 0;
+    sceGuTexFunc(GU_TFX_REPLACE, tcc);
+}
 static void ge_lighting_off(void);
 /* the GE list id last started in each buffer (device GE hang: a third list per presented frame reused a buffer
  * the GE was still running; frame_begin syncs only when a present came between) */

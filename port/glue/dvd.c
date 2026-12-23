@@ -507,16 +507,17 @@ void glue_gx_out_of_memory(void); /* gx.c */
 /* GE sidecars (port/tools/gemodel.py): <converted file>.ge holds the model display lists of that file as GE-ready
  * geometry. Its index (sorted {k1, k2, offset, size}) stays in memory from the file's first open; gx.c reads an entry
  * the first time a part is drawn (glue_ge_find). */
-/* pak: version 4, the offsets are into disc/ge.pak (gedup.py) */
+/* pak: version 4, the offsets are into disc/ge.pak (gedup.py). idx 0: not loaded yet (no memory, read error); glue_ge_find
+ * tries again. Without that every texture of the file stayed noise until the game was started again. */
 typedef struct {
-    char *path;
+    u32 entry; /* names[]: the converted file */
     u32 n;
     u32 *idx;
     int pak;
 } GeSide;
 #define GE_PAK_KEY 0x3FFFFFFF
-static GeSide *ge_side;
-static u32 ge_capacity;
+#define GE_SIDES 1024 /* the disc has about 600 */
+static GeSide ge_side[GE_SIDES];
 static int ge_nside;
 static void fd_forget(int key) /* caller holds fd_lock */
 {
@@ -529,57 +530,91 @@ static void fd_forget(int key) /* caller holds fd_lock */
         }
     }
 }
-static void ge_open(const char *path) /* caller holds fd_lock */
+static SceUID ge_side_fd(int s)
 {
     char p[340];
-    snprintf(p, sizeof p, "%s.ge", path);
-    if ((u32)ge_nside == ge_capacity) {
-        u32 cap = ge_capacity ? ge_capacity * 2 : 16;
-        GeSide *sides = realloc(ge_side, cap * sizeof *ge_side);
-        if (!sides) {
-            glue_log("dvd: GE sidecar %s: registry allocation failed\n", p);
-            return;
-        }
-        ge_side = sides;
-        ge_capacity = cap;
-    }
-    SceUID f = fd_get(0x40000000 + ge_nside, p);
+    snprintf(p, sizeof p, "%s%s%s.ge", glue_root, converted_dir, names[ge_side[s].entry]);
+    return fd_get(0x40000000 + s, p);
+}
+/* the index of sidecar s: 1 loaded, 0 not now, -1 the file is missing or no sidecar; caller holds fd_lock */
+static int ge_load_index(int s)
+{
+    GeSide *g = &ge_side[s];
+    SceUID f = ge_side_fd(s);
     if (f < 0) {
-        return;
+        return (u32)f == 0x80010002u ? -1 : 0;
     }
     u32 hd[4];
     sceIoLseek(f, 0, PSP_SEEK_SET);
-    if (sceIoRead(f, hd, 16) != 16 || hd[0] != 0x43534547u || (hd[1] != 3 && hd[1] != 4) || hd[2] > 0x0FFFFFFEu ||
+    if (sceIoRead(f, hd, 16) != 16) {
+        fd_forget(0x40000000 + s);
+        return 0;
+    }
+    if (hd[0] != 0x43534547u || (hd[1] != 3 && hd[1] != 4) || hd[2] > 0x0FFFFFFEu ||
         sceIoLseek(f, 0, PSP_SEEK_END) < 16 + (SceOff)hd[2] * 16) {
-        glue_log("dvd: GE sidecar %s unusable\n", p);
-        fd_forget(0x40000000 + ge_nside);
-        return;
+        glue_log("dvd: GE sidecar of %s unusable\n", names[g->entry]);
+        fd_forget(0x40000000 + s);
+        return -1;
     }
     sceIoLseek(f, 16, PSP_SEEK_SET);
     u32 *idx = malloc(hd[2] * 16);
-    char *name = malloc(strlen(p) + 1);
-    if (!idx || !name || sceIoRead(f, idx, hd[2] * 16) != (int)(hd[2] * 16)) {
+    if (!idx || sceIoRead(f, idx, hd[2] * 16) != (int)(hd[2] * 16)) {
+        glue_log("dvd: GE sidecar of %s: index (%u KB) not loaded, %s\n", names[g->entry], hd[2] >> 6,
+                 idx ? "read error" : "out of memory");
         free(idx);
-        free(name);
-        fd_forget(0x40000000 + ge_nside);
+        fd_forget(0x40000000 + s);
+        return 0;
+    }
+    g->n = hd[2];
+    g->idx = idx;
+    g->pak = hd[1] == 4;
+    glue_log("dvd: GE sidecar %s.ge: %u lists\n", names[g->entry], hd[2]);
+    return 1;
+}
+static void ge_open(u32 entry) /* caller holds fd_lock */
+{
+    if (ge_nside == GE_SIDES) {
+        glue_log("dvd: more than %d GE sidecars, %s has none\n", GE_SIDES, names[entry]);
         return;
     }
-    strcpy(name, p);
-    ge_side[ge_nside].path = name;
-    ge_side[ge_nside].n = hd[2];
-    ge_side[ge_nside].idx = idx;
-    ge_side[ge_nside].pak = hd[1] == 4;
-    ge_nside++;
-    glue_log("dvd: GE sidecar %s: %u lists\n", p, hd[2]);
+    ge_side[ge_nside].entry = entry;
+    if (ge_load_index(ge_nside) >= 0) {
+        ge_nside++;
+    } else {
+        fd_forget(0x40000000 + ge_nside); /* the next file gets this number */
+    }
 }
-/* the last glue_ge_find found its entry but had no memory for it: the caller must not remember that as "no entry" */
-int glue_ge_no_memory;
+/* the last glue_ge_find failed for want of memory or by a read error: the caller must not remember that as "no entry" */
+int glue_ge_try_again;
+#define GE_RETRY_US 250000 /* after a read error or a missing index: a draw asks every frame */
+static int ge_failed;
+static u32 ge_failed_at;
+/* also empties the draw caches: models that found nothing are marked bad until then */
+static int ge_fail(int pause)
+{
+    if (pause && !ge_failed) {
+        ge_failed = 1;
+        ge_failed_at = sceKernelGetSystemTimeLow();
+    }
+    glue_ge_try_again = 1;
+    glue_gx_out_of_memory();
+    fd_unlock();
+    return 0;
+}
 /* the entry for keys (k1, k2): read into a new 16-aligned block (the caller frees it); 0 when no sidecar has it */
 int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
 {
-    glue_ge_no_memory = 0;
+    glue_ge_try_again = 0;
     fd_lock();
+    if (ge_failed && sceKernelGetSystemTimeLow() - ge_failed_at > GE_RETRY_US) {
+        ge_failed = 0;
+    }
+    int unloaded = 0;
     for (int s = 0; s < ge_nside; s++) {
+        if (!ge_side[s].idx && (ge_failed || ge_load_index(s) != 1)) {
+            unloaded = 1;
+            continue;
+        }
         const u32 *x = ge_side[s].idx;
         int lo = 0, hi = (int)ge_side[s].n - 1;
         while (lo <= hi) {
@@ -592,19 +627,22 @@ int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
                 if (!pak[0]) {
                     snprintf(pak, sizeof pak, "%s%sge.pak", glue_root, converted_dir);
                 }
-                SceUID f = !b ? -1 : ge_side[s].pak ? fd_get(GE_PAK_KEY, pak) : fd_get(0x40000000 + s, ge_side[s].path);
-                if (f < 0 || sceIoLseek(f, (SceOff)r[2], PSP_SEEK_SET) < 0 || sceIoRead(f, b, r[3]) != (int)r[3]) {
+                int done = 0;
+                for (int tries = 0; b && !ge_failed && !done && tries < 3; tries++) { /* a card hiccup: open it again */
+                    SceUID f = ge_side[s].pak ? fd_get(GE_PAK_KEY, pak) : ge_side_fd(s);
+                    done = f >= 0 && sceIoLseek(f, (SceOff)r[2], PSP_SEEK_SET) >= 0 && sceIoRead(f, b, r[3]) == (int)r[3];
+                    if (!done) {
+                        fd_forget(ge_side[s].pak ? GE_PAK_KEY : 0x40000000 + s);
+                    }
+                }
+                if (!done) {
                     static int nfail;
-                    if (nfail++ < 8) {
+                    if (!ge_failed && nfail++ < 8) {
                         glue_log("dvd: GE sidecar read failed (%u bytes, %s)\n", r[3], b ? "io" : "out of memory");
                     }
-                    if (!b) {
-                        glue_ge_no_memory = 1;
-                        glue_gx_out_of_memory();
-                    }
+                    int no_memory = !b;
                     free(b);
-                    fd_unlock();
-                    return 0;
+                    return ge_fail(!no_memory);
                 }
                 fd_unlock();
                 *out = b;
@@ -617,6 +655,9 @@ int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
                 hi = m - 1;
             }
         }
+    }
+    if (unloaded) {
+        return ge_fail(1);
     }
     fd_unlock();
     return 0;
@@ -659,7 +700,7 @@ static SceUID converted_fd(u32 e)
     converted_length[e] = end > 0 ? (u32)end : 0;
     converted_state[e] = 1;
     glue_log("dvd: converted %s\n", names[e]);
-    ge_open(path);
+    ge_open(e);
     return fd_get((int)e, path); /* ge_open may have closed it */
 }
 static u32 converted_size(u32 e)

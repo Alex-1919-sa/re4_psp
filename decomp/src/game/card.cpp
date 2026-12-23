@@ -2126,6 +2126,9 @@ int CardCheckDone()
     return (pG->CardStatus & 0x80000000) != 0;
 }
 
+#if RE4_PSP
+extern "C" void glue_band_force(void); // port/glue/gx/gx_transform.inl
+#endif
 // The card screen task body: initialise for mode `arg` (0 load, 1 save, 2 first check), then run
 // the Rno0 state of the mode's column every frame (slotSelect / inSlotCheck / dataSelect /
 // load-save / exit / errorDisp / format / fileDelete / system save) until exitFlag, with the id
@@ -2158,6 +2161,9 @@ void cCard::MainLoop(int arg)
             }
             eprintf(24, 32, 0, 0, "%d", m_StrTimer);
         }
+#if RE4_PSP
+        glue_band_force(); // the picture has black bars above and below: the part between them fills the PSP screen
+#endif
         TaskSleep(1);
         (this->*tbl[m_Rno0][arg])();
         if (dispFlag == 1) {

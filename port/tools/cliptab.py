@@ -170,12 +170,15 @@ def main():
     if a.dry:
         return
     out.close()
+    busy = os.path.join(a.disc, ".pak_writing")  # stopped in here: ps2build.sh converts everything again
+    open(busy, "w").close()
     for p, new in plans:
         with open(p, "wb") as f:
             f.write(struct.pack("<4I", MAGIC, 4, len(new), 0))
             for r in new:
                 f.write(struct.pack("<4I", *r))
     os.replace(tmp, pak)
+    os.remove(busy)
     for p, body in v3:                           # version 3: header, rows, then the entries (16-aligned)
         o = al16(16 + 16 * len(body))
         rows, blob = [], bytearray()

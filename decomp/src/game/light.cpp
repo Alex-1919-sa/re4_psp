@@ -413,6 +413,11 @@ int cLightMgr::move()
     return 1;
 }
 
+#ifdef __psp__
+// The PS2 fogs the picture by depth. What writes no depth (the sky) takes the farthest step, and the block the GameCube calls
+// MirrorFog holds that step's own colour and strength (SLUS 0x223954, 0x216860).
+extern "C" void glue_sky_fog(int own, const u8* rgba);
+#endif
 // Interpolates the current fog towards fogNew over the remaining m_Hokan frames and updates the
 // far plane (fog Type 0 = ZFAR, else fog end scaled by far_play_ratio).
 void cLightMgr::hokanMove()
@@ -427,6 +432,9 @@ void cLightMgr::hokanMove()
         fog->Color.g = (u8) (((f32) fog->Color.g * m_Hokan + (f32) fogNew.Color.g) / (m_Hokan + 1));
         fog->Color.b = (u8) (((f32) fog->Color.b * m_Hokan + (f32) fogNew.Color.b) / (m_Hokan + 1));
         fog->Color.a = (u8) (((f32) fog->Color.a * m_Hokan + (f32) fogNew.Color.a) / (m_Hokan + 1));
+#ifdef __psp__
+        glue_sky_fog(LightEnv.MirrorFog.Type != 0, &LightEnv.MirrorFog.Color.r);
+#endif
         GXSetFog(fog->Type, fog->Start, fog->End, ZNEAR, ZFAR, fog->Color);
         if (fog->Type == 0) {
             View.setFarPlane(ZFAR);
@@ -989,6 +997,9 @@ void cLightMgr::setFog()
         black.r = black.g = black.b = black.a = c;
         GXSetFog(0, 0.0f, 0.0f, ZNEAR, ZFAR, black);
     } else {
+#ifdef __psp__
+        glue_sky_fog(LightEnv.MirrorFog.Type != 0, &LightEnv.MirrorFog.Color.r);
+#endif
         GXSetFog(fog->Type, fog->Start, fog->End, ZNEAR, ZFAR, fog->Color);
         if (fog->Type == 0) {
             View.setFarPlane(ZFAR);

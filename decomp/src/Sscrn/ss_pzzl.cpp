@@ -177,9 +177,6 @@ pzlPiece* pzzl_sel;
 ssDbgPzzl pzzl_dbg;
 
 
-#define CMES_FLAGS (*(u32*) ((u8*) &cMes + 0xFC))
-#define CMES_RESULT (*(s8*) ((u8*) &cMes + 0x1D1))
-
 // Queues clearZbuffer into OT 0xF before the case/piece models (they draw over the 2D background).
 void pzzlClearZ(SUB_SCREEN* wk)
 {
@@ -1603,7 +1600,7 @@ void SsPzzlMain::move(SUB_SCREEN* wk)
             if (wk->pzzl_debug_open) {
                 pG->debug_mode = 1;
             } else {
-                pG->debug_mode = *((u8*) &wk->debugMode + 3);
+                pG->debug_mode = (u8) wk->debugMode;
             }
         }
     }
@@ -1614,7 +1611,7 @@ void SsPzzlMain::move(SUB_SCREEN* wk)
         if (wk->pzzl_debug_open) {
             pG->debug_mode = 1;
         } else {
-            pG->debug_mode = *((u8*) &wk->debugMode + 3);
+            pG->debug_mode = (u8) wk->debugMode;
         }
     }
     if (caseMove) {
@@ -1827,7 +1824,7 @@ int isTerminable(SUB_SCREEN* wk)
 // 1 while the yes/no message window (cMes flag bit 1) is open.
 int checkMsgWindow(SUB_SCREEN* wk)
 {
-    if (CMES_FLAGS & 2) {
+    if (cMes.GetMesStatus(1) & 2) {
         return 1;
     }
     return 0;
@@ -2009,7 +2006,7 @@ void PieceSelect::move(SUB_SCREEN* wk)
         int r;
 
         msg_open = st;
-        r = CMES_RESULT;
+        r = cMes.GetSelectMessage(1);
         if (r == 0) {
             break;
         }

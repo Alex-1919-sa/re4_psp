@@ -277,8 +277,9 @@ static int model_state_additive; /* the fog colour on the GE: 1 black (additive 
 static int nr_sbake_off; /* sbakeoff.txt: blend 5 (shadowbake.py decals) leaves the picture as it is (A/B) */
 static void model_state_set_blend(int b)
 {
-    /* trans.cpp blend_mode -> GX type, src, dst; 5 (port only): multiply, dst x src (shadowbake.py decals) */
-    static const signed char bl[6][3] = {{1, 4, 5}, {1, 4, 1}, {1, 1, 1}, {1, 2, 1}, {0, 1, 0}, {1, 2, 0}};
+    /* trans.cpp blend_mode -> GX type, src, dst. 3 is opaque: the PS2's table (SLUS 0x3C1108) has Cs there, the GameCube's
+     * dst x (1 + src) left the rivers of r10c and r100 invisible. 5 (port only): multiply, dst x src (shadowbake.py decals) */
+    static const signed char bl[6][3] = {{1, 4, 5}, {1, 4, 1}, {1, 1, 1}, {0, 1, 0}, {0, 1, 0}, {1, 2, 0}};
     if (b < 0 || b > 5) {
         b = 0;
     }
@@ -300,6 +301,8 @@ static void model_state_set_blend(int b)
         sceGuDisable(GU_BLEND);
     }
 }
+/* the 18 m limit hides its cut in solid fog, sky included; the look view and every other room show the sky's own fog */
+static int sky_in_solid_fog(void) { return re4_w1_on && !re4_look_view; }
 /* zmode: cModel z_mode (0 test + write, 1 test, 2 always, else the current GX depth state); cull: GX cull mode; blend:
  * trans.cpp blend_mode (-1: none yet) */
 void nr_model_state(int zmode, int cull, int blend)
@@ -308,7 +311,7 @@ void nr_model_state(int zmode, int cull, int blend)
     model_state_depth = zmode;
     model_state_cull = cull;
     int en = depth_test_on, fn = depth_func, upd = depth_write_on;
-    /* 3: the sky (scroll.cpp SmxSetFlag): as 1, without fog */
+    /* 3: the sky (scroll.cpp SmxSetFlag): as 1, with its own fog */
     if (zmode >= 0 && zmode <= 3) {
         en = 1;
         fn = zmode == 2 ? 7 : 3;
@@ -320,15 +323,21 @@ void nr_model_state(int zmode, int cull, int blend)
     static int nms_key = -1;
     static f32 nms_fs, nms_fe;
     /* W1: the sky stays in the fog that hides the cut */
-    int fogon = fog_on && projection_type == 0 && (zmode != 3 || re4_w1_on);
+    int fogon = fog_on && projection_type == 0 && (zmode != 3 || sky_in_solid_fog() || sky_fog_strength > 0.0f);
     /* W1: backdrops without depth write need the short fog too, else they stand dark behind fully fogged houses (r103)
      */
     int ramp = en && (upd || (re4_w1_on && (zmode == 1 || zmode == 3)));
     f32 fs = ramp ? fog_ge_start : fog_start, fe = ramp ? fog_ge_end : fog_end;
+    u32 fc = fog_color;
+    if (zmode == 3 && !sky_in_solid_fog()) { /* one value at every distance: a line too long to change within the view */
+        fs = -1e9f * sky_fog_strength;
+        fe = 1e9f + fs;
+        fc = sky_fog_color;
+    }
     model_state_additive = 0;
     int key = (en && !(gx_dbg & 4)) | (fn & 7) << 1 | (en && upd) << 4 | (color_write_on != 0) << 5 | fogon << 6;
     int same = nms_gen == ge_ext_gen && key == nms_key &&
-               (!fogon || (fs == nms_fs && fe == nms_fe && fog_color == nms_fc)) && !(re4_r2off & 0x40000);
+               (!fogon || (fs == nms_fs && fe == nms_fe && fc == nms_fc)) && !(re4_r2off & 0x40000);
     if (!same) {
         if (en && !(gx_dbg & 4)) {
             sceGuEnable(GU_DEPTH_TEST);
@@ -340,7 +349,7 @@ void nr_model_state(int zmode, int cull, int blend)
         sceGuPixelMask((color_write_on ? 0 : 0x00FFFFFF) | 0xFF000000);
         if (fogon) {
             sceGuEnable(GU_FOG);
-            sceGuFog(fs, fe, fog_color);
+            sceGuFog(fs, fe, fc);
         } else {
             sceGuDisable(GU_FOG);
         }
@@ -349,7 +358,7 @@ void nr_model_state(int zmode, int cull, int blend)
         nms_key = key;
         nms_fs = fs;
         nms_fe = fe;
-        nms_fc = fog_color;
+        nms_fc = fc;
     }
     cull &= 3;
     if ((cull == 1 || cull == 2) && !(gx_dbg & 8)) {
@@ -368,10 +377,10 @@ void nr_model_state(int zmode, int cull, int blend)
 void nr_model_blend(int blend)
 {
     /* additive: fades to black in the fog, as under the PS2's picture filter; multiply (2): to white, no change */
-    int add = fog_on && projection_type == 0 ? (blend >= 1 && blend <= 3 ? 1 : blend == 5 ? 2 : 0) : 0;
+    int add = fog_on && projection_type == 0 ? (blend == 1 || blend == 2 ? 1 : blend == 5 ? 2 : 0) : 0;
     model_state_set_blend(blend);
     if (add != model_state_additive) {
-        sceGuSendCommandi(207, add == 1 ? 0 : add == 2 ? 0xFFFFFF : fog_color);
+        sceGuSendCommandi(207, add == 1 ? 0 : add == 2 ? 0xFFFFFF : model_state_depth == 3 && !sky_in_solid_fog() ? sky_fog_color : fog_color);
         model_state_additive = add;
         ge_ext_gen += add;
     }

@@ -333,6 +333,7 @@ void glue_model_probe(void *dv)
 static void nr_flush(void);
 static void dl_free_all(void)
 {
+    u32 before = mallinfo().uordblks, cache = dl_cache_bytes;
     nr_flush();
     geometry_residency_forget(1);
     bone_used = 0;
@@ -361,6 +362,8 @@ static void dl_free_all(void)
     }
     dl_cache_bytes = 0;
     skin_packets_reset_index();
+    glue_log("gx: draw caches (%u KB) emptied, C heap %u -> %u KB, %d blocks freed later\n", cache >> 10, before >> 10,
+             (u32)mallinfo().uordblks >> 10, late_free_count);
 }
 
 static u32 dl_checksum(const u8 *dl, u32 n)

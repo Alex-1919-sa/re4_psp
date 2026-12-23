@@ -5,11 +5,13 @@ import argparse
 import json
 import array
 import fnmatch
+import functools
 import os
 import bisect
 import struct
 import sys
 
+import dataver
 import gemodel
 import texconv
 
@@ -1593,6 +1595,7 @@ ENTRY["BLK"] = blk
 ENTRY["SMX"] = smx
 ENTRY["TEX"] = tex_pack
 ENTRY["EFF"] = tex_pack
+ENTRY["PTH"] = lambda d, base, size: esp_path(d, base, base + size)     # r333: the course of the jet-ski
 ENTRY["EAR"] = ear
 ENTRY["CAM"] = cam
 ENTRY["LIT"] = lit
@@ -1772,6 +1775,10 @@ def run_jobs(disc, a, MAP):
     from concurrent.futures import ProcessPoolExecutor, wait
     paths = [p for p in disc.files if (not a.only or any(fnmatch.fnmatch(p, o) for o in a.only.split(",")))
              and (not a.ge_only or os.path.exists(os.path.join(a.out, p) + ".ge"))]
+    if a.update:
+        paths = dataver.outdated(a.out, paths)
+    if not paths:
+        return 0
     n = max(1, min(a.jobs, len(paths)))
     done, failed = 0, []
     weight = lambda p: disc.files[p][1] + (1 << 22 if p.endswith((".das", ".drs")) else 0)   # rooms cost more than their bytes
@@ -1780,8 +1787,12 @@ def run_jobs(disc, a, MAP):
     print("conv: %d files over %d workers" % (len(paths), n), flush=True)
     with ProcessPoolExecutor(n, initializer=_job_init, initargs=(a.image, a.out, a.strip, MAP)) as pool:
         jobs = [pool.submit(_job, p) for p in paths]
+        def ended(p, j):
+            finished.append(weight(p))
+            if a.update and not j.cancelled() and not j.exception() and (j.result()[1] > 0 or p in NOT_CONVERTED):
+                dataver.record(a.out, [p])       # at once: a build that is stopped goes on from here
         for p, j in zip(paths, jobs):
-            j.add_done_callback(lambda _, p=p: finished.append(weight(p)))
+            j.add_done_callback(functools.partial(ended, p))
         waiting = set(jobs)
         while waiting:                           # progress line every 5 s (buildbar.py reads it)
             waiting = wait(waiting, 5).not_done
@@ -1811,6 +1822,7 @@ def main():
     ap.add_argument("-j", "--jobs", type=int, default=(os.cpu_count() or 1) if __name__ == "__main__" else 1, help="plain conversion: files split over this many conv.py processes (largest first; default: every CPU from the command line, 1 when lod_export / viewpaths call main() with their hooks)")
     ap.add_argument("--strip", action="store_true", help="cut the GC geometry of models drawn only from the sidecar (strip_model)")
     ap.add_argument("--ge-only", action="store_true", help="only the files that have a .ge sidecar in --out (reconvert models after a sidecar format change)")
+    ap.add_argument("--update", action="store_true", help="only the files --out does not have in the current version (dataver.py)")
     ap.add_argument("--tags", action="store_true", help="list the container entry tags seen and their converters")
     ap.add_argument("--keep-snd", action="store_true", help="keep sound nests as --out has them (convert a subset straight into it)")
     ap.add_argument("--snd-map", help="--keep-snd: comma-separated disc images in the --snd run's order (dedupe naming), default the image")
@@ -1834,7 +1846,7 @@ def main():
     if a.keep_snd:                               # sound nests as the --snd run left them in --out (like ps2_run)
         import sndconv
         sndconv.load_map([Disc(x) for x in a.snd_map.split(",")] if a.snd_map else [disc], a.out, MAP)   # the nests as --out has them
-    if a.jobs > 1 and not a.tags:
+    if (a.jobs > 1 or a.update) and not a.tags:
         done = run_jobs(disc, a, MAP)
     else:
         done = 0

@@ -24,8 +24,8 @@ import ps2swap
 
 # conv converters that are plain byte swaps of the same layout on PS2 (checked 2026-12-04 on r102-r105/r200/r201:
 # BLK CNS SAR FCV FSE give the GC bytes; the others run clean, offsets inside the entry; UWF: wep files, all 30 clean, 2026-12-04;
-# DMY / PTH / EFF have no converter on GC either: blanked). Override: PS2SWAP=A,B,...
-SWAP = set(os.environ.get("PS2SWAP", "BLK,CNS,SAR,FCV,SEQ,FSE,SAT,EAT,AEV,RTP,ETS,EAR,EMI,CAM,SMX,ITA,UWF,MDT,VIB,EFF").split(","))
+# PTH: the jet-ski's course in r333, 2026-12-22; DMY is never read: dropped). Override: PS2SWAP=A,B,...
+SWAP = set(os.environ.get("PS2SWAP", "BLK,CNS,SAR,FCV,SEQ,FSE,SAT,EAT,AEV,RTP,ETS,EAR,EMI,CAM,SMX,ITA,UWF,MDT,VIB,EFF,PTH").split(","))
 KEEP = {"OSD", "TEX", "SHD", "EVS"}        # identical bytes on both discs (TEX 36/36, SHD 31/36 rooms, OSD u8 data)
 # the game's own structs, already little-endian: STB distance curves and reverb of the room's sounds (without them every
 # sound of the room played at full volume whatever its distance, until 2026-12-22), DSE door sounds. conv.py keeps them
@@ -967,6 +967,8 @@ def body_be(p):
             r = ope_seq_be(b)                    # op/*.das: the codec's subtitle timing, another layout (conv.ope_seq)
         elif tag == "SEQ":
             r = seq_be(b)
+        elif tag == "PTH" and NAME[0].startswith("em"):
+            r = None                             # em36's four paths: no code reads them
         elif tag == "EMI" and tag in SWAP:
             r = emi_be(b)
         elif tag == "UWF":

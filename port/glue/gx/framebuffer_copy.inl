@@ -120,7 +120,7 @@ static void copy_mask_draw(void)
     f[1] = (struct F){t->w, t->h * copy_mask.rows, copy_mask.u1 * EFB_COPY_WIDTH, copy_mask.v1 * EFB_COPY_HEIGHT, 0};
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_FIX, GU_SRC_ALPHA, 0, 0);
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGBA);
+    ge_tex_replace(GU_TCC_RGBA);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, 0, f);
     sceGuDisable(GU_BLEND);
@@ -196,7 +196,7 @@ static int copy_make(const void *dst)
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(RE4_FB_PSM, 0, 0);
     sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    ge_tex_replace(GU_TCC_RGB);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexFlush();
@@ -271,7 +271,7 @@ static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(RE4_FB_PSM, 0, 0);
     sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    ge_tex_replace(GU_TCC_RGB);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexFlush();
@@ -340,56 +340,19 @@ static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
  * The last row and column are drawn apart: half a pixel further lies the stride padding and the next buffer.
  * Called from filter00 (before the HUD, which stays sharp). Strength: the pause menu's sharpness 0..SHARP_MAX (0 = the
  * full half pixel). r2off 0x01000000: off. */
-/* Warm tint in the same pass (big boss, 2026-12-21: the PS2 picture reads pale and cold on the PSP's LCD). The copy is
- * modulated by this colour with colour doubling on: 128 = x1, so red can rise a little; whites clamp and stay white.
- * warm.txt "R G B" in the game folder overrides it for tuning (read once). */
-static u32 warm_rgb = 0x808080u; /* off (big boss: warm lights only); warm.txt turns it on */
-static int warm_loaded;
-static void warm_file(void)
-{
-    char p[160], c[32];
-    snprintf(p, sizeof p, "%swarm.txt", glue_root);
-    SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
-    if (f >= 0) {
-        int n = sceIoRead(f, c, sizeof c - 1), r, g, b;
-        sceIoClose(f);
-        c[n > 0 ? n : 0] = 0;
-        if (sscanf(c, "%d %d %d", &r, &g, &b) == 3) {
-            warm_rgb = (u32)(b & 255) << 16 | (u32)(g & 255) << 8 | (u32)(r & 255);
-        }
-    }
-    warm_loaded = 1;
-}
-static int soften_done; /* this frame's picture got the pass (GXCopyDisp tints the frames filter00 skips: menus, codec) */
 static void soften_pass(f32 d);
 void glue_soften(void)
 {
     if (!sharp_loaded) {
         sharp_file(0);
     }
-    if (!warm_loaded) {
-        warm_file();
-    }
-    if ((sharp_level >= SHARP_MAX && warm_rgb == 0x808080u) || (re4_r2off & 0x01000000u) || nr_light_probe == 4 ||
-        nr_draw_id_on) {
+    if (sharp_level >= SHARP_MAX || (re4_r2off & 0x01000000u) || nr_light_probe == 4 || nr_draw_id_on) {
         return;
     }
     soften_pass((f32)(SHARP_MAX - sharp_level) * (0.5f / SHARP_MAX)); /* the neighbour's weight per axis */
 }
-/* frame end: the warm tint alone for a frame filter00 did not process (HUD included there; it is drawn already) */
-static void glue_warm_late(void)
-{
-    if (!warm_loaded) {
-        warm_file();
-    }
-    if (!soften_done && warm_rgb != 0x808080u && !(re4_r2off & 0x01000000u) && nr_light_probe != 4 && !nr_draw_id_on) {
-        soften_pass(0.0f);
-    }
-    soften_done = 0;
-}
 static void soften_pass(f32 d)
 {
-    soften_done = 1;
     ge_ext_gen++;
     frame_begin();
     imm_leave();
@@ -408,11 +371,8 @@ static void soften_pass(f32 d)
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(RE4_FB_PSM, 0, 0);
     sceGuTexImage(0, 512, 512, RE4_FB_STRIDE, (void *)(0x04000000u + (u32)gx_draw_fb));
-    sceGuColor(0xFF000000u | warm_rgb);
-    sceGuEnable(GU_FRAGMENT_2X);
-    ge_double_color = 1;
-    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGB);
-    sceGuTexFilter(d > 0.0f ? GU_LINEAR : GU_NEAREST, d > 0.0f ? GU_LINEAR : GU_NEAREST); /* d 0: the tint alone */
+    ge_tex_replace(GU_TCC_RGB);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexSync();
     sceGuTexFlush();

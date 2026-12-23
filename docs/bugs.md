@@ -23,6 +23,7 @@ The single list of open defects. A line goes away only after a check on a real P
   too slow for default). Sun per room and the ME move still open. The PS2 disc has no shadow light for them.
 - Lit scenery may be 2x too bright like the characters were (GE colour doubling; characters fixed 2026-12-21).
   Pop-in: trees appeared at the 18 m cut; r100 draws to 30 m now (2026-12-20, PSP checked).
+- r51e: a white steel tower.
 - Rooms whose base light changes with the camera use one value (31 rooms, `ps2body.py` lit_amb).
 - Lights that flicker, move or belong to effects do not light rooms and characters (a speed decision).
 - Textures are 128 pixels at most in rooms and on enemies, 256 on Leon, Ashley and in menus.
@@ -39,6 +40,7 @@ Measured on a PSP-2000, 2026-12-19:
 
 - r101 look view (binoculars) 25 fps, 39 ms; village fight 24 to 27 fps, 40 to 43 ms, with or without fire in the picture.
 - r208 with enemies 17 to 21 fps; r205 23 to 26; r31c 24 to 28; r10d 24 to 30.
+- r514 at x 46018 z -49845: 11 fps, the GPU needs 67 ms (2026-12-23; the 12-22 release is the same). r51e: 19 ms GPU, 27 to 29 fps.
 - r227, the tower with enemies: 19 to 25 fps, about 25 ms of it render setup.
 - Short dips after a room has loaded.
 
@@ -66,18 +68,27 @@ Measured on a PSP-2000, 2026-12-19:
 - Partner prompts, quick-time prompts and the merchant's buy list need a check.
 - "In the village the floor disappears at some points", "graphic issues on fog and windows" (user report 2026-12-22, version unknown):
   not seen in the current build in PPSSPP (63 points of r101, 29 of r100). Ask for the version, the room and a position.
+- r100, officers in the ravine (movie r100s30): no sound, then a crash when the scene ends (user report 2026-12-23, version unknown). Not
+  reproduced by a room jump on the PSP. The C heap is larger now (16 MB). Ask for `log.txt`.
 - One undrawn display list of 2,048 bytes (key f77c3bc3), source file unknown.
 
 ## Fixed 2026-12-22
 
+- The jet-ski ride at the end (r333): Leon fell out of the world because the converter left out the course. Checked on a PSP: he rides; the
+  whole course to the end has not been ridden. An existing disc needs r333 converted again.
+- "Discard all the items outside the case?" froze the inventory for good. Checked on a PSP: it answers and closes.
+- Lamps and other lights on moving or placed objects hung on the wrong object (16 rooms). Checked by numbers in PPSSPP.
+- Krauser's (em39) choice of the next position compared the wrong data. Not tested.
 - Key items could not be used on doors and locks (user report, Hexagonal Emblem in r104): "Use" did nothing at any of the 49 places of
-  the game that take an item. Checked in PPSSPP: the emblem opens the door to r107.
+  the game that take an item. Checked on a PSP: the emblem opens the door to r107.
 - Only the first window in a room could be smashed (user report): Ganados climbed through the others and Leon hopped over them. All
   breakable objects of a room shared one "broken" flag. Checked on a PSP: Leon smashes two windows of r101 one after the other.
 - Items and treasures could not be examined (user report): the converter left out their models. Checked on a PSP with the pistol.
   Needs newly converted `ss/item` and `ss/cmn/itm*` files.
 - Invisible ground in r100 (user report): no memory for a model's draw lists hid it until the next room. It is now built again.
 - Save screen shows "dammy" and does not save (GitHub issue 1): no memory for the save file. It now has a second source of memory.
+- Inventory, HUD, blood and dust drawn as coloured noise after a longer stay in one room (user reports after the release): a texture palette
+  was read again every frame and the old copy kept, until the C heap was full. Checked on a PSP: the heap stays constant in r101.
 - Garbled inventory and health dial, Ganados with only their hands, after a few minutes (GitHub issue 1): the C heap ran full and palette
   textures were drawn as DXT1. The draw caches are emptied now when that happens.
 On the PSP: codec portraits have the video lines and soft faces; the look view shows the whole valley; pitchforks and other thin parts
@@ -85,11 +96,13 @@ keep their thickness.
 
 PPSSPP only, watch for them on the PSP:
 
+- The save / load screen had black bars above and below (the title and its options are checked on a PSP).
 - Item pickup screen squashed; fade after the codec squashed.
 - The boulder event failed at once. Flash grenades crashed the game.
 - The look view's right-stick prompt cycled through the languages.
 - Codec: banding of the backdrop, white rim at Hunnigan's headset.
 - Options, Screen Adjust: SCREEN INFO switches the numbers on the screen.
+- Warmer baked room colours (converter, `PS2_BAKE_WARM`). The warm tint on the model lights and on the whole screen is gone (2026-12-22).
 
 ## Fixed 2026-12-21, checked on the PSP
 
@@ -97,7 +110,6 @@ PPSSPP only, watch for them on the PSP:
   copy's alpha). Menu characters also needed the GE's 2x colour.
 - Opening shot of r101: no fog and a black sky (the port's 18 m fog was off in stage-1 cutscenes).
 - Options: Screen Adjust has a sharpness slider (0 soft, 10 filter off) instead of brightness; the widescreen row is now SCREEN INFO.
-- Warmer light colours on characters and scenery (`lwarm.txt` sets them; `warm.txt` tints the whole screen, off by default).
 
 ## Fixed 2026-12-20, checked in PPSSPP only
 

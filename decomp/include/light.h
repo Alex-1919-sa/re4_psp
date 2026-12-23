@@ -155,9 +155,9 @@ public:
     u8 Priority;            // 0x2B
     union {
         u32 ParentNo;  // 0x2C  parts no << 16 | parent no
-        struct {
-            u16 partsNo;   // 0x2C
-            u16 no;        // 0x2E
+        struct {           // the halves of ParentNo, in the little-endian order
+            u16 no;        // 0x2C
+            u16 partsNo;   // 0x2E
         } parent;
     };
     u16 HitRadius;           // 0x30  hit adjust radius

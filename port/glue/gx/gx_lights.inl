@@ -175,35 +175,8 @@ static void chan_set(int k, u8 en, int amb, int mat, u32 mask, int diff, int att
  * lights_select reads them (no view round trip: world space as is when the view is split, else through the camera v).
  * Any GXLoadLightObjImm goes back to the GX slots. gxdbg 0x80000000: the game's GX path (A/B). */
 int glue_nat_light(void) { return !(gx_dbg & 0x80000000u); }
-/* Warmer model lights (big boss, 2026-12-21): the game's light colours x these (256 = x1), red up, blue down.
- * lwarm.txt "R G B" in the game folder overrides them (read once); "256 256 256" = off. */
-static int lwarm[3] = {276, 256, 226}, lwarm_loaded;
-static void lwarm_file(void)
-{
-    char p[160], c[32];
-    snprintf(p, sizeof p, "%slwarm.txt", glue_root);
-    SceUID f = sceIoOpen(p, PSP_O_RDONLY, 0);
-    if (f >= 0) {
-        int n = sceIoRead(f, c, sizeof c - 1);
-        sceIoClose(f);
-        c[n > 0 ? n : 0] = 0;
-        int r, g, b;
-        if (sscanf(c, "%d %d %d", &r, &g, &b) == 3) {
-            lwarm[0] = r, lwarm[1] = g, lwarm[2] = b;
-        }
-    }
-    lwarm_loaded = 1;
-}
-static inline u8 lwarm_ch(u8 v, int k)
-{
-    int x = (v * lwarm[k]) >> 8;
-    return (u8)(x > 255 ? 255 : x);
-}
 void glue_lights_native(const NatLight *l, u32 mask, const f32 v[3][4], GXColor amb, GXColor mat, int selflit)
 {
-    if (__builtin_expect(!lwarm_loaded, 0)) {
-        lwarm_file();
-    }
     selected_light_count = -1;
     native_lights_on = 1;
     /* trans_lit.cpp writes native_lights in place (glue_nat_lights) */
@@ -213,7 +186,7 @@ void glue_lights_native(const NatLight *l, u32 mask, const f32 v[3][4], GXColor 
     memcpy(native_light_view, v, sizeof native_light_view);
     for (int n = 0; n < 8; n++) {
         if (mask & (1u << n)) {
-            GXColor c = {lwarm_ch(l[n].r, 0), lwarm_ch(l[n].g, 1), lwarm_ch(l[n].b, 2), 0x80};
+            GXColor c = {l[n].r, l[n].g, l[n].b, 0x80};
             set_material_color(&light_col[n], c);
         }
     }

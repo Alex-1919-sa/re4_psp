@@ -10,6 +10,7 @@
  * now moves only the far-list switch (dl_lod_dist: parts past it draw their coarse idx_lod). */
 /* the look view draws the whole valley, mostly tiny far triangles: the GE has room (PSP: 49k tris, wait 0.2 ms) */
 #define NR_TRI_BUDGET (re4_look_view ? 60000u : 48000u)
+#define CLOSED_ROOM_TRIS 33000u /* PSP, r117: 30k triangles leave 8 ms of the frame free */
 static f32 nr_lod_base;
 static void nr_budget_frame(void)
 {
@@ -62,11 +63,25 @@ static void nr_budget_frame(void)
     }
     extern unsigned char *pG;
     f32 limit = pG && *(u16 *)(pG + 0x4F9C) == 0x100 && w1_boot == 18000.0f ? 30000.0f : w1_boot;
+    /* A room without a sky (r117's church) ends at its walls: no port limit, until one frame there was too heavy (r103, r107);
+     * from then on the limit stays for the visit, so the fog wall moves in once and never back and forth. */
+    static u32 closed_room; /* the room whose frames were all light so far */
+    static int closed_light;
+    u32 room = pG ? *(u16 *)(pG + 0x4F9C) : 0;
+    static f32 open_limit;
+    if (closed_room != room) {
+        closed_room = room;
+        closed_light = 1;
+        open_limit = re4_room_sky ? limit : NO_FAR;
+    }
+    closed_light &= last <= CLOSED_ROOM_TRIS;
     /* no port limit while a boss lives: he is never hidden by the fog wall (user, 2026-12-22). The limit moves 3 % a frame, so
      * the wall does not jump when he appears or dies. */
-    static f32 boss_limit;
-    boss_limit = re4_boss_alive ? fminf(fmaxf(boss_limit, limit) * 1.03f, NO_FAR) : fmaxf(boss_limit * 0.97f, limit);
-    re4_w1_far = re4_look_view ? LOOK_FAR : boss_limit;
+    open_limit = re4_boss_alive || (!re4_room_sky && closed_light) ? fminf(fmaxf(open_limit, limit) * 1.03f, NO_FAR)
+                                                                   : fmaxf(fminf(open_limit, 100000.0f) * 0.97f, limit);
+    re4_w1_far = re4_look_view ? LOOK_FAR : open_limit;
+    /* a closed room keeps the near fit: matched over 250 m, r102's haze at 5 m was gone */
+    fog_fit_far = re4_look_view || re4_room_sky || re4_boss_alive ? re4_w1_far : fminf(re4_w1_far, limit);
     if (re4_w1_on && !(re4_worldoff & 2) && fog_on && far > re4_w1_far) {
         /* W1: draw distance cut to re4_w1_far under fog (fog_fit ends the fog there); the game's scenery models
          * (trans.cpp kindid 2) past it get no batch, lights or draw. No fog (interiors): unchanged. worldoff 2: off */

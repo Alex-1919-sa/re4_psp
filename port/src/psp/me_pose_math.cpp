@@ -59,6 +59,7 @@ static f32 asinSmall(f32 x)
 extern "C" {
 f32 acosf(f32 x)
 {
+    x = x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x;   // as sdkmath.c
     if (x > 0.5f) {
         return 2.0f * asinSmall(root(0.5f * (1.0f - x)));
     }
@@ -183,7 +184,8 @@ f32 PSVECMag(const Vec* v) { return root(v->x * v->x + v->y * v->y + v->z * v->z
 
 void PSVECNormalize(const Vec* src, Vec* unit)
 {
-    f32 mag = 1.0f / root(src->x * src->x + src->y * src->y + src->z * src->z);
+    f32 sq = src->x * src->x + src->y * src->y + src->z * src->z;
+    f32 mag = sq >= 1.17549435e-38f ? 1.0f / root(sq) : 0.0f;   // no length: 0, as sdkmath.c
     unit->x = src->x * mag;
     unit->y = src->y * mag;
     unit->z = src->z * mag;
@@ -192,8 +194,11 @@ void PSVECNormalize(const Vec* src, Vec* unit)
 void PSMTXRotAxisRad(Mtx m, const Vec* axis, f32 rad)
 {
     Vec n;
-    f32 s = sine(rad), c = cosine(rad), t = 1 - c;
     PSVECNormalize(axis, &n);
+    if (n.x * n.x + n.y * n.y + n.z * n.z == 0.0f) {   // no axis: no rotation, as sdkmath.c
+        rad = 0.0f;
+    }
+    f32 s = sine(rad), c = cosine(rad), t = 1 - c;
     f32 x = n.x, y = n.y, z = n.z;
     m[0][0] = (c + (t * (x * x)));
     m[0][1] = (y * (t * x)) - (s * z);

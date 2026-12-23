@@ -2,7 +2,7 @@
 # Builds the PSP game from your own PS2 disc image of Resident Evil 4 (USA, SLUS-21134).
 # usage: ./build.sh "path/to/disc.iso"      result: build/psp/PSP (copy it to the memory stick)
 # In a release download the game itself is finished (prebuilt/): only the data is made, no PSP toolchain needed.
-# Run it again after an interruption: finished steps are skipped. Start from zero: delete the build folder.
+# Run it again after an interruption or an update: only what is missing or changed is made. Start from zero: delete the build folder.
 set -eo pipefail
 [ $# = 1 ] || { sed -n '2,5s/^# //p' "$0"; exit 2; }
 [ -f "$1" ] || { echo "No such file: $1"; exit 1; }
@@ -20,7 +20,8 @@ command -v psp-gcc >/dev/null || need "PSP toolchain in $PSPDEV (https://pspdev.
 fi
 [ -d prebuilt ] || command -v make >/dev/null || need make
 for t in cc ffmpeg shasum; do command -v $t >/dev/null || need "$t"; done
-! command -v ffmpeg >/dev/null || ffmpeg -hide_banner -encoders 2>/dev/null | grep -q libx264 || need "ffmpeg with the libx264 encoder"
+# not grep -q: it stops at the first match, ffmpeg then fails on the closed pipe and pipefail reports libx264 as missing
+! command -v ffmpeg >/dev/null || ffmpeg -hide_banner -encoders 2>/dev/null | grep libx264 >/dev/null || need "ffmpeg with the libx264 encoder"
 if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 13))' 2>/dev/null; then need "Python 3.13 or newer"
 elif ! python3 -c 'import numpy, scipy' 2>/dev/null; then need "Python packages numpy and scipy"; fi
 [ $bad = 0 ] || exit 1

@@ -150,6 +150,19 @@ static void fog_fit(void)
     fog_ge_end = e;
 }
 static u32 fog_color;
+/* The sky's fog (light.cpp setFog): the PS2's fog pass gives what writes no depth the value of the farthest step. Rooms may
+ * set a colour and strength of its own there (r30a, r202: 0, a clear sky); without one it is the fog at full distance */
+static u32 sky_fog_color;
+static f32 sky_fog_strength = 1.0f;
+static int sky_fog_own;
+void glue_sky_fog(int own, const u8 *rgba)
+{
+    sky_fog_own = own;
+    if (own) {
+        sky_fog_color = (u32)rgba[2] << 16 | (u32)rgba[1] << 8 | rgba[0];
+        sky_fog_strength = fminf(rgba[3] / 128.0f, 1.0f);
+    }
+}
 static int fog_ramp_on(void) { return fog_on && fog_ramp && fog_ge_end < fog_end; }
 static u32 fog_color_now(void) { return fog_color; }
 /* trans.cpp: the view depth where the fog is solid and covers the sky too (the W1 ramp); 1e9: nowhere */
@@ -177,6 +190,16 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
     fog_end = e;
     fog_color = (u32)c.b << 16 | (u32)c.g << 8 | c.r;
     fog_original_start = (type & 7) >= 4 ? s + (e - s) * 0.1f : s;
+    /* the PS2 multiplies the fog by the colour's alpha (0x216808): 0x80 is full, r106 0x5F, r51e 0. The far plane is at the
+     * fog's end or before it, so the steeper part of the line that would pass the maximum is never seen */
+    f32 strength = fminf(c.a / 128.0f, 1.0f);
+    if (strength <= 0.0f) {
+        fog_on = 0;
+    }
+    if (!sky_fog_own) {
+        sky_fog_color = fog_color;
+        sky_fog_strength = strength;
+    }
     /* from the PS2 code (set_parameter__8FILTER0C 0x216510: a depth-indexed fog filter over the picture):
      * type 4: fog = 1.1 - 0.11 / (x + 0.1), x = (z - s) / (e - s); every other type linear s..e. Here the GE's line
      * through the curve at 400 and at the W1 draw distance. It was linear over 10..80 % of s..e: r40b's haze
@@ -184,11 +207,13 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
      * distance keep the W1 ramp */
     fog_curve = 0;
     if ((type & 7) == 4 && fog_on) {
-        f32 z0 = FOG_NEAR, z1 = fminf(re4_w1_far, FOG_FIT_FAR), x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
+        f32 z0 = FOG_NEAR, z1 = fminf(fog_fit_far, FOG_FIT_FAR), x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
         f32 f0 = x0 > 0.0f ? 1.1f - 0.11f / (x0 + 0.1f) : 0.0f, f1 = x1 > 0.0f ? 1.1f - 0.11f / (x1 + 0.1f) : 0.0f;
         if (f1 > 1.0f) {
             f1 = 1.0f;
         }
+        f0 *= strength;
+        f1 *= strength;
         if (f1 - f0 > 0.001f) {
             f32 k = (z1 - z0) / (f1 - f0);
             fog_start = z0 - f0 * k;
@@ -197,6 +222,8 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
             fog_curve = glue_fog_var != 9;
             fog_near_value = f0;
         }
+    } else if (fog_on) {
+        fog_end = s + (e - s) / strength;
     }
     fog_fit();
     if (fog_on) {

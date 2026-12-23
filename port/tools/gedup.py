@@ -9,12 +9,14 @@ offsets into ge.pak (dvd.c reads version 3 and 4). Inputs may be version 3 (a fr
 earlier run: read through the old pak); the pak is rebuilt from scratch, entries in first-seen order. Same keys with
 different bytes (should not happen: the keys are content hashes) are both kept.
 
-After it: cliptab.py (clip cells for the big model parts, 2026-12-11)."""
+After it: cliptab.py (clip cells for the big model parts, 2026-12-11), shadowmesh.py (its entries of an earlier run are dropped here)."""
 import glob
 import hashlib
 import os
 import struct
 import sys
+
+from shadowmesh import SHADOW_K1
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -50,6 +52,8 @@ def main():
             sys.exit("gedup: %s is index-only but %s is missing" % (p, pak))
         new = []
         for k1, k2, off, size in rows:
+            if k1 == SHADOW_K1:                  # shadowmesh.py makes them again
+                continue
             src.seek(off)
             data = src.read(size)
             if len(data) != size:
@@ -68,13 +72,16 @@ def main():
     out.close()
     if old:
         old.close()
-    for p, rows in plans:                        # not crash-safe across files: after a failure, rerun conv.py for the rooms
+    for p, rows in plans:
         with open(p + ".tmp", "wb") as f:
             f.write(struct.pack("<4I", MAGIC, 4, len(rows), 0))
             f.write(b"".join(struct.pack("<4I", *r) for r in rows))
+    busy = os.path.join(disc, ".pak_writing")    # stopped in here: ps2build.sh converts everything again
+    open(busy, "w").close()
     os.replace(tmp, pak)
     for p, _rows in plans:
         os.replace(p + ".tmp", p)
+    os.remove(busy)
     print("gedup: %d sidecars, entries %.0f MB -> ge.pak %.0f MB (%d unique)" % (len(plans), raw / 1e6, os.path.getsize(pak) / 1e6, len(where)))
 
 

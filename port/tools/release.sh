@@ -4,6 +4,7 @@
 set -e
 cd "$(dirname "$0")/../.."
 [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: release.sh VERSION"; exit 2; }
+python3 port/tools/dataver.py check || exit 1
 N=re4-psp-$1; R=build/release/$N
 [ ! -e "$R" ] || { echo "$R exists: use another version or delete it"; exit 1; }
 mkdir -p $R/prebuilt/link/stub $R/prebuilt/gen $R/port/tools $R/decomp/tools/motion $R/decomp/src/game

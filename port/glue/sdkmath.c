@@ -425,9 +425,6 @@ void C_MTXRotAxisRad(Mtx m, const Vec *axis, f32 rad)
     ASSERTMSGLINE(1677, m, "MTXRotAxisRad():  NULL MtxPtr 'm' ");
     ASSERTMSGLINE(1678, axis, "MTXRotAxisRad():  NULL VecPtr 'axis' ");
 
-    s = sinf(rad);
-    c = cosf(rad);
-    t = 1 - c;
     C_VECNormalize(axis, &vN);
     x = vN.x;
     y = vN.y;
@@ -435,6 +432,12 @@ void C_MTXRotAxisRad(Mtx m, const Vec *axis, f32 rad)
     xSq = (x * x);
     ySq = (y * y);
     zSq = (z * z);
+    if (xSq + ySq + zSq == 0.0f) { /* no axis (the cross product of two opposite vectors): no rotation */
+        rad = 0.0f;
+    }
+    s = sinf(rad);
+    c = cosf(rad);
+    t = 1 - c;
     m[0][0] = (c + (t * xSq));
     m[0][1] = (y * (t * x)) - (s * z);
     m[0][2] = (z * (t * x)) + (s * y);
@@ -809,7 +812,9 @@ void C_VECNormalize(const Vec *src, Vec *unit)
     mag = (src->z * src->z) + ((src->x * src->x) + (src->y * src->y));
     ASSERTMSGLINE(321, 0.0f != mag, "VECNormalize():  zero magnitude vector ");
 
-    mag = 1.0f / sqrtf(mag);
+    /* No length: the result is 0, as on the PS2, whose FPU knows neither infinity nor NaN. A NaN here spread through
+     * collisions from an enemy to Leon and killed him (r205). */
+    mag = mag >= 1.17549435e-38f ? 1.0f / sqrtf(mag) : 0.0f;
     unit->x = src->x * mag;
     unit->y = src->y * mag;
     unit->z = src->z * mag;
@@ -1159,6 +1164,13 @@ float sqrtf(float x)
     __asm__("sqrt.s %0, %1" : "=f"(r) : "f"(x));
     return r;
 }
+
+/* The dot product of two unit vectors can round to just above 1: newlib's acosf / asinf return NaN there. */
+float __ieee754_acosf(float x);
+float __ieee754_asinf(float x);
+static inline float clamp_unit(float x) { return x > 1.0f ? 1.0f : x < -1.0f ? -1.0f : x; }
+float acosf(float x) { return __ieee754_acosf(clamp_unit(x)); }
+float asinf(float x) { return __ieee754_asinf(clamp_unit(x)); }
 
 /* VFPU sinf / cosf: newlib's are software (__kernel_sinf / cosf + rem_pio2f, ~0.4 ms a frame).
  * Past +-32 rad the angle is wrapped in float first (the VFPU loses precision on big inputs). */

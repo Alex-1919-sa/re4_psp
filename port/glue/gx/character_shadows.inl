@@ -351,7 +351,7 @@ static void csh_soften(u32 map, u32 soft)
     sceGuScissor(0, 0, CSH_MAP / 2, CSH_MAP / 2);
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(GU_PSM_5650, 0, 0);
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    ge_tex_replace(GU_TCC_RGB);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexImage(0, CSH_MAP, CSH_MAP, CSH_MAP, (void *)(0x04000000u + map));
@@ -436,7 +436,7 @@ static void csh_project(const CharShadowMap *c, u32 soft, int n, const int area[
     sceGuColor(0xFFFFFFFFu);
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(GU_PSM_5650, 0, 0);
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    ge_tex_replace(GU_TCC_RGB);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexScale(1.0f, 1.0f);

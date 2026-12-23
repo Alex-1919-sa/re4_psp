@@ -208,7 +208,7 @@ static void sun_shadow_pass(void)
     sceGuEnable(GU_TEXTURE_2D);
     ge_tex_mode(GU_PSM_T32, 0, 0);
     sceGuTexImage(0, SUN_MAP, SUN_MAP, SUN_MAP, (void *)(0x04000000u + tgt));
-    sceGuTexFunc(GU_TFX_REPLACE, GU_TCC_RGB);
+    ge_tex_replace(GU_TCC_RGB);
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     sceGuTexScale(1.0f, 1.0f);

@@ -460,7 +460,7 @@ void cSofdec::draw()
             systemVISetBlack(0);
             m_is_set_black = 0;
         }
-        m_frame_no = ((u16*) &m_ap_obj.frm.fno)[1];
+        m_frame_no = (u16) m_ap_obj.frm.fno;
         if (m_ap_obj.disp_flag == 1) {
             disp_info(&m_ap_obj);
         }

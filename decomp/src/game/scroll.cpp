@@ -47,10 +47,13 @@ const u8* SmdGetIdNumPtr()
     return &ScrObjIdNum;
 }
 
+extern "C" { int re4_room_sky; }   // PSP port: a sky dome in this room (SmxSetFlag; gx/render_options.inl: the draw limit)
+
 // Room start: takes the room's SMD / SMX and the common SMD, allocates the id and work tables.
 // Returns the number of works (0 on failure).
 int SmdInit(cSmd* pSh, cSmxData* pSmxh, cSmd* pShCmn)
 {
+    re4_room_sky = 0;
     if (pSh == NULL) {
         pLog->err(0, 0, "ERROR: SMdInit() COMN DATA was NULL");
         pSmd = pSh;
@@ -248,10 +251,11 @@ void SmxSetFlag(cObj* pObj, u32 flag)
         ((cObjScr*) pObj)->Attribute |= 1;
     }
 #ifdef __psp__
-    // PS2 only (SLUS 0x275814): 0x40 = no depth write (ZBUF ZMSK). Its fog is a filter over the picture by depth, so the sky,
-    // without depth, stays clear. With bit 1 (unlit: the sky domes) z_mode 3 = no fog either (gx.c nr_model_state).
+    // PS2 only (SLUS 0x275814): 0x40 = no depth write (ZBUF ZMSK). Its fog is a filter over the picture by depth; the sky,
+    // without depth, has its own colour and strength there (light.cpp glue_sky_fog). With bit 1 (unlit: the sky domes) z_mode 3.
     if (flag & 0x40) {
         pObj->z_mode = flag & 2 ? 3 : 1;
+        re4_room_sky |= flag & 2;
     }
 #endif
 }

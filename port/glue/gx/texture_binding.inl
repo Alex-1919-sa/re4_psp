@@ -379,7 +379,7 @@ typedef struct {
 static MipTex mip_tex[256]; /* 64 sets x 4 ways, LRU */
 static u32 tex_hash(const TexObj *t);
 int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size);
-extern int glue_ge_no_memory;
+extern int glue_ge_try_again;
 static void mip_reset(void) { memset(mip_tex, 0, sizeof mip_tex); }
 static int mip_find(const TexObj *t, const u8 **vp)
 {
@@ -422,7 +422,7 @@ static int mip_find(const TexObj *t, const u8 **vp)
             /* the blob's address can come back for another texture */
             vram_tex_forget((const u8 *)(mb + 4));
             free_late(b);
-        } else if (glue_ge_no_memory) {
+        } else if (glue_ge_try_again) {
             e->img = 0; /* look again at the next bind */
         }
     }
@@ -440,66 +440,86 @@ typedef struct {
     void *pal;
     const u8 *mp;
     u8 nl, mpram;
-    u32 used;
+    u32 used, key;
 } T4Tex;
-static T4Tex t4_tex[256]; /* 64 sets x 4 ways, LRU */
+/* sets of 8, LRU. 64 sets of 4 were too few: with five textures of one set in view, one palette was read every frame */
+#define T4_SETS 128
+#define T4_WAYS 8
+static T4Tex t4_tex[T4_SETS * T4_WAYS];
+/* thrown out of the cache. Draw lists still point to their palettes and levels, so they live until the lists go
+ * (nr_flush); a texture that comes back takes its entry from here. (Before, it was read again and the old one stayed: the
+ * C heap grew by a palette a frame until it was full and the inventory and the HUD broke, 2026-12-23.) */
+#define T4_OLD 1024
+static T4Tex t4_old[T4_OLD];
+static void t4_free(T4Tex *e)
+{
+    if (e->pal && !e->nl) {
+        vram_tex_forget(e->pal); /* a later blob can get this address */
+    }
+    free_late(e->pal);
+    if (e->mpram) {
+        free_late((void *)e->mp);
+    }
+    memset(e, 0, sizeof *e);
+}
+static void t4_old_free(void)
+{
+    for (int i = 0; i < t4_old_count; i++) {
+        t4_free(&t4_old[i]);
+    }
+    t4_old_count = 0;
+}
 static void t4_reset(void)
 {
-    for (int i = 0; i < 256; i++) {
-        if (t4_tex[i].pal && !t4_tex[i].nl) {
-            vram_tex_forget(t4_tex[i].pal);
-        }
-        free_late(t4_tex[i].pal);
-        if (t4_tex[i].mpram) {
-            free_late((void *)t4_tex[i].mp);
-        }
+    for (int i = 0; i < T4_SETS * T4_WAYS; i++) {
+        t4_free(&t4_tex[i]);
     }
-    memset(t4_tex, 0, sizeof t4_tex);
 }
-#define T4_OLD_PALETTES 16384
-static void *t4_old_palettes[T4_OLD_PALETTES];
-static int t4_old_palette_count;
 /* img 0 in the result: no memory for the palette now, do not draw the texture (its texels are not DXT1) */
 static const T4Tex *t4_find(const TexObj *t)
 {
-    T4Tex *set = &t4_tex[((u32)t->img >> 5 ^ t->w * 7) % 64 * 4], *e = 0;
-    for (int k = 0; k < 4 && !e; k++) {
+    T4Tex *set = &t4_tex[(((u32)t->img >> 4) * 0x9E3779B1u >> 16) % T4_SETS * T4_WAYS], *e = 0;
+    for (int k = 0; k < T4_WAYS && !e; k++) {
         if (set[k].img == t->img && set[k].w == t->w && set[k].h == t->h) {
             e = &set[k];
         }
     }
     if (!e) {
         e = &set[0];
-        for (int k = 1; k < 4; k++) {
+        for (int k = 1; k < T4_WAYS; k++) {
             if (set[k].used < e->used) {
                 e = &set[k];
             }
         }
-        /* the palette cache is 4-way: an evicted palette is still referenced by native draw fragments (their CLUT load
-         * reads it when the GE runs them), so it lives until the fragments go (nr_flush). Leon's garbled colours. */
-        if (e->pal) {
-            if (!e->nl) {
-                vram_tex_forget(e->pal); /* a later blob can get this address */
-            }
-            if (t4_old_palette_count < T4_OLD_PALETTES) {
-                t4_old_palettes[t4_old_palette_count++] = e->pal;
+        T4Tex out = *e;
+        u32 key = tex_hash(t);
+        int back = 0;
+        while (back < t4_old_count && (t4_old[back].key != key || t4_old[back].w != t->w || t4_old[back].h != t->h)) {
+            back++;
+        }
+        int found_old = back < t4_old_count;
+        if (found_old) {
+            *e = t4_old[back];
+            e->img = t->img;
+            t4_old[back] = t4_old[--t4_old_count];
+        }
+        if (out.pal) {
+            if (t4_old_count < T4_OLD) {
+                t4_old[t4_old_count++] = out;
             } else {
-                free_late(e->pal);
+                t4_free(&out);
             }
         }
-        /* referenced by fragments like the palette */
-        if (e->mpram) {
-            if (t4_old_palette_count < T4_OLD_PALETTES) {
-                t4_old_palettes[t4_old_palette_count++] = (void *)e->mp;
-            } else {
-                free_late((void *)e->mp);
-            }
+        if (found_old) {
+            e->used = ++tex_tick;
+            return e;
         }
+        t4_misses++;
         void *b = 0;
         u32 sz;
         const u8 *mp = 0;
         u8 nl = 1, mpram = 0;
-        int found = glue_ge_find(tex_hash(t), ((u32)t->w | (u32)t->h << 12 | 14u << 24) ^ T4_SALT, &b, &sz);
+        int found = glue_ge_find(key, ((u32)t->w | (u32)t->h << 12 | 14u << 24) ^ T4_SALT, &b, &sz);
         if (found && sz == 1024u + (u32)t->w * t->h) {
             nl = 0;
             sceKernelDcacheWritebackRange(b, sz);
@@ -550,7 +570,8 @@ static const T4Tex *t4_find(const TexObj *t)
             free_late(b);
             b = 0;
         }
-        e->img = !found && glue_ge_no_memory ? 0 : t->img;
+        e->img = !found && glue_ge_try_again ? 0 : t->img;
+        e->key = key;
         e->w = t->w;
         e->h = t->h;
         e->pal = b;
@@ -788,10 +809,12 @@ static void tex_written_apply(void)
                 vt[i].src = 0;
             }
         }
-        for (int i = 0; i < 256; i++) {
+        for (int i = 0; i < T4_SETS * T4_WAYS; i++) {
             if (t4_tex[i].img && (u32)(t4_tex[i].img - a) < len) {
                 t4_tex[i].img = 0;
             }
+        }
+        for (int i = 0; i < 256; i++) {
             if (mip_tex[i].img && (u32)(mip_tex[i].img - a) < len) {
                 mip_tex[i].img = 0;
             }
@@ -839,7 +862,7 @@ static int tex_bind_side(const TexObj *t)
             free(b);
             b = 0;
         }
-        e->img = !b && glue_ge_no_memory ? 0 : t->img;
+        e->img = !b && glue_ge_try_again ? 0 : t->img;
         e->w = t->w;
         e->h = t->h;
         e->fmt = t->fmt;
@@ -896,7 +919,7 @@ static int tex_bind_pair(const TexObj *t, const TexObj *m)
         } else {
             sceKernelDcacheWritebackRange(b, sz);
         }
-        e->img = !b && glue_ge_no_memory ? 0 : t->img;
+        e->img = !b && glue_ge_try_again ? 0 : t->img;
         e->mimg = m->img;
         e->blob = b;
     }

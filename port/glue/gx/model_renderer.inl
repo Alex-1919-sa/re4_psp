@@ -135,10 +135,7 @@ static u32 nr_clip_mask_parts[2];
 static void nr_flush(void)
 {
     geometry_residency_forget(0);
-    for (int i = 0; i < t4_old_palette_count; i++) {
-        free_late(t4_old_palettes[i]);
-    }
-    t4_old_palette_count = 0;
+    t4_old_free();
     nr_billboard_count = nr_billboard_bytes = nr_crown_count = 0;
     for (int i = 0; i < NR_HASH; i++) {
         NrMesh *m = nr_mesh_table[i];

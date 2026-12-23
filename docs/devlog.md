@@ -28,6 +28,84 @@ The map of the repository is in the [README](../README.md#find-your-way-around).
 
 ## Current target and state (2026-11-14)
 
+### 2026-12-23: inventory and HUD noise after a while in one room (palette leak); black bars in the title and save screens
+
+User reports after the 12-22 release: inventory, HUD, blood and dust drawn as coloured noise again. The C heap filled up again, by another
+way than in GitHub issue 1. The palettes of 16-colour textures were kept in 64 sets of 4. With five textures of one set in view, one palette
+was thrown out and read again every frame. Recorded draw lists still pointed to the old copy, so it stayed until the next room: about 80
+bytes a frame (a play session on the PSP: 10.8 MB in r100, 11.8 MB in r101 with the inventory open, of 12.8 MB). Every one of those reads
+also went to the memory stick.
+
+- `t4_tex` (texture_binding.inl) has 128 sets of 8 and a better hash. A palette that was thrown out is kept in `t4_old` and used again when its
+  texture comes back. Same spot in r101 (-9505, 3494) before: 123 palettes read in 120 frames, 231 held and rising. After, on the PSP: 0 and 0,
+  heap constant at 7864 KB.
+- A `.ge` index that could not be loaded (memory, read error) was given up until the next start of the game, and a read error counted as "this texture
+  has no palette". `glue_ge_find` (dvd.c) now tries three times, then again every 250 ms (`glue_ge_try_again`, before `glue_ge_no_memory`).
+  Tested in PPSSPP with a build in which every index load fails twice and every ninth read fails.
+- Log lines to watch: `gx: palettes read in 120 frames N, thrown out but still held N`, `gx: draw caches (...) emptied`.
+- PSP check: rooms 101, 103, 105, 106 in a row with the memory of a start from the PSP's menu, inventory opened in each: clean.
+
+Title, its menus and the save / load screen had black bars above and below on the PSP: the pictures are made for the middle of a 4:3 screen.
+`Title_task` and `cCard::MainLoop` now ask for the same enlargement as the gameplay (`glue_band_force`). Title and options checked on a PSP, load and save screens in PPSSPP.
+
+### 2026-12-23: C heap 16 MB; the officers' scene at the ravine (report, not reproduced)
+
+Report from a player, build unknown: the scene of the officers in the ravine (r100, movie `r100s30`) has no sound and the game crashes when it
+ends. (`r100s40` is the scene on entering the room.) A room jump to that place on the PSP ran clean: sound, end of the scene, game goes
+on. The heap held only 7.1 MB there; the house and truck scenes before it were not part of the test. A likely cause, not proven: a movie
+takes about 1.6 MB of the C heap, and the palette leak (next entry) had filled it to 10.8 MB of 12.8 in r100 on 12-22. Wanted: the `log.txt`
+of a crash.
+`RE4_HEAP_KB` is 16384 now (user's decision). The game needs 49,914 KB to start; with the memory of a start from the PSP's menu 2.6 MB
+stay free in r100.
+
+### 2026-12-23: sky, fog strength, rivers and closed rooms as on the PS2
+
+- **Fog on the sky.** The PS2 fogs the finished picture by depth. The sky writes no depth, so it gets the farthest step, and the block the
+  GameCube calls `MirrorFog` holds a colour and strength of its own for that step (SLUS 0x223954, 0x216860). `glue_sky_fog` (light.cpp, gx_pixel_state.inl).
+  With the port's 18 m limit the sky stays in solid fog, except in the look view.
+- **Fog strength.** The alpha of the fog colour scales the fog (0x216808): 0x80 is full, r106 has 0x5F, r51e 0.
+- **Rivers.** Blend mode 3 is opaque in the PS2's table (SLUS 0x3C1108). The GameCube's formula left the rivers of r10c and r100 invisible.
+- **Rooms without a sky** end at their walls, so they have no draw limit of the port's until one frame there passes 33,000 triangles
+  (`CLOSED_ROOM_TRIS`); then the limit stays for the visit.
+- **Not-a-number values** from zero-length vectors and from `acosf` / `asinf` just above 1 spread through the collisions and killed Leon (r205).
+  They give 0 or the limit now, as the PS2's FPU does (sdkmath.c, me_pose_math.cpp).
+- The late warm filter over the whole picture is off; the warm tone baked into the textures stays.
+
+### 2026-12-23: the data build converts only what changed
+
+`ps2build.sh` made a finished folder never again and a new one always completely; after an update people had to delete everything. Now each
+converted file has a version (`OUT/.converted`), each other step too (`OUT/.done_STEP`), and `CHANGES` in `port/tools/dataver.py` lists which
+files a change of a converter touches. A folder made by the release of 12-22, 21:08 counts as version 1. `gedup`, `cliptab` and `shadows` run again
+when any file was converted. A stopped conversion goes on from the finished files. `dataver.py diff OLD NEW` compares two folders entry by
+entry; `dataver.sum` is the checksum of the converters `CHANGES` is right for, and `release.sh` stops when it does not match.
+Checked: a copy of the data taken as version 1 converted 458 of the 1,016 files (item models, r333) in 2.5 minutes, and all 2,372 files were then equal to a complete new conversion.
+With nothing to do it takes a second.
+
+`build.sh` could report "missing: ffmpeg with the libx264 encoder" although it is there (user report): `grep -q` stops at the first match, ffmpeg
+then fails on the closed pipe and `pipefail` makes that the result. It depends on timing. The check reads the whole list now.
+
+### 2026-12-22, night: every place that reads a number at the wrong size or half (audit)
+
+Asked for after the ladders, done incompletely then; the key items (next entry) were missed. This time four independent searches:
+all casts and raw offsets in the code by grep; every `// 0xNN` member comment (7,762) against the PSP compiler's `offsetof`; every table of
+all 126 rooms and enemy files, GameCube disc against the converted PS2 data, field by field (892 files); the effect scripts the same way
+(23,387 records); and the list of container entries the converter drops.
+
+- **r333, the jet-ski's course was missing** (`PTH`, 1,000 points; the converter had no function for it and blanked it). The ride started,
+  then Leon fell to y -100000: the game could not be finished. `conv.ENTRY["PTH"]` = `esp_path`. An existing disc needs
+  `conv.py ps2 --only st3/r333.das --strip` and asset_index.py. em36 also has four PTH entries; no code reads them.
+- **"Discard all the items outside the case?" could not be answered**: the game stood in the inventory for good. ss_pzzl.cpp read the
+  message's state and answer at the GameCube's byte offsets in `cMes`; GCC puts the virtual table pointer first, so everything is 4 to 8
+  bytes further. It uses `GetMesStatus` / `GetSelectMessage` now. Raw offsets into the other classes with virtual functions: none left.
+- **Lights hung on the wrong object** (`cLight::parent`): object and part number were swapped. 53 lights in 16 rooms have
+  different numbers there, e.g. the lamps of r303, r31b, r227, r301, and all that scripts attach to a model. Logged: they find their object.
+- em39 (Krauser), the choice of the next position, compared the wrong two bytes. Not reached in a test.
+- Harmless: `debugMode` low byte (ss_pzzl), movie frame number (sofdec, never read).
+- Agree or never read: all other room tables, the empty FSE blocks of 18 rooms, core.dat's two SAT entries (big-endian on the PS2 disc too,
+  no code reads them). Some SMX light masks are byte-reversed on the PS2 disc itself against the GameCube's: kept as the PS2 has them.
+  Not compared: values inside EFF / MDT / FCV that differ between the versions, sound tables.
+- PSP: r333 rides at 29.92 fps, the inventory question closes, both runs left cleanly.
+
 ### 2026-12-22, night: key items do nothing at their door (user report)
 
 r104, Hexagonal Emblem: "Use" had no effect. An item-use area (type 0x11) names the item that becomes usable while the player stands in

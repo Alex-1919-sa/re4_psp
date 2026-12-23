@@ -116,6 +116,8 @@ void glue_gx_present(void)
         gx_call_count = 0;
         glue_log("gx: lists %u loaded / %u missing, %u culled per frame, cache %u KB, key hashes %u\n", stat_dl_loads,
                  stat_dl_misses, stat_culled / 120, dl_cache_bytes >> 10, stat_dl_hashes);
+        glue_log("gx: palettes read in 120 frames %u, thrown out but still held %d\n", t4_misses, t4_old_count);
+        t4_misses = 0;
         /* sccount.c: syscall counts (RE4_SCCOUNT=1 link.py only) */
         {
             extern void glue_sc_report(int);

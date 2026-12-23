@@ -153,6 +153,7 @@ int re4_w1_on;
 int re4_look_view;
 #define LOOK_FAR 130000.0f
 extern int re4_boss_alive; /* game.cpp */
+extern int re4_room_sky;   /* scroll.cpp: the room has a sky dome */
 #define NO_FAR 1000000.0f
 /* trans.cpp / trans_lit.cpp: 1 = all scenery (kindid 2) takes the room ambient only. Never defined until 2026-12-20:
  * link.py stubbed the name as a function and the game read its first instruction word (non-zero), so lit scenery
@@ -160,6 +161,7 @@ extern int re4_boss_alive; /* game.cpp */
 int glue_scenelight_ambient;
 /* W1 draw distance with fog (worldoff.txt second number, game units = mm) */
 f32 re4_w1_far = 18000.0f;
+static f32 fog_fit_far = 18000.0f; /* gx_pixel_state.inl GXSetFog: the game's fog curve is matched up to here */
 /* worldoff.txt (hex): world-render lever items off, bit per item (W0 1, W1 2, W2 4, W3 8; docs/devlog.md) */
 u32 re4_worldoff;
 u32 re4_r2off =
@@ -268,6 +270,9 @@ static u32 stat_near_frames, stat_near_draws;
 static int ge_depth_range_mode;
 static int model_dirty;
 static u32 dl_cache_bytes;
+/* texture_binding.inl: palettes read from the sidecars, and those thrown out of the cache but still held for draw lists */
+static u32 t4_misses;
+static int t4_old_count;
 /* was 5 MB; the sidecars carry normals now (+33%), the village needs ~6.4 MB. The C heap is a fixed 8 MB block, so this
  * costs no partition memory */
 #define DL_CACHE_BUDGET (11u << 20)

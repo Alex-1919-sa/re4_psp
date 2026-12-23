@@ -16,7 +16,8 @@ Every script explains its arguments in the comment at its top. Run them from the
 
 ## Convert the game data
 
-`ps2build.sh` runs all steps in order and skips finished ones.
+`ps2build.sh` runs all steps in order. In a folder that has data already it makes only the files and steps whose converter changed since
+(`dataver.py`: after a change to a converter, add the files it touches to `CHANGES` there; the text at its top has the steps).
 
 | Script | What |
 |---|---|

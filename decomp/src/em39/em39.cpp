@@ -7263,7 +7263,9 @@ int em39AppearCk(cEm39* em)
         if (w->Old_no != -1 && retry) {
             u32 ofs = w->Old_no * 0x40 + 8;
 
-            if ((*(u32*) ((u32) EM39_EMI + ofs) & 0x00FF00FF) == (*(u32*) e & 0x00FF00FF)) {
+            EmiEntry* old = (EmiEntry*) ((u32) EM39_EMI + ofs);
+
+            if (old->sub == e->sub && old->pad_3 == e->pad_3) {
                 continue;
             }
         }
