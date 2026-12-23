@@ -170,7 +170,7 @@ void titleInit(TITLE_WORK* w)
     w->scroll_add = 1.5f;
     StaFlagOn(pG, STA_TITLE);
 #if RE4_PSP
-    re4_now_loading = 2;   // the start, and back from the game to the main menu: "Loading..."
+    re4_now_loading = pRK->logo_skip_enable != 0 ? 2 : 0;   // back from the game to the main menu: "Loading..."; not before the first logo
 #endif
     IdAllocBuffer();
 }

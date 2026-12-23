@@ -34,6 +34,7 @@ f32 ORTHO_R;
 #include "em.h"
 #include "obj.h"
 #include "cockpit.h"
+#include "act_btn.h"
 #include "room_data.h"
 #include "db_log.h"
 #include "scheduler.h"
@@ -318,6 +319,10 @@ RESTART:
 #if RE4_PSP
             if (EvtMovieOn()) {
                 re4_mov_draw_band();   // a cutscene's movie covers the screen (event.cpp): no 3D scene
+                // The movie also covered the button to press (Render draws the id units before it): once more, over the movie.
+                if (ActBtn.isActive()) {
+                    ExecOt(0x13);
+                }
             } else
 #endif
             if (!SysFlagChk(pG, SYS_TRANS_STOP)) {

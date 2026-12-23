@@ -38,7 +38,7 @@ Causes marked *(probable)* fit the code and data but are not proven.
 | 2.2 | Some passages, mostly stairs, only go black | *(probable)* Another effect had taken the shared buffer | The blur has its own buffer | `filter09.cpp` | Confirmed |
 | 2.3 | A black edge appears from the bottom during the blur | The copy included the game's black bars | Only the picture between the bars is copied | `filter09.cpp` | Confirmed |
 | 2.4 | No door sounds | The PS2 keeps them in the room's sound bank, not in a door file | Read from the room's bank and its door table | `snd.cpp`, `game.cpp` | To confirm |
-| 2.5 | No "Loading..." text, or only late | Not drawn; later only while the room itself was read | PS2-style text, bottom right, in every load: start, menu to game, doors, Continue, chapter end | `main.cpp`, `title.cpp`, `game.cpp`, `sce_com.cpp`, `main_sub.cpp` | Confirmed |
+| 2.5 | No "Loading..." text, or only late | Not drawn; later only while the room itself was read | PS2-style text, bottom right, in every load: back to the menu, menu to game, doors, Continue, chapter end | `main.cpp`, `title.cpp`, `game.cpp`, `sce_com.cpp`, `main_sub.cpp` | Confirmed |
 
 ## 3. Assignment Ada
 
@@ -90,6 +90,7 @@ Causes marked *(probable)* fit the code and data but are not proven.
 | 6.14 | Grey screen between play and movies | `SYS_SCREEN_STOP` (keep the last picture) had no effect: frames without a scene were shown | The last picture stays, for 10 s at most | `main_sub.cpp`, `event.cpp`, `present.inl`, `frame.inl`, `screenshot.inl`, `io.c`, `mov.c` | Confirmed |
 | 6.15 | Skipping the r317 scene: the rest of it has no movie | `r317s03c` was not in the list of movies to convert | Added | `ps2iso.py` | To confirm |
 | 6.16 | Yes / No questions and Continue: the d-pad does nothing, a diagonal push of the stick can undo the choice | The d-pad was passed on only in menus; the two directions of a diagonal arrive one after the other | The d-pad works there too; the second direction is ignored | `mes.cpp`, `io.c`, `compat.cpp` | Confirmed |
+| 6.17 | A movie with a button prompt (r104: dodge the axe): the buttons are not visible, but they work | The movie is drawn after the HUD units and covers them | HUD units drawn again over the movie while a prompt is active | `main.cpp` | To confirm |
 
 ## 7. Stability and memory
 
