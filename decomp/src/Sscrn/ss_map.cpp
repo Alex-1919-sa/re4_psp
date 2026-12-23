@@ -324,12 +324,47 @@ MapDoor map_door_st4g[8] = {
     {-1, 0, 0, 0, 0xFF}, {0, 0, 0, 0, 0xFF}, {1, 90, 0, 0, 0xFF}, {2, 90, 0, 0, 0xFF},
     {3, 0, 0, 0, 0xFF},  {4, 0, 0, 0, 0xFF}, {5, 90, 0, 0, 0xFF}, {6, 0, 0, 0, 0xFF},
 };
-MapDoorTbl map_door_tbl[18] = {
+// PSP port: the Separate Ways maps, areas 18..25 (PS2 sscrn.rel 0x389C0..).
+MapDoor map_door_st5a[8] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 1, 87, 0xFF}, {1, 64, 2, 129, 0x3B}, {2, 124, 1, 87, 0xFF}, {3, 110, 2, 130, 0x3C},
+    {4, 90, 1, 87, 0xFF}, {5, 114, 1, 87, 0xFF}, {6, 110, 1, 87, 0xFF},
+};
+MapDoor map_door_st5b[18] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 0, 0, 0xFF}, {1, 90, 2, 131, 0x81}, {2, 105, 1, 87, 0xFF}, {3, 90, 1, 87, 0xFF},
+    {4, 64, 1, 87, 0xFF}, {5, 124, 1, 87, 0xFF}, {6, 164, 0, 0, 0xFF}, {7, 114, 0, 0, 0xFF}, {8, 90, 1, 87, 0xFF},
+    {9, 43, 0, 0, 0xFF}, {10, 100, 1, 87, 0xFF}, {11, 90, 1, 87, 0xFF}, {12, 90, 0, 0, 0xFF}, {13, 0, 0, 0, 0xFF},
+    {14, 20, 0, 0, 0xFF}, {15, 0, 0, 0, 0xFF}, {16, 105, 0, 0, 0xFF},
+};
+MapDoor map_door_st5c[14] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 0, 0, 0xFF}, {1, 0, 0, 0, 0xFF}, {2, 0, 0, 0, 0xFF}, {3, 90, 0, 0, 0xFF},
+    {4, 0, 1, 87, 0xFF}, {5, 135, 1, 87, 0xFF}, {6, 0, 1, 87, 0xFF}, {7, 90, 1, 87, 0xFF}, {8, 90, 2, 132, 0xFF},
+    {9, 0, 1, 87, 0xFF}, {10, 45, 0, 0, 0xFF}, {11, 0, 0, 0, 0xFF}, {12, 0, 1, 87, 0xFF},
+};
+MapDoor map_door_st5d[5] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 0, 0, 0xFF}, {1, 90, 0, 0, 0xFF}, {2, 90, 0, 0, 0xFF}, {3, 90, 2, 151, 0xFF},
+};
+MapDoor map_door_st5e[3] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 0, 0, 0xFF}, {1, 90, 0, 0, 0xFF},
+};
+MapDoor map_door_st5f[4] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 0, 0, 0xFF}, {1, 0, 0, 0, 0xFF}, {2, 90, 0, 0, 0xFF},
+};
+MapDoor map_door_st5g[10] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 1, 87, 0xFF}, {1, 21, 2, 149, 0xFF}, {2, 83, 2, 150, 0xFF}, {3, 45, 2, 152, 0xFF},
+    {4, 90, 0, 0, 0xFF}, {5, 90, 0, 0, 0xFF}, {6, 0, 0, 0, 0xFF}, {7, 0, 0, 0, 0xFF}, {8, 90, 0, 0, 0xFF},
+};
+MapDoor map_door_st5h[7] = {
+    {-1, 0, 0, 0, 0xFF}, {0, 0, 1, 87, 0xFF}, {1, 90, 1, 87, 0xFF}, {2, 90, 0, 0, 0xFF}, {3, 0, 0, 0, 0xFF},
+    {4, 135, 0, 0, 0xFF}, {5, 90, 0, 0, 0xFF},
+};
+MapDoorTbl map_door_tbl[26] = {
     {map_door_none, 1},  {map_door_st1, 25}, {map_door_st2a, 47}, {map_door_st2b, 12},
     {map_door_st2c, 3},  {map_door_st3a, 2}, {map_door_st3b, 7},  {map_door_st3c, 11},
     {map_door_st3d, 6},  {map_door_st3e, 26}, {map_door_st3f, 7}, {0, 0},
     {0, 0},              {0, 0},             {0, 0},              {0, 0},
     {0, 0},              {map_door_st4g, 8},
+    {map_door_st5a, 8}, {map_door_st5b, 18}, {map_door_st5c, 14}, {map_door_st5d, 5},
+    {map_door_st5e, 3}, {map_door_st5f, 4}, {map_door_st5g, 10}, {map_door_st5h, 7},
 };
 
 static u8 treasure_mark_num = 14;
@@ -353,11 +388,38 @@ static const CAMERA_POINT map_cam_entire[4] = {
     {{-425.0f, 104000.0f, -3210.0f}, {-425.0f, 0.0f, -3210.0f}, 0.0f, 55.0f},
 };
 
+// PSP port: whole-map cameras of areas 18..25 (the PS2 has one per area, at 10 degrees: the heights are for our 55).
+static const CAMERA_POINT map_cam_st5[8] = {
+    {{6500.0f, 30250.0f, 3500.0f}, {6500.0f, 0.0f, 3500.0f}, 0.0f, 55.0f},
+    {{2500.0f, 67230.0f, -4500.0f}, {2500.0f, 0.0f, -4500.0f}, 0.0f, 55.0f},
+    {{-2800.0f, 28570.0f, -12500.0f}, {-2800.0f, 0.0f, -12500.0f}, 0.0f, 55.0f},
+    {{0.0f, 21010.0f, -4300.0f}, {0.0f, 0.0f, -4300.0f}, 0.0f, 55.0f},
+    {{-1000.0f, 13780.0f, -1200.0f}, {-1000.0f, 0.0f, -1200.0f}, 0.0f, 55.0f},
+    {{-24000.0f, 13780.0f, 12000.0f}, {-24000.0f, 0.0f, 12000.0f}, 0.0f, 55.0f},
+    {{7500.0f, 26890.0f, -8300.0f}, {7500.0f, 0.0f, -8300.0f}, 0.0f, 55.0f},
+    {{1700.0f, 19330.0f, -8500.0f}, {1700.0f, 0.0f, -8500.0f}, 0.0f, 55.0f},
+};
+static const CAMERA_POINT* mapCamEntire(SUB_SCREEN* wk)
+{
+    if (wk->map->area >= 18) {
+        return &map_cam_st5[wk->map->area - 18];
+    }
+    return &map_cam_entire[(s8) wk->stage_no];
+}
+
 // Mark models per area: goal, merchant, treasure, coin, typewriter.
-static const int mark_model_tbl[18][5] = {
+static const int mark_model_tbl[26][5] = {
     {0, 0, 0, 0, 0}, {1, 1, 1, 1, 1}, {1, 1, 1, 1, 1}, {1, 1, 1, 1, 1}, {1, 0, 1, 0, 0}, {1, 0, 0, 0, 0},
     {1, 1, 1, 1, 1}, {1, 1, 0, 0, 1}, {1, 1, 0, 0, 1}, {1, 1, 1, 1, 1}, {1, 1, 0, 0, 1}, {0, 0, 1, 0, 0},
     {0, 0, 1, 0, 0}, {0, 0, 1, 0, 0}, {0, 0, 1, 0, 0}, {1, 0, 0, 0, 0}, {1, 0, 0, 0, 0}, {1, 0, 0, 0, 0},
+    {1, 1, 1, 0, 1},
+    {1, 1, 1, 0, 1},
+    {1, 1, 1, 0, 1},
+    {1, 1, 1, 0, 0},
+    {1, 1, 0, 0, 1},
+    {1, 0, 1, 0, 1},
+    {1, 1, 1, 0, 1},
+    {1, 0, 0, 0, 0},
 };
 
 // Stage flag / door unlock flag / item flag bit tests (one bit per number, word tables in pG), the
@@ -373,6 +435,9 @@ int getStageNo()
 {
     if (pG->stage_no == 4) {
         return 4;
+    }
+    if (pG->stage_no == 5) {   // PSP port: Separate Ways
+        return 5;
     }
     if (ScfFlagChk(pG, SCF_ST3_IN)) {
         return 3;
@@ -452,6 +517,29 @@ int getAreaNo(u32 room)
         default:
             return 17;
         }
+    case 5:   // PSP port: Separate Ways, SS/cmn/map_obj5a..5h.dat (PS2 sscrn.rel 0x3BBB0)
+        switch (room) {
+        case 0x500 ... 0x503:
+            return 18;
+        case 0x504 ... 0x50B:
+        case 0x520:
+            return 19;
+        case 0x50C ... 0x510:
+            return 20;
+        case 0x512:
+        case 0x514:
+            return 21;
+        case 0x513:
+            return 22;
+        case 0x515 ... 0x517:
+            return 23;
+        case 0x518 ... 0x51C:
+            return 24;
+        case 0x51D ... 0x51F:
+            return 25;
+        default:
+            return 0;
+        }
     }
 }
 
@@ -513,6 +601,9 @@ void stageNameDisp(SUB_SCREEN* wk)
     IdSub.unitPtr(0x31, IDC_SSCRN_NEAR_0)->be_flag &= ~8;
     IdSub.unitPtr(0x32, IDC_SSCRN_NEAR_0)->be_flag &= ~8;
     IdSub.unitPtr(0x33, IDC_SSCRN_NEAR_0)->be_flag &= ~8;
+    if (pG->stage_no == 5) {   // PSP port: no name for the Separate Ways maps
+        return;
+    }
     switch ((s8) wk->stage_no) {
     case 1:
         id = 0x31;
@@ -624,6 +715,10 @@ int markGoalPosition(SUB_SCREEN* wk, Vec* pos)
     int st4e[1] = {0};
     int st4f[1] = {0};
     int st4g[1] = {0};
+    int st5a[4] = {0, 187, 188, 189};
+    int st5b[6] = {0, 193, 190, 191, 194, 192};
+    int st5c[4] = {0, 199, 200, 201};
+    int st5e[5] = {0, 195, 196, 197, 198};
     SsMapWork* m = wk->map;
     int* tbl;
     int n;
@@ -679,6 +774,22 @@ int markGoalPosition(SUB_SCREEN* wk, Vec* pos)
     case 17:
         tbl = st4g;
         n = 1;
+        break;
+    case 18:
+        tbl = st5a;
+        n = 4;
+        break;
+    case 19:
+        tbl = st5b;
+        n = 6;
+        break;
+    case 20:
+        tbl = st5c;
+        n = 4;
+        break;
+    case 22:
+        tbl = st5e;
+        n = 5;
         break;
     default:
         tbl = none;
@@ -840,6 +951,9 @@ int getMerchantMarkNo(int no)
     case 6:
         id = 0xA;
         break;
+    case 7:   // the PS2 ss_map.dat has an eighth: never hidden, it stood in the middle of every map
+        id = 0xB;
+        break;
     }
     return id;
 }
@@ -852,16 +966,16 @@ void markMerchantDisp(SUB_SCREEN* wk, int sw)
     if (!sw) {
         int i;
 
-        for (i = 0; i < 7; i++) {
+        for (i = 0; i < 8; i++) {
             u = IdSub.unitPtr(getMerchantMarkNo(i), IDC_SSCRN_0);
             u->be_flag &= ~8;
         }
     } else {
-        Vec pos[7];
+        Vec pos[8];
         Vec scr;
         int i;
 
-        for (i = 0; i < 7; i++) {
+        for (i = 0; i < 8; i++) {
             u = IdSub.unitPtr(getMerchantMarkNo(i), IDC_SSCRN_0);
             if (markMerchantPosition(wk, i, &pos[i]) && mapPos2screenPos(&pos[i], &scr)) {
                 u->pos0 = scr;
@@ -927,6 +1041,12 @@ int markTreasureExist(int no)
     u8 st4b[6] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x46};
     u8 st4c[12] = {0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x51, 0x52};
     u8 st4d[12] = {0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E};
+    u8 st5a[4] = {123, 124, 125, 126};
+    u8 st5b[7] = {128, 129, 130, 131, 132, 123, 150};
+    u8 st5c[3] = {133, 135, 134};
+    u8 st5d[2] = {138, 139};
+    u8 st5f[2] = {140, 141};
+    u8 st5g[4] = {143, 144, 145, 146};
 
     switch (SubScreenWk.map->area) {
     case 1:
@@ -949,6 +1069,18 @@ int markTreasureExist(int no)
         return FlagChkVar((u32) pG->Item_flg, st4c[no]) == 0;
     case 14:
         return FlagChkVar((u32) pG->Item_flg, st4d[no]) == 0;
+    case 18:
+        return no < 4 && FlagChkVar((u32) pG->Item_flg, st5a[no]) == 0;
+    case 19:
+        return no < 7 && FlagChkVar((u32) pG->Item_flg, st5b[no]) == 0;
+    case 20:
+        return no < 3 && FlagChkVar((u32) pG->Item_flg, st5c[no]) == 0;
+    case 21:
+        return no < 2 && FlagChkVar((u32) pG->Item_flg, st5d[no]) == 0;
+    case 23:
+        return no < 2 && FlagChkVar((u32) pG->Item_flg, st5f[no]) == 0;
+    case 24:
+        return no < 4 && FlagChkVar((u32) pG->Item_flg, st5g[no]) == 0;
     }
     return 0;
 }
@@ -1451,6 +1583,7 @@ int mapColor(u16 room)
         {0x40A, 0, 0, 29, 0}, {0x40B, 0, 0, 29, 0}, {0x40C, 0, 0, 29, 0}, {0x40D, 0, 0, 29, 0},
         {0x40E, 0, 0, 29, 0}, {0x40F, 0, 0, 29, 0}, {0x410, 0, 0, 29, 0}, {0x411, 0, 0, 29, 0},
     };
+    MAP_DISP_FLAG st5 = {room, 0, 0, 89, 0};   // PSP port: all the Separate Ways rooms have the same row
     MAP_DISP_FLAG* tbl = 0;
     int n = 0;
     MAP_DISP_FLAG* p;
@@ -1525,6 +1658,10 @@ int mapColor(u16 room)
     case 17:
         tbl = st4g;
         n = 8;
+        break;
+    case 18 ... 25:
+        tbl = &st5;
+        n = 1;
         break;
     }
     p = searchMapDispFlag(room, tbl, n);
@@ -1828,6 +1965,102 @@ int mapDataInit_St4G(SUB_SCREEN* wk)
     return p - map_room;
 }
 
+// Room list of Separate Ways area a (map_obj5a.dat).
+int mapDataInit_St5A(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x500, 0x0B);
+    MAP_ROOM(0x501, 0x0C);
+    MAP_ROOM(0x502, 0x0D);
+    MAP_ROOM(0x503, 0x0E);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area b (map_obj5b.dat).
+int mapDataInit_St5B(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x504, 0x0B);
+    MAP_ROOM(0x505, 0x0C);
+    MAP_ROOM(0x506, 0x0D);
+    MAP_ROOM(0x507, 0x0E);
+    MAP_ROOM(0x508, 0x0F);
+    MAP_ROOM(0x509, 0x10);
+    MAP_ROOM(0x50A, 0x11);
+    MAP_ROOM(0x50B, 0x12);
+    MAP_ROOM(0x520, 0x13);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area c (map_obj5c.dat).
+int mapDataInit_St5C(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x50C, 0x0B);
+    MAP_ROOM(0x50D, 0x0C);
+    MAP_ROOM(0x50E, 0x0D);
+    MAP_ROOM(0x50F, 0x0E);
+    MAP_ROOM(0x510, 0x0F);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area d (map_obj5d.dat).
+int mapDataInit_St5D(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x512, 0x0B);
+    MAP_ROOM(0x514, 0x0C);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area e (map_obj5e.dat).
+int mapDataInit_St5E(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x513, 0x0B);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area f (map_obj5f.dat).
+int mapDataInit_St5F(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x515, 0x0B);
+    MAP_ROOM(0x516, 0x0C);
+    MAP_ROOM(0x517, 0x0D);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area g (map_obj5g.dat).
+int mapDataInit_St5G(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x518, 0x0B);
+    MAP_ROOM(0x519, 0x0C);
+    MAP_ROOM(0x51A, 0x0D);
+    MAP_ROOM(0x51B, 0x0E);
+    MAP_ROOM(0x51C, 0x0F);
+    return p - map_room;
+}
+
+// Room list of Separate Ways area h (map_obj5h.dat).
+int mapDataInit_St5H(SUB_SCREEN* wk)
+{
+    MapRoomData* p = map_room;
+
+    MAP_ROOM(0x51D, 0x0B);
+    MAP_ROOM(0x51E, 0x0C);
+    MAP_ROOM(0x51F, 0x0D);
+    return p - map_room;
+}
+
 // Fills map_room[] for the current area, counts the room models (map_obj_num: door models follow
 // them) and finds the current room's index (roomIdx, -1 when it is not on this map).
 void mapTblInit(SUB_SCREEN* wk)
@@ -1886,6 +2119,30 @@ void mapTblInit(SUB_SCREEN* wk)
         break;
     case 17:
         map_room_num = mapDataInit_St4G(wk);
+        break;
+    case 18:
+        map_room_num = mapDataInit_St5A(wk);
+        break;
+    case 19:
+        map_room_num = mapDataInit_St5B(wk);
+        break;
+    case 20:
+        map_room_num = mapDataInit_St5C(wk);
+        break;
+    case 21:
+        map_room_num = mapDataInit_St5D(wk);
+        break;
+    case 22:
+        map_room_num = mapDataInit_St5E(wk);
+        break;
+    case 23:
+        map_room_num = mapDataInit_St5F(wk);
+        break;
+    case 24:
+        map_room_num = mapDataInit_St5G(wk);
+        break;
+    case 25:
+        map_room_num = mapDataInit_St5H(wk);
         break;
     }
     wk->map_obj_num = 0;
@@ -2128,7 +2385,7 @@ void doorModelDisp(SUB_SCREEN* wk)
             }
         } else if (e->flagType == 2) {
             open = 1;
-            if (!FlagChkVar((u32) pG->Key_flg, e->flagNo)) {
+            if (!FlagChkVar((u32) KeyFlgTbl(), e->flagNo)) {
                 open = 0;
             }
         } else {
@@ -2211,13 +2468,13 @@ void mapCameraMove(SUB_SCREEN* wk)
 // Camera height of the whole-stage view (map_cam_entire of the stage).
 f32 zoomOutLimit()
 {
-    return map_cam_entire[(s8) SubScreenWk.stage_no].Campos.y;
+    return mapCamEntire(&SubScreenWk)->Campos.y;
 }
 
 // Whole-stage camera of the stage into `out`; swaps the "zoom in" / "zoom out" button hints.
 void mapCameraEntire(SUB_SCREEN* wk, CAMERA_POINT* out)
 {
-    *out = map_cam_entire[(s8) wk->stage_no];
+    *out = *mapCamEntire(wk);
     IdSub.unitPtr(1, IDC_SSCRN_CKPT_1)->be_flag |= 8;
     IdSub.unitPtr(1, IDC_SSCRN_CKPT_1)->rev_flag &= 0xF0;
     IdSub.unitPtr(0, IDC_SSCRN_CKPT_1)->rev_flag |= 0xF;
@@ -2349,6 +2606,9 @@ void mapAreaFilename(int area, char* name)
         break;
     case 17:
         sprintf(name, "SS/cmn/map_obj4g.dat");
+        break;
+    case 18 ... 25:   // PSP port: Separate Ways
+        sprintf(name, "SS/cmn/map_obj5%c.dat", 'a' + (area - 18));
         break;
     }
 }
@@ -2505,6 +2765,15 @@ void SsMapMain::init(SUB_SCREEN* wk)
     markCoinDisp(wk, 0);
     markSaveDisp(wk, 0);
     wk->map->area = getAreaNo(wk->room_no);
+    if (pG->stage_no == 5) {   // PSP port: the legend of the Separate Ways maps (PS2 0x15B0C)
+        if (mark_model_tbl[wk->map->area][1]) {
+            IdSub.unitPtr(0x12, IDC_SSCRN_CKPT_1)->be_flag |= 8;
+        }
+        if (scf_check_treasure()) {
+            IdSub.unitPtr(0x14, IDC_SSCRN_CKPT_1)->be_flag |= 8;
+        }
+        IdSub.unitPtr(0x13, IDC_SSCRN_CKPT_1)->be_flag &= ~8;
+    }
     state = 2;
     step = 0;
     SndCall(0, 0x1E, 0, 0, 0, 0);
@@ -2550,6 +2819,34 @@ int scf_check_treasure()
     case 9:
     case 10:
         if (ItemMgr.search(0x55) == 0) {
+            return 0;
+        }
+        break;
+    case 18:   // PSP port: the five treasure maps of Separate Ways
+        if (ItemMgr.search(0x10B) == 0) {
+            return 0;
+        }
+        break;
+    case 19:
+        if (ItemMgr.search(0x10C) == 0) {
+            return 0;
+        }
+        break;
+    case 20:
+        if (ItemMgr.search(0x10D) == 0) {
+            return 0;
+        }
+        break;
+    case 21:
+    case 22:
+    case 23:
+        if (ItemMgr.search(0x10E) == 0) {
+            return 0;
+        }
+        break;
+    case 24:
+    case 25:
+        if (ItemMgr.search(0x10F) == 0) {
             return 0;
         }
         break;

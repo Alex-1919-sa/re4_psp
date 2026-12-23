@@ -710,7 +710,7 @@ void cObjRobo::SatMove(cObjRobo* pObj, Vec* pPosOld, int armNo)
     }
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         em = EmMgr.fastAt(i);
-        if (em->isAlive() && em->id > 0xF && em->id <= 0x20) {
+        if (em->isAlive() && EM_ID_GANADO(em->id)) {
             SatMoveSub(em, &a, &d);
         }
     }

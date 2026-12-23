@@ -184,8 +184,8 @@ void PadRead()
                         joy->rep2_timer[j] = 3;
                     }
                 }
-                joy->rep_timer[j] -= GetSystemVcnt();
-                joy->rep2_timer[j] -= GetSystemVcnt();
+                joy->rep_timer[j] -= GetSystemVcnt() > 3 ? 3 : GetSystemVcnt();   // PSP: a slow frame is no long press
+                joy->rep2_timer[j] -= GetSystemVcnt() > 3 ? 3 : GetSystemVcnt();   // PSP: a slow frame is no long press
             } else {
                 joy->rep_timer[j] = 24;
                 joy->rep2_timer[j] = 18;

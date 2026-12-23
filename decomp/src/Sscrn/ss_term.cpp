@@ -506,6 +506,9 @@ void SsTermMain::OpeMdtSetSub(int mdtNo, OpeMesSeq* seq, u8* mes)
     ope.mdtNo = mdtNo;
     ope.seq = seq;
     ope.mes = mes;
+#if RE4_PSP
+    MesItalian(mes);
+#endif
     MesData.registData(2, mes);
     ope.seqIdx = 0;
     ope.mesWait = 0;

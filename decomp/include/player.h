@@ -394,9 +394,9 @@ extern void (*BoatMoveFunc)(cPlayer*);     // pl_R1_Boat calls it; the boat modu
 // game/pl_class.cpp
 extern int PlKeyReloadType;   // reload key layout (cPlayer::keyReload)
 extern int PlReloadDirect;
-extern const f32 PlReloadSpeedTbl[45][3];  // per weapon: reload motion speed by level
-extern const f32 PlReloadEndTbl[45][3];    // per weapon: reload end frame by level
-extern const f32 PlShotFrameTbl[45][5];    // per weapon: shot frame by level
+extern const f32 PlReloadSpeedTbl[49][3];  // per weapon: reload motion speed by level
+extern const f32 PlReloadEndTbl[49][3];    // per weapon: reload end frame by level
+extern const f32 PlShotFrameTbl[49][5];    // per weapon: shot frame by level
 
 // game/pl_sub.cpp: control helpers
 int joyFireOn();

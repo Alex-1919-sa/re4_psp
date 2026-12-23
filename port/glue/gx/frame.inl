@@ -6,6 +6,43 @@
         if (glue_log_sync == 1 && pad_reads >= 1690)     \
             glue_log("mark: pad %u " w "\n", pad_reads); \
     } while (0)
+static void peek_capture(void)
+{
+    int n = peek_count;
+    peek_count = 0;
+    peek_known = n;
+    peek_failed = peek_far <= peek_near;
+    if (!n || peek_failed) {
+        peek_known = 0;
+        return;
+    }
+    memcpy(peek_px, peek_x, n * sizeof(peek_x[0]));
+    memcpy(peek_py, peek_y, n * sizeof(peek_y[0]));
+    /* uncached, through the mirror that shows the depth buffer line by line */
+    const volatile u16 *d = (const volatile u16 *)(0x44600000u + RE4_FB_DEPTH);
+    f32 f = peek_far, k = peek_clip_near / (f - peek_clip_near), g = peek_near / (f - peek_near);
+    for (int i = 0; i < n; i++) {
+        int x = peek_x[i], y = peek_y[i];
+        peek_z[i] = 0;
+        /* the last lines hold the occlusion map (occl.c) */
+        if (x < 0 || x >= SCR_W || y < 0 || y >= OCCL_DEPTH_LINE) {
+            continue;
+        }
+        f32 v = d[y * RE4_FB_STRIDE + x] / peek_scale;
+        if (v > 1.0f) {
+            v = 1.0f;
+        }
+        /* GE depth -> view depth; 16 bits: up to two steps further, and nothing past 90 m covers a light */
+        f32 dist = f * k / (v + k);
+        dist += 2.0f * dist * dist / (peek_clip_near * 65535.0f) + dist * 0.005f;
+        if (dist > 90000.0f) {
+            continue;
+        }
+        /* view depth -> the GameCube's 24 bits, as the game computes the light's own */
+        f32 gz = 1.0f + g - f * g / dist;
+        peek_z[i] = gz <= 0.0f ? 1 : (u32)(gz * 16777215.0f);
+    }
+}
 static void swap_now(void)
 {
     if (!swap_deferred) {
@@ -79,6 +116,8 @@ static void swap_now(void)
 /* The frame's clear. The game starts a frame with full-screen 2D quads before any 3D draw: a sky fill (fog
  * colour added, z ALWAYS) and a depth reset (colour writes off). Each was a full-screen blended pass on the GE;
  * imm_draw folds such quads into this clear's colour and depth instead (clear_absorb). */
+static int backdrop_room(void); /* ge_state.inl */
+int re4_mov_black(void);         /* mov.c */
 static u32 clear_color, clear_depth;
 static int clear_defer;
 static void frame_clear(void)
@@ -138,7 +177,11 @@ static void frame_begin(void)
         ge_idle_gap_us += sceKernelGetSystemTimeLow() - ge_list_closed_at;
         ge_idle_gap_count++;
     }
+    int presented = swap_deferred;
     swap_now();
+    if (presented) {
+        peek_capture();
+    }
     gu_init();
     frame_open = 1;
     current_list ^= 1;
@@ -175,6 +218,11 @@ static void frame_begin(void)
         /* culled distance ends in fog colour (also with the ramp off; the game's clear colour, mostly black, filled
          * everything past the cut) */
         clear_color = fog_ramp_on() || fog_cut_on() ? 0xFF000000u | fog_color_now() : clear_rgba;
+        if (re4_mov_black()) {
+            clear_color = 0xFF000000u; /* a movie of its own waits for its first picture: no fog grey */
+        } else if (backdrop_room() && fog_ramp_on()) {
+            clear_color = 0xFF0F0C0Au; /* night: behind the dome and the sea, not the lighter fog */
+        }
         clear_depth = clear_z;
         if (!clear_defer) {
             frame_clear();

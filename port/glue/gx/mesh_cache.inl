@@ -2,10 +2,22 @@
 static NrMesh *nr_find_mesh(const void *d, const void *tpl, const void *atpl, int skin)
 {
     u32 hh = ((u32)d >> 5 ^ (u32)tpl >> 4) % NR_HASH;
-    NrMesh *m = nr_mesh_table[hh];
-    for (; m; m = m->next) {
+    NrMesh *m = nr_mesh_table[hh], **link = &nr_mesh_table[hh];
+    u32 tries = 0;
+    for (; m; link = &m->next, m = m->next) {
         if (m->d == d && m->tpl == tpl && m->atpl == atpl && m->skin == skin && m->tchg == nr_texchange_hash) {
-            return m->bad ? 0 : m;
+            if (!m->bad) {
+                return m;
+            }
+            /* a failed load (memory, the memory stick) was remembered until the next room: soldiers without heads (r404,
+             * 2026-12-22). Tried again after 1 s, 2 s, 4 s ... 64 s */
+            if (stat_frames < m->retry) {
+                return 0;
+            }
+            tries = m->tries;
+            *link = m->next;
+            nr_free_mesh(m);
+            break;
         }
     }
     m = calloc(1, sizeof *m);
@@ -36,6 +48,8 @@ static NrMesh *nr_find_mesh(const void *d, const void *tpl, const void *atpl, in
     memcpy(why0, nr_reject_counts, sizeof why0);
     if (!nr_build_fragments(m)) {
         m->bad = 1;
+        m->tries = (u8)(tries < 6 ? tries + 1 : 6);
+        m->retry = stat_frames + (15u << m->tries);
         nr_bad_count++;
         {
             static int nb;
@@ -72,6 +86,9 @@ static NrMesh *nr_find_mesh(const void *d, const void *tpl, const void *atpl, in
                          e->h->ni / 3, e->h->nv, pt[0x0B], pt[0x0C], pt[0x0E], pt[0x14], e->h->flags, e->h->col);
             }
         }
+    }
+    if (tries) {
+        glue_log("nr: model %p k2 %08x drawn after %u failed tries\n", d, dl_model_key, tries);
     }
     nr_built++;
     m->k2 = dl_model_key;

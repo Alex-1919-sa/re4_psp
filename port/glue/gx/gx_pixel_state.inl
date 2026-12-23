@@ -105,6 +105,7 @@ extern f32 glue_dl_far;
 int glue_fog_probe;
 int glue_fog_var; /* fogvar.txt test: 2 no ramp in every room; 9 type 4 ramped like the linear fogs */
 static int fog_curve;
+static f32 fog_long_start, fog_long_end; /* type 4: the line through the game's curve at 10 and 100 m (nr_backdrop); equal: none */
 #define FOG_FIT_FAR 250000.0f /* the far end of that line at most: with no draw limit (bosses) this matched the PS2 lake best */
 #define FOG_NEAR 400.0f /* the view depth where a type-4 line keeps the game's fog value */
 static f32 fog_near_value;
@@ -169,7 +170,8 @@ static u32 fog_color_now(void) { return fog_color; }
 /* The draws are chosen while the fog is off (GXSetFog 0 after the scene): the last scene's value. */
 static f32 fog_scene_solid = 1e9f;
 static u32 fog_scene_frame;
-f32 glue_fog_solid(void) { return !re4_look_view && stat_frames - fog_scene_frame <= 1 ? fog_scene_solid : 1e9f; }
+static int backdrop_room(void); /* ge_state.inl: Assignment Ada, whose sea reaches past the fog */
+f32 glue_fog_solid(void) { return !re4_look_view && stat_frames - fog_scene_frame <= 1 && !backdrop_room() ? fog_scene_solid : 1e9f; }
 /* the cull distance comes before the game's fog end */
 void glue_fog_report(void)
 {
@@ -206,7 +208,20 @@ void GXSetFog(int type, f32 s, f32 e, f32 n, f32 f, GXColor c)
      * (-8010..572615) started at 50 m, blacks stayed black (PS2 p5 19 15 13). Rooms whose old start is inside the draw
      * distance keep the W1 ramp */
     fog_curve = 0;
+    fog_long_start = fog_long_end = 0.0f;
     if ((type & 7) == 4 && fog_on) {
+        f32 a = (10000.0f - s) / (e - s), b = (100000.0f - s) / (e - s);
+        a = a > 0.0f ? 1.1f - 0.11f / (a + 0.1f) : 0.0f;
+        b = b > 0.0f ? 1.1f - 0.11f / (b + 0.1f) : 0.0f;
+        if (b > 1.0f) {
+            b = 1.0f;
+        }
+        a *= strength;
+        b *= strength;
+        if (b - a > 0.05f) {
+            fog_long_start = 10000.0f - a * 90000.0f / (b - a);
+            fog_long_end = fog_long_start + 90000.0f / (b - a);
+        }
         f32 z0 = FOG_NEAR, z1 = fminf(fog_fit_far, FOG_FIT_FAR), x0 = (z0 - s) / (e - s), x1 = (z1 - s) / (e - s);
         f32 f0 = x0 > 0.0f ? 1.1f - 0.11f / (x0 + 0.1f) : 0.0f, f1 = x1 > 0.0f ? 1.1f - 0.11f / (x1 + 0.1f) : 0.0f;
         if (f1 > 1.0f) {

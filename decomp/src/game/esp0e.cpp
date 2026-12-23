@@ -148,6 +148,14 @@ void Esp0e_Trans(cEsp0e* esp)
 {
     ESP0E_WK* w = &esp->m_Free;
 
+#if RE4_PSP
+    // r403's sun has a pale blue lens disc (0, 200, 255) 700 pixels wide, the whole picture, drawn over everything. The
+    // visibility test looks only at a 10 pixel ring round the sun: with the sun beside the character he turned blue
+    // (user, 2026-12-23, twice). Not drawn; the sun's own warm sprites stay.
+    if (pG->room_id == 0x403 && esp->m_Col_start_r == 0) {
+        return;
+    }
+#endif
     if (w->alpha > 0.01f) {
         cEsp tmp;
         cEsp* p = &tmp;

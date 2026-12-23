@@ -9,7 +9,7 @@ N=re4-psp-$1; R=build/release/$N
 [ ! -e "$R" ] || { echo "$R exists: use another version or delete it"; exit 1; }
 mkdir -p $R/prebuilt/link/stub $R/prebuilt/gen $R/port/tools $R/decomp/tools/motion $R/decomp/src/game
 cp build/link/stub/{EBOOT.PBP,re4.prx} $R/prebuilt/link/stub/
-cp build/{edram4,mefw}.prx build/manifest.json $R/prebuilt/
+cp build/{edram4,mefw,p11mem}.prx build/manifest.json $R/prebuilt/
 cp build/gen/rel_table.c $R/prebuilt/gen/                    # module ids for asset_index.py
 cp port/tools/{sndconv,pvsrast,decim}.c port/tools/{ps2build,package}.sh $R/port/tools/
 python3 - $R <<'PY'

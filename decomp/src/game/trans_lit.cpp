@@ -149,6 +149,21 @@ static void natLightBaked(cModel* pMod, const u8* bk, NatLight* lo, u32* pmask, 
     *pamb = amb; *pself = 0;
 }
 
+// PSP port: the hourglass light column in r403 (esp_sub.cpp EspSeqSet): the room's lights without their red tint.
+static void natLightColumn(cModel* pMod, u32 mask, GXColor* pamb)
+{
+    if (pG->room_id != 0x403 || !(pMod->be_flag & 8) || pMod->AddAmb_r != 0 || pMod->AddAmb_g != 0 || pMod->AddAmb_b != 1) {
+        return;
+    }
+    NatLight* lo = glue_nat_lights();
+    for (int i = 0; i < 8; i++) {
+        if (mask & (1 << i)) {
+            lo[i].r = lo[i].g = lo[i].b = (u8) ((lo[i].r + lo[i].g + lo[i].b) / 3);
+        }
+    }
+    pamb->r = pamb->g = pamb->b = (u8) ((pamb->r + pamb->g + pamb->b) / 3);
+}
+
 static void natLightCompute(cModel* pMod, u32* pmask, GXColor* pamb, GXColor* pmat, int* pself)
 {
     NatLight* lo = glue_nat_lights();
@@ -322,6 +337,7 @@ static void natLightSetModel(cModel* pMod)
     GXColor amb, mat;
     int self;
     natLightCompute(pMod, &mask, &amb, &mat, &self);
+    natLightColumn(pMod, mask, &amb);
     glue_lights_native(glue_nat_lights(), mask, pG->Camera.v_mat, amb, mat, self);
 }
 
@@ -336,6 +352,7 @@ int LightModelCompute(cModel* pMod, u32* mask, GXColor* amb, GXColor* mat, int* 
         return -1;
     }
     natLightCompute(pMod, mask, amb, mat, selflit);
+    natLightColumn(pMod, *mask, amb);
     return 1;
 }
 

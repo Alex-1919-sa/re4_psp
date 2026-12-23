@@ -1093,3 +1093,32 @@ void CameraLookDownEm::move()
 
 // The split object pads .sdata to 8 bytes (cam_qfps follows 8-aligned).
 asm(".section .sdata; .balign 8");
+
+// ---- PSP port, Separate Ways: CameraBattery -----------------------------------------------------------------------------
+
+CameraBattery::CameraBattery(Mtx m, int no, int scope)
+{
+    m_mtx = m;
+    m_no = no;
+    m_scope = scope;
+    move();
+    if (m_scope) {
+        IdSys.set((ID_FILE_HEADER*) CORE_ARC(41), 0xFF, (ID_CLASS) 53, 13, 5, 0);
+    }
+}
+
+CameraBattery::~CameraBattery()
+{
+    IdSys.kill(0xFF, (ID_CLASS) 53);
+}
+
+void CameraBattery::move()
+{
+    static Vec eye = { 0.0f, 600.0f, -1020.0f };
+    static Vec at = { 0.0f, 0.0f, 10000.0f };
+
+    PSMTXMultVec(m_mtx, &eye, &param.Campos);
+    PSMTXMultVec(m_mtx, &at, &param.Target);
+    param.Roll = 0.0f;
+    param.Fovy = 40.0f;
+}

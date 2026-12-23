@@ -90,6 +90,12 @@ ITEM_PIECE_INFO piece_info[] = {
     { 0x0013, 0, 1, 2, { 0, 0 }, 0.0f, 0.5f, "11", { 0 } },
     { 0x0015, 0, 1, 2, { 0, 0 }, 0.0f, 0.5f, "11", { 0 } },
     { 0x000C, 0, 1, 2, { 0, 0 }, 0.0f, 0.5f, "11", { 0 } },
+    // PSP port: Separate Ways (PS2 table): crossbow, bolts, Ada's shotgun, Chicago Typewriter. Models: omk_pzzl.dat.
+    // Without a shape PutInCase works on a null piece
+    { 0x0010, 0, 5, 3, { 0, 0 }, 2.0f, 1.0f, "111111111111111", { 0 } },
+    { 0x0011, 0, 4, 1, { 0, 0 }, 1.5f, 0.0f, "1111", { 0 } },
+    { 0x0047, 0, 6, 2, { 0, 0 }, 2.5f, 0.5f, "111111111111", { 0 } },
+    { 0x0053, 0, 7, 3, { 0, 0 }, 3.0f, 1.0f, "111111111111111111111", { 0 } },
     { 0xFFFF, 0, 0, 0, { 0, 0 }, 0.0f, 0.0f, "", { 0 } },
 };
 

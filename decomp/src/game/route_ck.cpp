@@ -164,7 +164,7 @@ void RouteCk()
         if (em->isAlive()) {
             em->RckStat = 0;
 #ifdef RE4_PSP
-            if (batch && em->id >= 0x10 && em->id <= 0x20) {
+            if (batch && EM_ID_GANADO(em->id)) {
                 addRouteQuery(batch, em->pos);
             }
 #endif

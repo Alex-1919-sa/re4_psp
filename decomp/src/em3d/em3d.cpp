@@ -788,7 +788,7 @@ int em3dGetTargetEm(cEm3d* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x40) {
+        if (e->id > 0x40 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {

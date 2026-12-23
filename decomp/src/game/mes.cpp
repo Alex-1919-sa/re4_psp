@@ -207,9 +207,42 @@ struct MesTblBlock {
 
 // Text of message `no` in message file `type` (0 core, 1 room/event mdt, 2 core, 3 item names,
 // 4 ...) for the current language; NULL when out of range.
+#if RE4_PSP
+// The USA disc has no English text for the cutscenes (placeholders like "13-02LU"), but the Italian one (block 4) is there, for the
+// radio calls too: those two speak Italian on the screen. `data`: a cutscene's or call's message file; `no`: NULL without real text
+static u8* mes_italian;
+void MesItalian(u8* data) { mes_italian = data; }
+
+u16* MesItalianText(u8* data, int no)
+{
+    u32* tbl = (u32*) data;
+    if (tbl == NULL || tbl[0] < 6) {
+        return NULL;
+    }
+    MesTblBlock* blk = (MesTblBlock*) ((u8*) tbl + tbl[5]);
+    if (no < 0 || no >= (int) blk->count) {
+        return NULL;
+    }
+    u16* p = (u16*) ((u8*) blk + blk->ofs[no]);
+    int small = 0;
+    for (int i = 0; i < 600 && p[i] != 1; i++) {
+        small += p[i] >= 0xC1 && p[i] <= 0xDA;   // a..z
+    }
+    return small >= 2 ? p : NULL;
+}
+#endif
+
 u16* MessageData::getAddr(int no, int data_type)
 {
     u32* tbl = (u32*) m_Data[data_type];
+#if RE4_PSP
+    if (m_language == 1 && mes_italian != NULL && m_Data[data_type] == mes_italian) {
+        u16* it = MesItalianText(mes_italian, no);
+        if (it != NULL) {
+            return it;
+        }
+    }
+#endif
     MesTblBlock* blk = (MesTblBlock*) ((u8*) tbl + tbl[m_language + 1]);
 
     if (no > (int) blk->count - 1) {

@@ -513,6 +513,7 @@ def quantize_rgba(img, k=16):
     return pal, [where[tuple(q)] for q in img]
 
 
+T4_EXACT = set()         # CMPR bytes whose T4 entry is the PS2 picture itself (16 colours, not quantized here)
 PALETTED = [False]       # soft-alpha textures keep the PS2's palette (pal_block); off for em/, whose textures conv.tpl halves
 FMT_PAL8, FMT_PAL4 = 7, 10   # TPL formats GX does not use (port/glue/gx/texture_binding.inl tex_bind_palette)
 
@@ -610,6 +611,7 @@ def gc_tpl(d, gc=None, masks=frozenset(), texs=None, soft_t4=False, cap=None, tr
             blob = texconv._cmpr_encode(img, w, h)
             T8[blob] = (p8.tobytes(), bytes(texconv._swizzle(i8.tobytes(), w, h)))
         elif t4shape:
+            exact = pal is not None
             if pal is None:
                 pal, idx = (quantize_rgba if soft else quantize)([list(p) for p in img], 16)
             lin = bytes(idx[k] | idx[k + 1] << 4 for k in range(0, w * h, 2))
@@ -627,6 +629,8 @@ def gc_tpl(d, gc=None, masks=frozenset(), texs=None, soft_t4=False, cap=None, tr
                 blob = texconv._cmpr_encode(img, w, h)
             else:
                 T4[blob] = entry
+                if exact:
+                    T4_EXACT.add(blob)
                 if soft_t4:
                     T4_FX.add(blob)
             STATS["t4"] += 1

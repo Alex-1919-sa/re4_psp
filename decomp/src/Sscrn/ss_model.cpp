@@ -39,13 +39,17 @@ void wep28Init(int no);
 void wep29Init(int no);
 void wep30Init(int no, int type);
 void wep33Init(int no);
+void wep48Init(int no);
+void wep49Init(int no);
+void wep50Init(int no);
+void wep54Init(int no);
 void wep34Init(int no);
 void wep35Init(int no);
 void wep36Init(int no);
 void wep37Init(int no);
 void wep38Init(int no);
 void wep39Init(int no);
-void wep40Init(int no);
+void wep40Init(int no, int type);
 void wep41Init(int no, int type);
 void wep42Init(int no, int type);
 void wep43Init(int no);
@@ -55,6 +59,17 @@ void wep47Init(int no);
 
 // The player archive (pG->pPlArc) and the weapon data (SUB_SCREEN::x210): both are offset tables.
 #define WEP_ARC(wk, no) SS_ARC_PTR((u32*) (wk)->pWepDat, no)
+#if RE4_PSP
+// Ada's PS2 weapon files (ss_wep30 / 34 / 38 / 39 / 40) hold her right hand three times, one per costume (0 = pl0b,
+// 1 = pl0c), where the GC files have one or none: the poses come later. ss_wep40 also has a second rifle model.
+#define ADA_HAND (pG->pl_costume == 3 ? 2 : pG->pl_costume == 1 ? 1 : 0)   // 2 = pl16, the Separate Ways dress
+#define ADA_HTEX PL_ARC(pG->pl_costume == 3 ? 16 : 5)
+#define ADA_NO(gc, ps2) (ps2)
+#else
+#define ADA_HAND 0
+#define ADA_HTEX PL_ARC(5)
+#define ADA_NO(gc, ps2) (gc)
+#endif
 
 // Sub screen weapon data file for weapon number `no` of the current character (pG->pl_type: 0 Leon,
 // 2 Ada, 3 HUNK, 4 Krauser, 5 Wesker): SS/cmn/ss_wepNN.dat, NN = the wepNN module that owns the
@@ -95,6 +110,20 @@ void weaponFilename(char* name, int no)
         case 0x0A:
             sprintf(name, "SS/cmn/ss_wep40.dat");
             break;
+#if RE4_PSP   // Separate Ways (PS2)
+        case 0x04:
+            sprintf(name, "SS/cmn/ss_wep54.dat");
+            break;
+        case 0x07:
+            sprintf(name, "SS/cmn/ss_wep48.dat");
+            break;
+        case 0x0C:
+            sprintf(name, "SS/cmn/ss_wep49.dat");
+            break;
+        case 0x30:
+            sprintf(name, "SS/cmn/ss_wep50.dat");
+            break;
+#endif
         case 0x13: case 0x16: case 0x17: case 0x19: case 0x1F: case 0x20:
             sprintf(name, "SS/cmn/ss_wep30.dat");
             break;
@@ -259,7 +288,7 @@ static inline void ssWepMagazine(cModel* wep, int no, int type)
     }
 }
 
-// Ashley's sub screen model: body + six costume parts from her archive, placed at (850, -1300),
+// Ashley's sub screen model: body, head and hands from her archive, placed at (850, -1300),
 // idle motion from ss_cmmn.dat 22; no weapon.
 void ashleyModelInit()
 {
@@ -270,10 +299,7 @@ void ashleyModelInit()
     static f32 ashley_scale[1] = {1.0f};
 
     m->modelInit(PL_ARC(4), PL_ARC(5));
-    m->addModel(ssModInfoMgr.create(PL_ARC(7), PL_ARC(9)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(6), PL_ARC(11)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(8), PL_ARC(5)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(10), PL_ARC(5)));
+    m->addModel(ssModInfoMgr.create(PL_ARC(8), PL_ARC(11)));   // PS2 archive: one head model (pl_ashley.cpp)
     m->addModel(ssModInfoMgr.create(PL_ARC(17), PL_ARC(5)));
     m->addModel(ssModInfoMgr.create(PL_ARC(20), PL_ARC(5)));
     ssModelLight(m);
@@ -311,8 +337,22 @@ void adaModelInit(u16 no, u16 type)
         wep39Init(0xB);
         break;
     case 0x0A:
-        wep40Init(0xA);
+        wep40Init(0xA, type);
         break;
+#if RE4_PSP
+    case 0x04:
+        wep54Init(4);
+        break;
+    case 0x07:
+        wep48Init(7);
+        break;
+    case 0x0C:
+        wep49Init(0xC);
+        break;
+    case 0x30:
+        wep50Init(0x30);
+        break;
+#endif
     case 0x13:
         wep30Init(0x13, type);
         break;
@@ -345,6 +385,16 @@ void adaModelInit(u16 no, u16 type)
         ssWepMagazine(wep, no, type);
         break;
     }
+#if RE4_PSP
+    if (pG->pl_costume == 3) {   // the PS2 hides this part of the Separate Ways dress on this screen
+        cParts* p = m->getPartsPtr(78);
+        if (p != 0) {
+            p->scale.z = 0.0f;
+            p->scale.y = 0.0f;
+            p->scale.x = 0.0f;
+        }
+    }
+#endif
 }
 
 // Ada: the weapon-less pose (wep34: knife?) hands and the weapon data motion.
@@ -354,10 +404,10 @@ void wep34Init(int no)
     cModel* m = ssPlModel;
     cModel* wep = ssWepModel;
 
-    m->addModel(ssModInfoMgr.create(PL_ARC(17), PL_ARC(5)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(18), PL_ARC(5)));
+    m->addModel(ssModInfoMgr.create(pG->pl_costume == 3 ? WEP_ARC(wk, 6) : PL_ARC(17), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(18), ADA_HTEX));
     ssModelLight(wep);
-    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 4), 0, 0, 4, 0);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(4, 7)), 0, 0, 4, 0);
     wep->be_flag &= ~2;
 }
 
@@ -379,12 +429,12 @@ void wep38Init(int no)
     cModel* m = ssPlModel;
     cModel* wep = ssWepModel;
 
-    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 6), PL_ARC(5)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(18), PL_ARC(5)));
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 6 + ADA_HAND), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(pG->pl_costume == 3 ? 21 : 18), ADA_HTEX));
     wep->modelInit(WEP_ARC(wk, 5), WEP_ARC(wk, 4));
     SS_WEP_HANG(m, wep, 10, 22.0f, 0.0f, -5.0f, 1.0f);
     ssModelLight(wep);
-    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 7), 0, 0, 4, 0);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(7, 9)), 0, 0, 4, 0);
 }
 
 // Ada's machine gun (ss_wep39.dat): as wep38 with its own hand offset.
@@ -394,30 +444,31 @@ void wep39Init(int no)
     cModel* m = ssPlModel;
     cModel* wep = ssWepModel;
 
-    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 6), PL_ARC(5)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(19), PL_ARC(5)));
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 6 + ADA_HAND), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(19), ADA_HTEX));
     wep->modelInit(WEP_ARC(wk, 5), WEP_ARC(wk, 4));
     SS_WEP_HANG(m, wep, 10, 35.0f, -25.0f, 4.0f, 1.0f);
     ssModelLight(wep);
-    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 7), 0, 0, 4, 0);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(7, 9)), 0, 0, 4, 0);
 }
 
 // Ada's semi-auto rifle (ss_wep40.dat): weapon parented to the right hand, pose motion 7.
-void wep40Init(int no)
+void wep40Init(int no, int type)
 {
     SUB_SCREEN* wk = &SubScreenWk;
     cModel* m = ssPlModel;
     cModel* wep = ssWepModel;
 
-    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 6), PL_ARC(5)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(20), PL_ARC(5)));
-    wep->modelInit(WEP_ARC(wk, 5), WEP_ARC(wk, 4));
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, ADA_NO(6, 7) + ADA_HAND), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(20), ADA_HTEX));
+    // PSP port: 6 = the rifle with a scope (PS2: every costume; Assignment Ada keeps the GC one)
+    wep->modelInit(WEP_ARC(wk, pG->pl_costume == 3 && type != 0 ? 6 : 5), WEP_ARC(wk, 4));
     wep->pList->pParent = m->getPartsPtr(10);
     wep->scale.z = 1.0f;
     wep->scale.y = 1.0f;
     wep->scale.x = 1.0f;
     ssModelLight(wep);
-    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 7), 0, 0, 4, 0);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(7, 10)), 0, 0, 4, 0);
 }
 
 
@@ -432,8 +483,8 @@ void wep30Init(int no, int type)
     void* bin;
     void* tpl;
 
-    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 4), PL_ARC(5)));
-    m->addModel(ssModInfoMgr.create(PL_ARC(18), PL_ARC(5)));
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 4 + ADA_HAND), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(18), ADA_HTEX));
     switch (no) {
     case 0x13:
     default:
@@ -486,25 +537,100 @@ void wep30Init(int no, int type)
     }
     ssModelLight(wep);
     if (ItemMgr.bulletNum(WeaponNo2WeaponId(no, type)) == 0) {
-        MotionSetCore(m, &m->Motion, WEP_ARC(wk, 5), 0, 0, 4, 0);
+        MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(5, 7)), 0, 0, 4, 0);
         wep->be_flag &= ~2;
     } else {
         switch (no) {
         case 0x13:
         case 0x16:
         case 0x17:
-            MotionSetCore(m, &m->Motion, WEP_ARC(wk, 6), 0, 0, 4, 0);
+            MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(6, 8)), 0, 0, 4, 0);
             break;
         case 0x19:
         case 0x1F:
         case 0x20:
-            MotionSetCore(m, &m->Motion, WEP_ARC(wk, 7), 0, 0, 4, 0);
-            MotionSetCore(wep, &wep->Motion, WEP_ARC(wk, 8), 0, 0, 4, 0);
+            MotionSetCore(m, &m->Motion, WEP_ARC(wk, ADA_NO(7, 9)), 0, 0, 4, 0);
+            MotionSetCore(wep, &wep->Motion, WEP_ARC(wk, ADA_NO(8, 10)), 0, 0, 4, 0);
             break;
         }
         wep->be_flag |= 2;
     }
 }
+
+#if RE4_PSP
+// PSP port (from the PS2 program): Ada's weapons of Separate Ways. Shotgun (ss_wep48.dat): model 4 / texture 5, hands 6 / 7.
+void wep48Init(int no)
+{
+    SUB_SCREEN* wk = &SubScreenWk;
+    cModel* m = ssPlModel;
+    cModel* wep = ssWepModel;
+
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, pG->pl_costume == 3 ? 7 : 6), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(22), ADA_HTEX));
+    wep->modelInit(WEP_ARC(wk, 4), WEP_ARC(wk, 5));
+    wep->pList->pParent = m->getPartsPtr(10);
+    wep->scale.z = 1.0f;
+    wep->scale.y = 1.0f;
+    wep->scale.x = 1.0f;
+    ssModelLight(wep);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 8), 0, 0, 4, 0);
+}
+
+// Chicago Typewriter (ss_wep49.dat).
+void wep49Init(int no)
+{
+    SUB_SCREEN* wk = &SubScreenWk;
+    cModel* m = ssPlModel;
+    cModel* wep = ssWepModel;
+
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, pG->pl_costume == 3 ? 7 : 6), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(23), ADA_HTEX));
+    wep->modelInit(WEP_ARC(wk, 5), WEP_ARC(wk, 4));
+    wep->pList->pParent = m->getPartsPtr(10);
+    wep->scale.z = 1.0f;
+    wep->scale.y = 1.0f;
+    wep->scale.x = 1.0f;
+    ssModelLight(wep);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 8), 0, 0, 4, 0);
+}
+
+// Crossbow (ss_wep50.dat): the weapon has a motion of its own.
+void wep50Init(int no)
+{
+    SUB_SCREEN* wk = &SubScreenWk;
+    cModel* m = ssPlModel;
+    cModel* wep = ssWepModel;
+
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, 6), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(20), ADA_HTEX));
+    wep->modelInit(WEP_ARC(wk, 4), WEP_ARC(wk, 5));
+    wep->pList->pParent = m->getPartsPtr(10);
+    wep->scale.z = 1.0f;
+    wep->scale.y = 1.0f;
+    wep->scale.x = 1.0f;
+    ssModelLight(wep);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 7), 0, 0, 4, 0);
+    MotionSetCore(wep, &wep->Motion, WEP_ARC(wk, 8), 0, 0, 4, 0);
+}
+
+// Blacktail (ss_wep54.dat).
+void wep54Init(int no)
+{
+    SUB_SCREEN* wk = &SubScreenWk;
+    cModel* m = ssPlModel;
+    cModel* wep = ssWepModel;
+
+    m->addModel(ssModInfoMgr.create(WEP_ARC(wk, pG->pl_costume == 3 ? 7 : 6), ADA_HTEX));
+    m->addModel(ssModInfoMgr.create(PL_ARC(21), ADA_HTEX));
+    wep->modelInit(WEP_ARC(wk, 5), WEP_ARC(wk, 4));
+    wep->pList->pParent = m->getPartsPtr(10);
+    wep->scale.z = 1.0f;
+    wep->scale.y = 1.0f;
+    wep->scale.x = 1.0f;
+    ssModelLight(wep);
+    MotionSetCore(m, &m->Motion, WEP_ARC(wk, 8), 0, 0, 4, 0);
+}
+#endif
 
 // Krauser's sub screen model with weapon `no`: 0 hands (wep36), 0x1C bow (wep28), grenades (wep42).
 void klauserModelInit(u16 no, u16 type)
@@ -518,7 +644,11 @@ void klauserModelInit(u16 no, u16 type)
     m->modelInit(PL_ARC(4), PL_ARC(5));
     m->addModel(ssModInfoMgr.create(PL_ARC(6), PL_ARC(7)));
     m->addModel(ssModInfoMgr.create(PL_ARC(8), PL_ARC(9)));
+#if RE4_PSP   // the PS2 archive (pl0a): body part 0xE / 0xF, knife 0xD (pl_klauser.cpp KR_PART, KR_KNIFE)
+    m->addModel(ssModInfoMgr.create(PL_ARC(14), PL_ARC(15)));
+#else
     m->addModel(ssModInfoMgr.create(PL_ARC(15), PL_ARC(16)));
+#endif
     m->addModel(ssModInfoMgr.create(PL_ARC(20), PL_ARC(17)));
     ssModelLight(m);
     SS_MODEL_PLACE(m, klauser_pos, klauser_rot, klauser_scale);
@@ -571,7 +701,11 @@ void wep36Init(int no)
     cModel* m = ssPlModel;
     cModel* wep = ssWepModel;
 
+#if RE4_PSP
+    m->addModel(ssModInfoMgr.create(PL_ARC(13), PL_ARC(9)));
+#else
     m->addModel(ssModInfoMgr.create(PL_ARC(14), PL_ARC(9)));
+#endif
     m->addModel(ssModInfoMgr.create(PL_ARC(18), PL_ARC(17)));
     ssModelLight(wep);
     MotionSetCore(m, &m->Motion, WEP_ARC(wk, 4), 0, 0, 4, 0);

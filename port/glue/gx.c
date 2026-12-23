@@ -100,6 +100,8 @@ static int current_list, frame_open, swap_pending, clear_pending = 1, gu_ready;
 static int efb_copies; /* copy_make */
 /* id_sys.cpp IdShimmerTrans: the copy over the codec's portraits */
 int glue_codec_copy;
+/* game.cpp gameDoordemo: the door's blur (filter09) */
+int glue_door_copy;
 /* the draw buffer (VRAM offset): sceGuSwapBuffers' return, gu_init's 0 first */
 static void *gx_draw_fb;
 void occl_pass(void *draw_fb); /* occl.c: occluder depth pass at the list head */

@@ -116,6 +116,8 @@ void cActionButton::disp(ACT_WORK* work)
 
     if (work->flags & ACTCTR_DOOR_COLOR) {
         col = 7;
+    } else if (work->flags & ACTCTR_HOOKSHOT_COLOR) {   // PSP port: as the PS2
+        col = 11;
     }
     cMes.setLayout(1, LAYOUT_ACT_BTN);
     switch (btn) {

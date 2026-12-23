@@ -177,6 +177,17 @@ struct SCE_AT_DATA_POS_JUMP {
 };
 
 // Save point payload (type 8).
+// Grapple point (PSP port, PS2 type 21): Ada stands at `pos`, the second and fourth part of the motion play at `pos2`.
+struct SCE_AT_DATA_ADA_WIRE {
+    Vec pos;       // 0x00
+    f32 w;
+    Vec pos2;      // 0x10
+    f32 w2;
+    f32 pad[4];
+    f32 ang_y;     // 0x30
+    u8 wire_id;    // 0x34  WireDataTbl / WireMotTbl row (sce_com.cpp)
+};
+
 struct SCE_AT_DATA_SAVE {
     u32 term_no;          // 0x00 (0x5C)  CardSave argument
 };
@@ -262,6 +273,7 @@ struct SCE_AT_DATA : SCE_AT_UNIT {
         SCE_AT_DATA_HIDE hide;
         SCE_AT_DATA_POS_JUMP pos_jump;
         SCE_AT_DATA_SAVE save;
+        SCE_AT_DATA_ADA_WIRE ada_wire;
     };
 };
 
@@ -367,6 +379,7 @@ cModel* SceAtItemModelPtr(int at_no);
 int SceAtItemHitCheck(SCE_AT_ITEM* w, Vec* pos);
 int SceAtCheckSystemItemSet(u32 id, int* outId, int* outNum, Vec* pos, Vec* rot);
 void sceAtSetItem(SCE_AT_ITEM* w);
+void SceAtItemEmItemDelete();
 void SceAtItemAutoArea(AREA_HIT_DATA* area, Vec* pos, f32 radius);
 void sceAtItemEffDelete(SCE_AT_DATA_ITEM* it);
 void sceAtItemEffSet(SCE_AT_ITEM* w, cModel* pModel);

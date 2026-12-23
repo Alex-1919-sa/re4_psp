@@ -125,6 +125,7 @@ def build_stub(env):
     need = image_kb + late_kb + heap_kb + 256 + RUNTIME_KB                          # 256 = the game's main-thread stack (crt0 default)
     open(os.path.join(S, "stub_cfg.h"), "w").write("#define IMAGE_KB %d\n#define REQUIRED_KB %d\n" % (image_kb, need))
     shutil.copy(os.path.join(ROOT, "port", "pspsys", "stub_main.c"), S)
+    shutil.copy(os.path.join(ROOT, "port", "devtest", "p11mem", "p11mem.h"), S)
     open(os.path.join(S, "Makefile"), "w").write(STUB_MAKEFILE)
     for f in ("re4stub.elf", "re4stub.prx", "EBOOT.PBP", "stub_main.o", "PARAM.SFO"):
         if os.path.exists(os.path.join(S, f)):
@@ -167,6 +168,7 @@ def main():
                 shutil.copy(os.path.join(ROOT, "port", "glue", f), L)
                 if f.endswith((".c", ".cpp")):
                     portglue.append(os.path.splitext(f)[0] + ".o")
+        shutil.copy(os.path.join(ROOT, "port", "devtest", "p11mem", "p11mem.h"), L)
         shutil.rmtree(os.path.join(L, "gx"), ignore_errors=True)
         shutil.copytree(os.path.join(ROOT, "port", "glue", "gx"), os.path.join(L, "gx"))   # the parts of gx.c
     profiling = bool(os.environ.get("RE4_FNPROF"))

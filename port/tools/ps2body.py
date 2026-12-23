@@ -1092,7 +1092,7 @@ def das_file(name):
     return out + body
 
 
-SS_ENG = ("chap", "id", "omk_", "ss_cap", "ss_cmmn", "ss_file", "ss_item", "ss_map", "ss_pzzl", "ss_shop", "ss_term")
+SS_ENG = ("ada_", "chap", "id", "omk_", "ss_cap", "ss_cmmn", "ss_file", "ss_item", "ss_map", "ss_pzzl", "ss_shop", "ss_term")
 SS_CMN = ("save_", "ss_oc", "ss_tel", "ss_wep")
 
 
@@ -1172,7 +1172,7 @@ class Ps2Disc:
             # 2026-12-19: menu art keeps its size (GE limit 512) like conv.tpl; the 3D cap of 128 blurred every menu (codec 512x256 -> 128x64)
             old, ps2swap.DEFAULT_CAP[0] = ps2swap.DEFAULT_CAP[0], 512
             ps2swap.T8.clear()
-            ps2swap.KEEP_T8[0] = path == "ss/eng/ss_term.dat"
+            ps2swap.KEEP_T8[0] = path in ("ss/eng/ss_term.dat", "ss/eng/title.dat", "ss/eng/ss_cmmn.dat", "ss/eng/omk_t0.dat", "ss/eng/omk_t1.dat")   # title screens; the frame of every menu
             try:
                 return bytearray(body_be(raw))
             finally:

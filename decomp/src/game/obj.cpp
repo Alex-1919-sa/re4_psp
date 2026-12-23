@@ -25,6 +25,7 @@
 #include "obj1d.h"
 #include "obj20.h"
 #include "obj26.h"
+#include "obj41.h"
 #include "objBull.h"
 #include "objGondola.h"
 #include "objMissile.h"
@@ -48,7 +49,7 @@
 
 void objMove(cObj* p);
 
-void (*ObjInitFunc[0x40])(cObj*);
+void (*ObjInitFunc[0x44])(cObj*);
 
 // Manager of the 0x3D8-byte cObj works (kind 2 of the unit managers).
 cObjMgr::cObjMgr() : cManager<cObj>(OBJ_WORK_SIZE, 2)
@@ -146,6 +147,9 @@ int cObjMgr::construct(cObj* pObj, ID id)
     case ID_WEP_LAUNCHER:
         pObj = new (pObj) cObjLauncher();
         break;
+    case ID_EM3F_TENTACLE:   // PSP port: Separate Ways
+        pObj = new (pObj) cObj41();
+        break;
     case ID_EM2B_PARASITE:
         pObj = new (pObj) cObj26();
         break;
@@ -180,7 +184,7 @@ int cObjMgr::construct(cObj* pObj, ID id)
         pObj = new (pObj) cObjPillar();
         break;
     default:
-        if (id > 0x3F) {
+        if (id > 0x43) {
 #line 175 "D:/Bio4/Prog/obj.cpp"
             HALT();
         }

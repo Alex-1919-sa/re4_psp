@@ -21,6 +21,27 @@ static const Re4RelEntry *find(u32 id)
     return 0;
 }
 
+// The id of the module a FileTbl name ("rel/em1d.rel") stands for; 0 = not in the program
+extern "C" u32 re4_rel_id(const char *path)
+{
+    const char *b = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/') {
+            b = p + 1;
+        }
+    }
+    for (const Re4RelEntry *e = re4_rel_table; e->name; e++) {
+        int i = 0;
+        while (e->name[i] && e->name[i] == b[i]) {
+            i++;
+        }
+        if (!e->name[i] && b[i] == '.') {
+            return e->id;
+        }
+    }
+    return 0;
+}
+
 extern "C" int re4_rel_link(OSModuleHeader *m, void *bss)
 {
     (void)bss;

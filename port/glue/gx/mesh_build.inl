@@ -2,6 +2,86 @@
 /* one part into the open call list; 0 = cannot be drawn natively */
 /* nr_record_fragments: texture state + one PRIM word per strip (strips.py: at most 4000) */
 #define FRAG_WORDS 4200
+/* The alpha test of the scenery's cut-out textures (leaves, twigs, fences). Their edge texels are half clear once filtered: drawn
+ * before what lies behind them, they mixed with the bright fog the frame is cleared to and kept that pixel with their depth, a white
+ * outline around every leaf (r100, r101, r106; user, 2026-12-23). A cut-out has clear texels, an opaque middle and colours; shadows
+ * and dirt are black, glows never opaque: those keep the game's limit. Hard masks are cut at 5/8, painted soft edges at 7/16. */
+static int cutout_limit(const TexObj *t, int ref)
+{
+    static struct {
+        u32 key;
+        u8 limit, known;
+    } seen[256];
+    const u8 *pal = t->img, *tx = 0;
+    u32 n = (u32)t->w * t->h, use[256], clear = 0, part = 0;
+    int bits = t->fmt == 7 ? 8 : t->fmt == 10 ? 4 : 0, top = 0, bright = 0, limit = 0;
+    if (t->fmt == 14) { /* converted: a 256-colour version, or 16 colours with the texels in place (T4Tex) */
+        const T4Tex *e = t->lv <= 1 && t->w >= 32 && t->h >= 8 ? t4_find(t) : 0;
+        if (!e || !e->img || !e->pal) {
+            return ref;
+        }
+        pal = e->pal;
+        bits = e->nl ? 4 : 8;
+        tx = e->nl ? t->img : 0;
+    }
+    if (!bits || !n) {
+        return ref;
+    }
+    /* formats 7 and 10 carry no key, and tex_hash cannot take them (gx_tile has no tile size: a division by zero, which
+     * froze the PSP in r103, 2026-12-23): the size, 16 palette and 16 texel words instead */
+    u32 key = t->key, at;
+    if (!key && t->fmt == 14) {
+        key = tex_hash(t);
+    } else if (!key) {
+        const u32 *p = (const u32 *)pal, *q = (const u32 *)(pal + (bits == 8 ? 1024 : 64));
+        u32 step = n * (u32)bits / 8 / 4 / 16;
+        key = ((u32)t->w << 16 | t->h) ^ (u32)t->fmt << 28;
+        for (u32 i = 0; i < 16; i++) {
+            key = (key ^ p[i]) * 0x01000193u;
+            key = (key ^ q[i * step]) * 0x01000193u;
+        }
+    }
+    at = (key ^ key >> 11) & 255;
+    if (seen[at].known && seen[at].key == key) {
+        return ref > seen[at].limit ? ref : seen[at].limit;
+    }
+    memset(use, 0, sizeof use);
+    if (!tx) {
+        tx = pal + (bits == 8 ? 1024 : 64);
+    }
+    for (u32 i = 0; i < n * (u32)bits / 8; i++) {
+        if (bits == 8) {
+            use[tx[i]]++;
+        } else {
+            use[tx[i] & 15]++;
+            use[tx[i] >> 4]++;
+        }
+    }
+    int nc = bits == 8 ? 256 : 16;
+    for (int i = 0; i < nc; i++) {
+        if (use[i] && pal[4 * i + 3] > top) {
+            top = pal[4 * i + 3];
+        }
+    }
+    for (int i = 0; i < nc; i++) {
+        const u8 *c = pal + 4 * i;
+        if (c[3] * 16 < top || !top) {
+            clear += use[i];
+            continue;
+        }
+        part += c[3] * 2 < top ? use[i] : 0;
+        for (int k = 0; use[i] && k < 3; k++) {
+            bright = c[k] > bright ? c[k] : bright;
+        }
+    }
+    if (top >= 0xE0 && bright >= 0x50 && clear * 4 >= n && part * 5 <= (n - clear) * 2) {
+        limit = part * 20 <= n - clear ? top * 5 / 8 : top * 7 / 16;
+    }
+    seen[at].key = key;
+    seen[at].limit = (u8)limit;
+    seen[at].known = 1;
+    return ref > limit ? ref : limit;
+}
 static int nr_record_part(NrMesh *m, const u8 *part, int far, u32 *bytes, u32 *tris, int s16uv,
                           const GeometryEntry **skin_e, int skin)
 {
@@ -79,12 +159,13 @@ static int nr_record_part(NrMesh *m, const u8 *part, int far, u32 *bytes, u32 *t
     if (flag & 4) {
         /* PS2 rooms keep the alpha in the colour texture and `at` names an unrelated texture: no pair, so
            the colour texture alone, alpha tested on its own alpha */
-        if (!(nr_init_texture(ap, m->tpl, m->atpl, at, s16uv) && tex_bind_pair(tp, ap)) && !tex_bind_native(tp)) {
+        int pair = nr_init_texture(ap, m->tpl, m->atpl, at, s16uv) && tex_bind_pair(tp, ap);
+        if (!pair && !tex_bind_native(tp)) {
             nr_reject_counts[27]++;
             return 0;
         }
         sceGuEnable(GU_ALPHA_TEST);
-        sceGuAlphaFunc(GU_GREATER, part[0x14], 0xFF);
+        sceGuAlphaFunc(GU_GREATER, pair || skin ? part[0x14] : cutout_limit(tp, part[0x14]), 0xFF);
     } else {
         if (!tex_bind_native(tp)) {
             nr_reject_counts[28]++;

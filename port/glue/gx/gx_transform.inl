@@ -209,6 +209,15 @@ void glue_band_force(void)
     letterbox_now = 1;
     vp_dirty = 1;
 }
+void GXSetViewport(f32 l, f32 t, f32 w, f32 h, f32 n, f32 f);
+void GXSetScissor(u32 l, u32 t, u32 w, u32 h);
+/* mov.c: a movie of its own (title, movie browser) covers the whole screen. After play the game's scissor keeps the rows of
+ * its black bars, which framed the menu's movie (user, 2026-12-23) */
+void glue_full_view(void)
+{
+    GXSetViewport(0, 0, efb_width, efb_height, 0, 1);
+    GXSetScissor(0, 0, efb_width, efb_height);
+}
 void GXSetViewport(f32 l, f32 t, f32 w, f32 h, f32 n, f32 f)
 {
     GX_ENTER();
@@ -268,10 +277,37 @@ void GXProject(f32 x, f32 y, f32 z, const f32 m[3][4], const f32 *pm, const f32 
     *sy = v[3] / 2 + v[1] - wc * yc * v[3] / 2;
     *sz = v[5] + wc * zc * (v[5] - v[4]);
 }
+/* Light glows (esp0e, esp09, esp45, espgen01) ask the depth buffer whether something covers the light. It answered "nothing"
+ * until 2026-12-22: the sun's lens flare (r403: a big blue disc) lay over characters and walls. The answer is the last
+ * finished frame's depth at the point asked last time (peek_capture, frame_begin: the GE is idle, before the clear); the game
+ * smooths it over several frames. */
 void GXPeekZ(u16 x, u16 y, u32 *z)
 {
     GX_ENTER();
-    (void)x;
-    (void)y;
     *z = 0xFFFFFF;
+    if (peek_count >= PEEK_MAX || !efb_width || !efb_height) {
+        return;
+    }
+    int i = peek_count++, lb = letterbox_now || letterbox_prev;
+    peek_x[i] = (s16)(x * SCR_W / efb_width);
+    peek_y[i] = (s16)(lb ? ((int)y - 56) * SCR_H / (efb_height - 111) : y * SCR_H / efb_height);
+    /* A light that has just come into the picture has no answer yet, and when some of its points leave the picture the others
+     * change places in the list. "Nothing covers it" was wrong then: r403's sun flashed blue over the character (user,
+     * 2026-12-23). The nearest point asked last time answers; none near: covered, the light fades in a frame later. */
+    int best = -1, bd = 32 * 32 + 1;
+    if (peek_failed) {
+        return;
+    }
+    for (int k = 0; k < peek_known; k++) {
+        int dx = peek_px[k] - peek_x[i], dy = peek_py[k] - peek_y[i], dd = dx * dx + dy * dy;
+        if (dd < bd) {
+            bd = dd;
+            best = k;
+        }
+    }
+    if (best < 0) {
+        *z = 0;
+    } else if (peek_z[best]) {
+        *z = peek_z[best];
+    }
 }

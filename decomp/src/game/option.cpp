@@ -380,7 +380,7 @@ int retry_load_menu(OptionScreen* pOpt)
                 pOpt->_rno2++;
             }
             pOpt->_rno2 = pOpt->_rno2 < 0 ? 0 : (pOpt->_rno2 > 3 ? 3 : pOpt->_rno2);
-            if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+            if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) || SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
                 if (pOpt->_rno2 == 1) {
                     if (Key.trg & KEY_UP) {
                         pOpt->_rno2 = 0;
@@ -405,7 +405,7 @@ int retry_load_menu(OptionScreen* pOpt)
             } else {
                 u->col0[3] = u->col0[2] = u->col0[1] = u->col0[0] = 0xFF;
             }
-            if ((FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) && i == 1) {
+            if ((FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) || SysFlagChk(pG, SYS_SEPARATE_WAYS)) && i == 1) {
                 u->col0[0] = 0x40;
                 u->col0[1] = 0x40;
                 u->col0[2] = 0x40;
@@ -1203,8 +1203,27 @@ int ChapterEnd::move()
     u = IdSys.unitPtr(0xD, IDC_TITLE);
     u->tex_flag |= 2;
     u->texNo = char_per;
+#if RE4_PSP
+    // The PS2 screen has a fourth digit for both kill counts (units 0x1B, 0x1C): never set, it ran through 0..9 without end
+    for (int k = 0; k < 2; k++) {
+        u32 kills = k ? pG->g_kill_cnt : pG->c_kill_cnt;
+        if (kills > 9999) {
+            kills = 9999;
+        }
+        num(kills % 1000, 3, kills < 1000, k ? 0x13 : 0x10, IDC_TITLE, 1);
+        u = IdSys.unitPtr(k ? 0x1C : 0x1B, IDC_TITLE);
+        u->tex_flag |= 2;
+        u->texNo = kills / 1000;
+        if (kills < 1000) {
+            u->be_flag &= ~8;
+        } else {
+            u->be_flag |= 8;
+        }
+    }
+#else
     num(pG->c_kill_cnt, 3, 1, 0x10, IDC_TITLE, 1);
     num(pG->g_kill_cnt, 3, 1, 0x13, IDC_TITLE, 1);
+#endif
     num(pG->c_continue_cnt, 3, 1, 0x16, IDC_TITLE, 1);
     num(pG->g_continue_cnt, 3, 1, 0x19, IDC_TITLE, 1);
     return 0;

@@ -36,7 +36,7 @@ int nr_cull_prepared(const f32 mv[3][4], void *mesh, int skin)
         out = box_test(lo, hi, 0, &unusedDepth);
         nr_culled_depth = -mv[2][3];
     } else {
-        out = box_test(lo, hi, 0, &nr_culled_depth);
+        out = box_test_mask(lo, hi, 0, &nr_culled_depth, backdrop_box(mv, lo, hi) ? 31 : 63);
         if (m->dyn) {
             out = 0;  // CPU-posed: retain depth, but the bind box cannot cull it.
         }

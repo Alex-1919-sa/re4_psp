@@ -247,15 +247,45 @@ static int pmf_open(const char *path)
     movie.packs_left = be32(hd + 0xC) / PMF_PACK;
     movie.n = (be32(hd + 0x5C) - be32(hd + 0x56)) / 3003; /* last - first time stamp, 90 kHz */
     movie.tsz = movie.w * movie.h * 2;
-    for (int i = 0; i < NRING; i++) {
-        movie.ring[i] = memalign(64, movie.tsz);
-    }
-    if (!movie.ring[NRING - 1]) {
-        glue_log("mov: no memory for %s\n", path);
-        return 0;
-    }
     return 1;
 }
+/* the pictures' memory, with room left for the decoder (403 KB + 64 KB); all or nothing */
+static int ring_alloc(void)
+{
+    int ok = 1;
+    for (int i = 0; i < NRING; i++) {
+        movie.ring[i] = memalign(64, movie.tsz);
+        ok &= movie.ring[i] != 0;
+    }
+    void *room = ok ? memalign(64, 416 * 1024) : 0, *work = room ? memalign(64, 80 * 1024) : 0;
+    ok = work != 0;
+    free(work);
+    free(room);
+    if (!ok) {
+        for (int i = 0; i < NRING; i++) {
+            free(movie.ring[i]);
+            movie.ring[i] = 0;
+        }
+    }
+    return ok;
+}
+static int movie_start(void)
+{
+    movie.th = sceKernelCreateThread("re4_mov", dec_thread, 0x19, 32 * 1024, PSP_THREAD_ATTR_USER, 0);
+    if (movie.th < 0) {
+        glue_log("mov: thread %08x\n", movie.th);
+        return 0;
+    }
+    me_request_firmware(1);
+    sceKernelStartThread(movie.th, 0, 0);
+    movie.t0 = sceKernelGetSystemTimeLow();
+    return 1;
+}
+void glue_gx_room_change(void);
+/* a long stay in a room fills the C heap with cached models (r101s30, the church bell: no memory, no picture, no sound):
+ * the cache is dropped at the next frame start and the movie begins then (re4_mov_tick) */
+static int mov_wait;
+#define MOV_WAIT_TICKS 90
 
 /* fname: the game's "movie/NAME.sfd"; 0 when the converted movie is missing */
 int re4_mov_open(const char *fname)
@@ -275,16 +305,16 @@ int re4_mov_open(const char *fname)
         return 0;
     }
     movie.open = 1;
-    movie.th = sceKernelCreateThread("re4_mov", dec_thread, 0x19, 32 * 1024, PSP_THREAD_ATTR_USER, 0);
-    if (movie.th < 0) {
-        glue_log("mov: thread %08x\n", movie.th);
+    movie_path(movie.sound, sizeof movie.sound, fname, "vgs");
+    mov_wait = 0;
+    if (!ring_alloc()) {
+        glue_log("mov: no memory for %s: dropping the model cache\n", p);
+        glue_gx_room_change();
+        mov_wait = 1;
+    } else if (!movie_start()) {
         re4_mov_close();
         return 0;
     }
-    movie_path(movie.sound, sizeof movie.sound, fname, "vgs");
-    me_request_firmware(1);
-    sceKernelStartThread(movie.th, 0, 0);
-    movie.t0 = sceKernelGetSystemTimeLow();
     glue_log("mov: %s: %u pictures\n", fname, movie.n);
     return 1;
 }
@@ -294,6 +324,19 @@ int re4_mov_tick(void)
 {
     if (!movie.open) {
         return 0;
+    }
+    if (mov_wait) {
+        if (!ring_alloc()) {
+            if (++mov_wait > MOV_WAIT_TICKS) {
+                glue_log("mov: still no memory, skipped\n");
+                mov_wait = 0;
+                return 0;
+            }
+            return 1;
+        }
+        glue_log("mov: memory found after %d ticks\n", mov_wait);
+        mov_wait = 0;
+        return movie_start();
     }
     if (!movie.audio && movie.sound[0]) { /* the sound starts with the first picture */
         if (movie.decoded < 0) {
@@ -353,6 +396,18 @@ int re4_mov_tick(void)
 
 /* frame on screen (event.cpp: the event follows it) */
 int re4_mov_frame(void) { return movie.open ? movie.shown : -1; }
+/* from the opening of a movie until a few frames after its end the empty screen is black (gx/frame.inl; user, 2026-12-23: the
+ * movie browser showed the room's grey fog colour) */
+int re4_mov_black(void)
+{
+    static int left;
+    if (movie.open) {
+        left = 4;
+    } else if (left > 0) {
+        left--;
+    }
+    return left > 0;
+}
 int re4_mov_started(void) { return movie.open && movie.shown >= 0; }
 
 void glue_band_force(void);
@@ -381,7 +436,12 @@ static void mov_draw(float top, float bottom)
     }
 }
 
-void re4_mov_draw(void) { mov_draw(1, -1); }
+void glue_full_view(void);
+void re4_mov_draw(void)
+{
+    glue_full_view();
+    mov_draw(1, -1);
+}
 /* a cutscene (main.cpp): the gameplay mapping, where rows 56..392 of 448 fill the screen, so the subtitles keep their
  * shape and the game's letterbox bars fall outside */
 void re4_mov_draw_band(void)
@@ -407,6 +467,11 @@ void re4_mov_pause(int on)
 
 void re4_mov_close(void)
 {
+    int was = movie.n != 0;
+    if (was) {
+        glue_log("mov: closing at picture %d of %d\n", movie.shown, (int)movie.n);
+        glue_log_flush(); /* freeze of 2026-12-22 near the end of r120s99 */
+    }
     if (movie.th >= 0 && movie.open) {
         movie.quit = 1;
         SceUInt wait = 2000000;
@@ -422,6 +487,7 @@ void re4_mov_close(void)
         me_request_firmware(0);
         glue_log("mov: closed after frame %d of %u (decoded %d, decoder late on %d ticks)\n", movie.shown, movie.n,
                  movie.decoded, movie.late);
+        glue_log_flush();
     }
     if (mov_lost) { /* the thread may still use its memory and file: left alone */
         movie.open = 0;

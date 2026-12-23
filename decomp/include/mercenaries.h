@@ -185,6 +185,11 @@ enum MERCE_TYPE {
 };
 
 int MercSysInitStage();
+#ifdef RE4_PSP
+class cEm;
+int MercEntryFree(u32 no);   // list entry `no` can be set again (endless refills); 0 while its enemy is still there
+cEm* MercFarEnemy();         // an ordinary enemy left far behind, to be removed so that a new one can come; 0 = none
+#endif
 int MercSysInitRoom(MercSysInitWork* pMInit);
 int MercSysMoveStart(MercSysWork* wk);
 int MercSysMoveScore(MercSysWork* pWk);

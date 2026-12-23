@@ -43,7 +43,7 @@ if [ -d prebuilt ]; then                # release download (port/tools/release.s
   cp -R prebuilt/. build/
 else
   python3 port/tools/build.py -j "$(getconf _NPROCESSORS_ONLN)"
-  for m in edram4 mefw; do make -s -C port/devtest/$m; cp port/devtest/$m/$m.prx build/; done
+  for m in edram4 mefw p11mem; do make -s -C port/devtest/$m; cp port/devtest/$m/$m.prx build/; done
   python3 port/tools/link.py
 fi
 echo "== 2/3 game data (this takes long)"

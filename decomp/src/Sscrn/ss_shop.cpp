@@ -2603,6 +2603,8 @@ void itemCaption(int id)
     cMes.MesSet(id, x, y, 0x200A4, 1, 0, 4);
 }
 
+int AdaWeaponLevel(u16 id, int type);   // item.cpp
+
 // Tune level bars / values of weapon `id` (item = the owned slot, 0 for the shop's copy at `level`).
 void weaponLevelDisp(cItem* item, u16 id, int sw, int level)
 {
@@ -2639,7 +2641,9 @@ void weaponLevelDisp(cItem* item, u16 id, int sw, int level)
             }
         } else {
             lv = level;
-            switch (id) {
+            if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // what the bought weapon will have (cItemMgr::set)
+                lv = AdaWeaponLevel(id, type);
+            } else switch (id) {
             case 0x40:
                 switch (type) {
                 case 0:

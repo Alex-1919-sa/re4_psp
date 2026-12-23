@@ -3049,6 +3049,17 @@ int getRoomEtcItem(int no, cEmItem** ppEm, int bErrDisp)
 // a set of r3, so the first copy survives as in the original.
 ETC_AMB_TYPE GetEtcAmbType()
 {
+    if (pG->room_id >> 8 == 5) {   // PSP port: Separate Ways, the PS2 cases (SLUS-21134 0x202560)
+        switch (pG->room_id) {
+        case 0x501:
+            return ETC_AMB_DAY2;
+        case 0x507:
+            return ETC_AMB_DAY4;
+        case 0x50C: case 0x50D: case 0x50E: case 0x50F: case 0x510:
+            return ETC_AMB_DAY3;
+        }
+        return ETC_AMB_NIGHT;
+    }
     if (pG->room_id == 0x400 || pG->room_id == 0x403) {
         return ETC_AMB_DAY;
     } else if (pG->room_id == 0x402) {
@@ -3082,6 +3093,9 @@ ETC_AMB_TYPE GetEtcAmbType()
 // village rooms 102 / 106 / 108 / 109 / 10A / 119).
 int GetEm10EyeEffectEnable()
 {
+    if (pG->room_id >> 8 == 5) {   // PSP port: Separate Ways, the PS2 cases (SLUS-21134 0x2026B8)
+        return pG->room_id > 0x507 && !(pG->room_id >= 0x50C && pG->room_id <= 0x510);
+    }
     if (pG->room_id == 0x108) {
         return 0;
     }

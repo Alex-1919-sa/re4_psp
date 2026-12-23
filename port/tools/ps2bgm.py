@@ -27,6 +27,8 @@ import sndconv   # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(HERE))
 AFS_BASE = {0: 1, 1: 82}                  # fn_0016c210
 BLK_NAME = {0: "bgm", 1: "evt"}
+RIT_END = {0: 81, 1: 281}                 # the hed of the disc stops before the music only the PS2 has: bgm 63..66 The Mercenaries, the rest Separate Ways
+RIT_LIKE = {0: 61, 1: 239}                # the RIT whose settings the added ones take
 be32 = lambda b, o: struct.unpack_from(">I", b, o)[0]
 
 
@@ -52,13 +54,16 @@ def sample_to_nbl(s):
 
 
 def rits(hed):
-    """per block: (base, num, sbh, rit) and the RIT -> SHD offset map, from the big-endian hed"""
+    """per block: number of RITs, SHD offset and bytes of each, from the big-endian hed; with the added ones (RIT_END)"""
     out = {}
     for blk in (0, 1):
         base = be32(hed, 4 * blk)
         num, sbh, rit = be32(hed, base), base + be32(hed, base + 4), base + be32(hed, base + 8)
         out[blk] = (num, [sbh + be32(hed, sbh + 4 * struct.unpack_from(">h", hed, rit + 0x10 * i)[0]) for i in range(num)],
                     [hed[rit + 0x10 * i:rit + 0x10 * i + 0x10] for i in range(num)])
+        shds, ritb = out[blk][1:]
+        more = max(0, RIT_END[blk] - num)
+        out[blk] = (num + more, shds + [shds[RIT_LIKE[blk]]] * more, ritb + [ritb[RIT_LIKE[blk]]] * more)
     return out
 
 
@@ -84,6 +89,8 @@ def new_hed(hed, info):
                 struct.pack_into(">IIII", shd, 0, flag, n, sample_to_nbl(n), rate)
                 if loop:
                     struct.pack_into(">II", shd, 0x14, sample_to_nbl(loop[0]), sample_to_nbl(loop[1] - 1))
+                elif i >= be32(hed, be32(hed, 4 * blk)):      # an added one: not the loop of the RIT it was copied from
+                    struct.pack_into(">II", shd, 0x14, 0, 0)
             blkb[sbh_rel + 4 * num + 0x80 * i:sbh_rel + 4 * num + 0x80 * i + 0x80] = shd
             r = bytearray(ritb[i])
             struct.pack_into(">h", r, 0, i)

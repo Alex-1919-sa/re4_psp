@@ -12,6 +12,36 @@ static f32 dl_lod2_dist = 20000.0f;            /* past this view depth rigid par
 /* was 14000 (60 fps goal: fewer triangles) */ /* RE4 Lite: past this view depth (nearest box corner) big static parts
                                                   use idx_lod */
 static f32 dl_lod_dist = 8000.0f;
+/* Assignment Ada (r405, r406, r40a): the type-4 fog, as one line, ends at 57..86 m; the game's own ends at 204..412 m. The
+ * sky dome (336 m), sea, horizon and mountains lay past that draw distance and were dropped: a flat grey sky. Scenery
+ * over 180 m wide has no far limit there. */
+static int nr_backdrop; /* the model being tested / drawn is such a backdrop */
+/* m: the model's matrix. The box is in the model's own units and these models are placed 100 times larger: without the scale the
+ * 672 m dome counted as 6.7 m, was no backdrop, and its tiles whose nearest corner lay past the draw distance were
+ * missing: the holes in the sky (user, 2026-12-23) */
+static int backdrop_box(const f32 m[3][4], const f32 lo[3], const f32 hi[3])
+{
+    if (projection_type != 0 || !backdrop_room()) {
+        return 0;
+    }
+    for (int a = 0; a < 3; a += 2) {
+        f32 w = hi[a] - lo[a];
+        if (w * w * (m[0][a] * m[0][a] + m[1][a] * m[1][a] + m[2][a] * m[2][a]) > 180000.0f * 180000.0f) {
+            return 1;
+        }
+    }
+    return 0;
+}
+static int nr_long_fog; /* the model being drawn has the game's own long fog (mesh_draw.inl: sea) */
+/* 1: what lies past fog_ge_end has the fog's colour, so it need not be drawn. Not a sky with its own thin haze and not a
+ * backdrop with the long fog: their cells past that distance were dropped, and holes came and went in the sky as the
+ * camera turned (user, 2026-12-23: r405, r404) */
+static int fog_hides(void)
+{
+    return fog_ramp_on() && projection_type == 0 && !nr_long_fog &&
+           !(model_state_depth == 3 && (!sky_in_solid_fog() || backdrop_room()));
+}
+static inline f32 far_limit(void) { return nr_backdrop ? 1e9f : fminf(dl_far, dl_far_prop); }
 static int box_test(const f32 lo[3], const f32 hi[3], int small, f32 *depth);
 /* Support-point AABB test: transform the four side planes once per model,
  * instead of transforming eight corners for every part. Depth remains the
@@ -136,7 +166,7 @@ static u32 box_need_mask(const f32 lo[3], const f32 hi[3])
     if (zc + zr > -1.0f) {
         need |= 16; /* a part could reach past the near plane */
     }
-    if (-(zc - zr) > fminf(dl_far, dl_far_prop)) {
+    if (-(zc - zr) > far_limit()) {
         need |= 32; /* a part could lie past the draw distance */
     }
     box_planes(m);

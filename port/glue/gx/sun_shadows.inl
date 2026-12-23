@@ -27,7 +27,7 @@ static u32 sun_frames, sun_casters, sun_receivers;
 
 static inline int sun_now(void)
 {
-    if (EFFECT_MAP_BYTES < SUN_MAP * SUN_MAP * 4u) {
+    if (EFFECT_TARGET_BYTES < SUN_MAP * SUN_MAP * 4u) {
         return 0; /* no video memory for its map (renderer_state.inl) */
     }
     return sun_shadow_on == 3 ? !((stat_frames / 30) & 1) : sun_shadow_on;

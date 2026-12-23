@@ -27,6 +27,27 @@ void knife_r3_fire10(cPlayer* pl);
 void knife_r3_down00(cPlayer* pl);
 void knife_r3_down10(cPlayer* pl);
 
+// The knife in the hand or put away. Leon and Krauser: the knife model is scaled to 1 / 0. Ada (PSP port, from the PS2): she
+// wears it on the leg; that part is hidden and the hand of her archive that holds it (setRightHand 11) takes its place.
+void PlKnifeInHand(cPlayer* pl, bool on)
+{
+    if (pG->pl_type != 2) {
+        pl->Body->setKnife(on);
+        return;
+    }
+    cModelInfo* knife = pl->Body->m_pKnife;
+    if (!SysFlagChk(pG, SYS_SEPARATE_WAYS) || !VALID_PTR(knife) || ((knife->be_flag & 8) != 0) == on) {
+        return;
+    }
+    if (on) {
+        knife->be_flag |= 8;
+        pl->setRightHand(11);
+    } else {
+        knife->be_flag &= ~8;
+        pl->setRightHand(1);
+    }
+}
+
 // Routine 1 == 0xB (knife, the L-trigger stance): r_no_2 0 ready (draw), 1 set (hold / turn),
 // 2 fire (slash), 3 down (put away); also runs the lock-on and the X-button check.
 void PlKnifeMove(cPlayer* pl)
@@ -74,7 +95,7 @@ void knife_r2_ready(cPlayer* pl)
     func_tbl[pl->r_no_3](pl);
     if (joyLKamae() == 0 && pl->r_no_3 != 3) {
         setWepTrans(pl, 1);
-        pl->Body->setKnife(false);
+        PlKnifeInHand(pl, false);
         if (pl->stat.check(cPlayer::F_CROUCH)) {
             pl->r_no_0 = 0;
             pl->r_no_2 = 0;
@@ -142,7 +163,7 @@ void knife_r3_ready10(cPlayer* pl)
 {
     if (MotionCheckCrossFrame(&pl->Motion, 4.0f)) {
         setWepTrans(pl, 0);
-        pl->Body->setKnife(true);
+        PlKnifeInHand(pl, true);
     }
     if (pG->weapon_no == 0xD && pG->weapon_type == 2) {
         if (MotionCheckCrossFrame(&pl->Motion, 10.0f)) {
@@ -424,7 +445,7 @@ void knife_r3_down00(cPlayer* pl)
         pl->m_Work0 = 0;
     }
     if (mot0 == 0) {
-        pl->Body->setKnife(false);
+        PlKnifeInHand(pl, false);
         setWepTrans(pl, 1);
         pl->r_no_0 = 0;
         pl->r_no_1 = 0;
@@ -451,7 +472,7 @@ void knife_r3_down00(cPlayer* pl)
 void knife_r3_down10(cPlayer* pl)
 {
     if (MotionCheckCrossFrame(&pl->Motion, 4.0f)) {
-        pl->Body->setKnife(false);
+        PlKnifeInHand(pl, false);
         setWepTrans(pl, 1);
     }
     if (MotionCheckCrossFrame(&pl->Motion, 15.0f)) {
@@ -471,7 +492,7 @@ void knife_r3_down10(cPlayer* pl)
             m3r.reset(0.0f);
         }
     } else if ((Key.on & 0x10F) || (pl->m_Work0 != 0 && joyKamae() == 0) || (pl->m_Work0 == 0 && joyKamae() != 0)) {
-        pl->Body->setKnife(false);
+        PlKnifeInHand(pl, false);
         setWepTrans(pl, 1);
         if (pG->weapon_no == 0xD && pG->weapon_type == 2) {
             ((cObjLauncher*) pl->Wep->m_pWep)->grip(0);

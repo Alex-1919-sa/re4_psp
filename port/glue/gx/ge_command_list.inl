@@ -413,12 +413,24 @@ static int ge_wait(int qid, const char *where)
     if (forced) {
         ge_force_timeout = ~0u;
     }
+    u32 lost_check = 60000; /* us: far above any frame's end */
     for (;;) {
         int st = qid < 0 ? sceGeDrawSync(1) : sceGeListSync(qid, 1);
         /* 0 done, < 0 no such list: nothing to wait for */
         if (!forced && (st <= 0 || st > 4)) {
             ge_wait_add(where, t0);
             return 0;
+        }
+        if (sceKernelGetSystemTimeLow() - t0 >= lost_check) {
+            const volatile u32 *glue_ge_resend(void), *l = glue_ge_resend(); /* me_worker.cpp */
+            lost_check += 60000;
+            if (l) {
+                static u32 count;
+                if (count++ < 20) {
+                    glue_log("gx: GE interrupt lost (%s, list %d state %d) at frame %u, end %08x: sent again | ge %08x %08x intr %08x mask %08x\n",
+                             where, qid, st, stat_frames, (unsigned)l[1], (unsigned)l[2], (unsigned)l[3], (unsigned)l[4], (unsigned)l[5]);
+                }
+            }
         }
         if (forced || sceKernelGetSystemTimeLow() - t0 >= GE_WAIT_US) {
             if (ge_timeouts++ < 4) {

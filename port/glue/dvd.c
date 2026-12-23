@@ -516,6 +516,10 @@ typedef struct {
     int pak;
 } GeSide;
 #define GE_PAK_KEY 0x3FFFFFFF
+/* bit 31 of a version 4 offset: the entry is in disc/ge_st5.pak (textures of the Separate Ways rooms converted again,
+ * 2026-12-23: ge.pak stays as installed) */
+#define GE_PAK5_KEY 0x3FFFFFFE
+#define GE_PAK5_BIT 0x80000000u
 #define GE_SIDES 1024 /* the disc has about 600 */
 static GeSide ge_side[GE_SIDES];
 static int ge_nside;
@@ -622,17 +626,34 @@ int glue_ge_find(u32 k1, u32 k2, void **out, u32 *size)
             const u32 *r = x + m * 4;
             if (r[0] == k1 && r[1] == k2) {
                 void *b = memalign(16, r[3]);
+                /* models and big pictures leave HEADROOM of the C heap to the small blocks: with it full, menu pictures lost
+                 * their 64-byte palette and were drawn as DXT1 (coloured noise over the save screen and the map) */
+#define HEADROOM (48 * 1024)
+                if (b && r[3] > 1024) {
+                    void *room = malloc(HEADROOM);
+                    if (room) {
+                        free(room);
+                    } else {
+                        free(b);
+                        b = 0;
+                    }
+                }
                 /* the shared entry store of index-only (version 4) sidecars: every entry once */
-                static char pak[320];
+                static char pak[320], pak5[320];
                 if (!pak[0]) {
                     snprintf(pak, sizeof pak, "%s%sge.pak", glue_root, converted_dir);
+                    snprintf(pak5, sizeof pak5, "%s%sge_st5.pak", glue_root, converted_dir);
                 }
+                int in5 = ge_side[s].pak && (r[2] & GE_PAK5_BIT);
+                u32 at = in5 ? r[2] & ~GE_PAK5_BIT : r[2];
                 int done = 0;
                 for (int tries = 0; b && !ge_failed && !done && tries < 3; tries++) { /* a card hiccup: open it again */
-                    SceUID f = ge_side[s].pak ? fd_get(GE_PAK_KEY, pak) : ge_side_fd(s);
-                    done = f >= 0 && sceIoLseek(f, (SceOff)r[2], PSP_SEEK_SET) >= 0 && sceIoRead(f, b, r[3]) == (int)r[3];
+                    SceUID f = in5             ? fd_get(GE_PAK5_KEY, pak5)
+                               : ge_side[s].pak ? fd_get(GE_PAK_KEY, pak)
+                                                : ge_side_fd(s);
+                    done = f >= 0 && sceIoLseek(f, (SceOff)at, PSP_SEEK_SET) >= 0 && sceIoRead(f, b, r[3]) == (int)r[3];
                     if (!done) {
-                        fd_forget(ge_side[s].pak ? GE_PAK_KEY : 0x40000000 + s);
+                        fd_forget(in5 ? GE_PAK5_KEY : ge_side[s].pak ? GE_PAK_KEY : 0x40000000 + s);
                     }
                 }
                 if (!done) {

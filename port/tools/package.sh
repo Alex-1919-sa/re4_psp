@@ -10,7 +10,7 @@ O=${OUT:-build/psp}
 [ -f build/link/stub/EBOOT.PBP ] && [ -f build/link/stub/re4.prx ] || { echo "no build/link/stub/{EBOOT.PBP,re4.prx}: build and link first"; exit 1; }
 P=$O/PSP/GAME/RE4PSP
 rm -rf $O/PSP; mkdir -p $P
-cp build/link/stub/EBOOT.PBP build/link/stub/re4.prx build/{edram4,mefw}.prx $P/   # 4 MB eDRAM (stub loads it), movie decoder (me.c)
+cp build/link/stub/EBOOT.PBP build/link/stub/re4.prx build/{edram4,mefw,p11mem}.prx $P/   # 4 MB eDRAM (stub loads it), movie decoder (me.c)
 echo 1 > $P/title.txt      # the device boots to the title screen (logos, New Game / Load Game); without it: the developer room menu
 D=${DISC:-build/disc_act}
 if [ "$(uname -s)" = Darwin ]; then cp -cR "$D/" $P/disc; else cp -RL --reflink=auto "$D" $P/disc; fi

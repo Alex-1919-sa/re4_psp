@@ -647,7 +647,7 @@ static Em10Func Em10_R1_die_tbl[6] = {
 };
 
 // Damage reaction per weapon id (cEm::dmWep).
-static Em10Func Em10DmSetWep_tbl[46] = {
+static Em10Func Em10DmSetWep_tbl[49] = {
     em10DmSetWep00, em10DmSetWep02, em10DmSetWep02, em10DmSetWep02,
     em10DmSetWep02, em10DmSetWep09, em10DmSetWep09, em10DmSetWep03,
     em10DmSetWep03, em10DmSetWep02, em10DmSetWep02, em10DmSetWep02,
@@ -660,6 +660,7 @@ static Em10Func Em10DmSetWep_tbl[46] = {
     em10DmSetWep00, em10DmSetWep00, em10DmSetWep02, em10DmSetWep02,
     em10DmSetWep02, em10DmSetWep09, em10DmSetWep23, em10DmSetWep02,
     em10DmSetWep09, em10DmSetWep09,
+    em10DmSetWep09, em10DmSetWep09, em10DmSetWep09,   // 0x30: Ada's bowgun (SEPARATE WAYS)
 };
 
 // ---------------------------------------------------------------------------------------------------
@@ -995,7 +996,7 @@ void em10DmCk(cEm10* em)
     if (em->hp <= 0) {
         em10CoreBreak(em, 0);
     }
-    if (em->dmg.m_Wep <= 0x2D) {
+    if (em->dmg.m_Wep <= 0x30) {
         u32 no = em->dmg.m_Wep;
         if ((em->dmg.m_Wep == 9 || em->dmg.m_Wep == 10) && w->Wep_type == 4) {
             no = 5;
@@ -1770,6 +1771,11 @@ static void em10DmSetWep09(cEm10* em)
                 GameAddPoint(LVADD_CRITICALHIT);
             } else {
                 em10BloodSet(em, 0);
+            }
+            if (pG->room_id == 0x513 && em->dmg.m_Wep == 0xD && w->Wep_type != 4 && em->type != 0xA && em->type != 0xD &&
+                em->set != 0x39 && em->type != 0x1A && em->type != 2) {
+                em->setRno(3, 5, 0, 1);
+                return;
             }
             em->setRno(2, 4, 0, 0);
             return;
@@ -2591,7 +2597,27 @@ void cEm10::move()
             }
             atari.m_flag = atFlags;
             moved = VEC_DISTXZ(&pos, &pos_old);
-            if (moved < dist * 0.5f) {
+            // PSP port: a half frame runs into the wall and the next one is pushed back by both steps, so a Ganado at a ledge
+            // more than 12 m away never counted as blocked: no jump down, no climb, he ran on the spot (user, 2026-12-23).
+            // The two frames are judged together, from where the first one began.
+            static struct {
+                cEm10* em;
+                Vec from;
+                f32 dist;
+            } halfStep[64];
+            u32 slot = (((u32) this - (u32) EmMgr.pArray) / EmMgr.size) & 63;
+            int judge = !half;
+            if (half) {
+                halfStep[slot].em = this;
+                halfStep[slot].from = pos_old;
+                halfStep[slot].dist = dist;
+            } else if (halfStep[slot].em == this) {
+                moved = VEC_DISTXZ(&pos, &halfStep[slot].from);
+                dist += halfStep[slot].dist;
+                halfStep[slot].em = NULL;
+            }
+            if (!judge) {
+            } else if (moved < dist * 0.5f) {
                 w->HoseiCnt++;
             } else {
                 if (w->HoseiCnt > 60) {
@@ -2666,6 +2692,8 @@ void cEm10::move()
                 w->Csaw_se_wait = 60;
                 w->Csaw_se_id = SndCall(6, 0x4D, &pos, 0, 0, this);
             }
+        } else {
+            w->Csaw_se_wait = 60;   // PSP port: a running saw is never without its engine sound
         }
     } else if (w->Csaw_se_id) {
         SndStop(w->Csaw_se_id, 0);
@@ -4965,6 +4993,7 @@ static void em10_R1_R11DAppear1(cEm10* em)
         em->r_no_2++;
     case 3:
         MotionMove(em, 0);
+        w->Route_h = 2000.0f;   // PS2 em20 0xb274: the drop is always allowed here
         if (!em10JumpDownCk(em)) {
             em10ClimbOverCk(em);
         }
@@ -5614,7 +5643,7 @@ static void em10_R1_R100Cliff(cEm10* em)
                 if (e->id <= 0xF) {
                     continue;
                 }
-                if (e->id > 0x20) {
+                if (e->id > 0x20 && !EM_ID_SW(e->id)) {
                     continue;
                 }
                 if (e->hp <= 0) {
@@ -8607,12 +8636,17 @@ static void em10_R1_Jump(cEm10* em)
 
     switch (em->r_no_2) {
     case 0:
-        MotionSetCore(em, &em->Motion, PL_ARC_PTR(em->subArc, 0x8C), PL_ARC_PTR(em->subArc, 0x8D), 10, 0, 0);
+        if (w->R513_jump == 1 && (pG->room_id == 0x513 || pG->room_id == 0x532)) {
+            MotionSetCore(em, &em->Motion, ROOM_ARC_PTR(pG->pRoom, 48), PL_ARC_PTR(em->subArc, 0x8D), 10, 0, 0);
+            v.z = 3000.0f;
+        } else {
+            MotionSetCore(em, &em->Motion, PL_ARC_PTR(em->subArc, 0x8C), PL_ARC_PTR(em->subArc, 0x8D), 10, 0, 0);
+            v.z = 4000.0f;
+        }
         PSMTXRotRad(mat, 'y', em->ang.y);
         TransMatrix(mat, &em->pos);
         v.x = 0.0f;
         v.y = 0.0f;
-        v.z = 4000.0f;
         PSMTXMultVec(mat, &v, &v);
         fl = SatMgr.getFloor(&v, 0, 600.0f, 100000.0f, 0);
         w->TmpF = fl - em->pos.y;
@@ -10939,6 +10973,15 @@ static void em10_R1_CSawWalkAtk(cEm10* em)
         }
         if (em->Motion.Seq_old.Free & 0x20) {
             SndCall(8, 0x3D, &em->pos, em->id, 0, em);
+#if RE4_PSP
+            // PSP port: PS2 only (em20.rel 0x1da10): the double saw of r404 revs at the swings of motion frames 3 and 46
+            if (pG->room_id == 0x404) {
+                int f = em->Motion.Seq_old.Frame >> 6;
+                if (f == 3 || f == 46) {
+                    SndCall(6, 0x50, &em->pos, em->id, 0, em);
+                }
+            }
+#endif
         }
         if (em->Motion.Seq_old.Free & 1) {
             Mtx* m;
@@ -16791,7 +16834,7 @@ int em10GetGoSub(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -16823,6 +16866,9 @@ int em10RouteTargetSet(cEm10* em)
         return 0;
     }
     if (w->Be_flg & 0x8000) {
+        return 0;
+    }
+    if (pG->room_id == 0x510) {
         return 0;
     }
     if (w->Be_flg & 0x04000000) {
@@ -19771,7 +19817,8 @@ int em10VLadderClimbCk(cEm10* em)
     f32 ang;
     u32 i;
 
-    if ((pG->stage_no == 1 && pG->room_no == 1) || (pG->stage_no == 1 && pG->room_no == 0x11) || (pG->stage_no == 4 && pG->room_no == 0)) {
+    if ((pG->stage_no == 1 && pG->room_no == 1) || (pG->stage_no == 1 && pG->room_no == 0x11) || (pG->stage_no == 4 && pG->room_no == 0) ||
+        pG->room_id == 0x500 || pG->room_id == 0x504) {
         return 0;
     }
     switch (em->id) {
@@ -19823,7 +19870,7 @@ int em10VLadderClimbCk(cEm10* em)
         if (o->id <= 0xF) {
             continue;
         }
-        if (o->id > 0x20) {
+        if (o->id > 0x20 && !EM_ID_SW(o->id)) {
             continue;
         }
         if (o->hp <= 0) {
@@ -19995,7 +20042,7 @@ int em10JumpDownCk(cEm10* em)
             return 1;
         }
     }
-    if (w->Route_h < 600.0f) {
+    if (w->Route_h < 300.0f) {   // PS2 em20 0x36f8c: 300 (GameCube 600)
         return 0;
     }
     r = em10JumpDownCk2(em);
@@ -20020,6 +20067,49 @@ int em10JumpDownCk(cEm10* em)
 
 // Gap-jump decision: the bulldozer ride (em10BullJumpCk) or a scenario jump wall (flag 0x80000) with
 // a floor behind -> Jump (0x44). 1 when a routine was set.
+// SEPARATE WAYS, the battleship (r513, r532): a gap is jumped only at the known places, chosen by the z band
+// the Ganado stands in, its facing and the drop 3 m ahead; Jump then plays the room's own motion.
+static int em10JumpCkR513(cEm10* em, f32 ang)
+{
+    FREE_EM10* w = EM10_WK(em);
+    f32 z = em->pos.z;
+
+    w->R513_jump = 0;
+    if (em->pos.y < -7000.0f && z > -14000.0f) {
+        return 0;
+    }
+    if (z >= -22000.0f) {
+        Mtx m;
+        Vec v = { 0.0f, 0.0f, 3000.0f };
+        f32 dy;
+        f32 a = fabsf(em->ang.y);
+        int ok;
+
+        PSMTXRotRad(m, 'y', ang);
+        TransMatrix(m, &em->pos);
+        PSMTXMultVec(m, &v, &v);
+        dy = em->pos.y - SatMgr.getFloor(&v, 0, 3500.0f, 3500.0f, 0);
+        if (z >= -13500.0f) {
+            if (z <= -7000.0f) {
+                ok = a <= 0.8f && dy >= 1300.0f && dy <= 2800.0f && fabsf(em->pos.y - pPL->pos.y) <= 4000.0f;
+            } else {
+                ok = a >= 2.74f && a <= 3.1415927f && dy >= -2000.0f && dy <= -500.0f;
+            }
+        } else if (z >= -20000.0f) {
+            ok = a >= 2.34f && a <= 3.1415927f && dy >= -500.0f && dy <= 2000.0f;
+        } else {
+            ok = a <= 0.4f && dy >= 700.0f && dy <= 2000.0f;
+        }
+        if (!ok) {
+            return 0;
+        }
+        w->R513_jump = 1;
+    }
+    em->ang.y = ang;
+    em->setRno(1, 0x44, 0, 0);
+    return 1;
+}
+
 int em10JumpCk(cEm10* em)
 {
     FREE_EM10* w = EM10_WK(em);
@@ -20033,13 +20123,19 @@ int em10JumpCk(cEm10* em)
     if (em10BullJumpCk(em)) {
         return 1;
     }
-    if (w->HoseiCnt % 15 != 7) {
+    int r513 = pG->room_id == 0x513 || pG->room_id == 0x532;
+
+    if (!r513 && w->HoseiCnt % 15 != 7) {
         return 0;
     }
     a.x = 0.0f;
     a.y = 500.0f;
     a.z = 0.0f;
-    if (w->pShield) {
+    if (r513) {
+        b.x = 0.0f;
+        b.y = 500.0f;
+        b.z = 1200.0f;
+    } else if (w->pShield) {
         b.x = 0.0f;
         b.y = 500.0f;
         b.z = 700.0f;
@@ -20050,10 +20146,13 @@ int em10JumpCk(cEm10* em)
     }
     PSMTXMultVec(em->mat, &a, &a);
     PSMTXMultVec(em->mat, &b, &b);
-    if (!(SatMgr.hitCheck(&a, &b, 0, &n, 0, 0) & 0x80000)) {
+    if (!(SatMgr.hitCheck(&a, &b, 0, &n, r513 ? 0x2000 : 0, 0) & 0x80000)) {
         return 0;
     }
     ang = atan2f(-n.x, -n.z);
+    if (r513) {
+        return em10JumpCkR513(em, ang);
+    }
     PSMTXRotRad(m, 'y', ang);
     TransMatrix(m, &em->pos);
     a.x = 0.0f;
@@ -21214,6 +21313,13 @@ void em10NeckMove(cEm10* em)
     }
     p = em->getPartsPtr(3);
     p->motParts.flags |= 0x40000000;
+#if RE4_PSP
+    // a NaN would stay for ever (0.9 of the old value is kept) and take the head away
+    if ((*(u32*) &w->Neck_dir_x & 0x7F800000) == 0x7F800000 || (*(u32*) &w->Neck_dir_y & 0x7F800000) == 0x7F800000) {
+        w->Neck_dir_x = 0.0f;
+        w->Neck_dir_y = 0.0f;
+    }
+#endif
     p->inv_offset.x = w->Neck_dir_x;
     p->inv_offset.y = w->Neck_dir_y;
     p->inv_offset.z = 0.0f;
@@ -21480,7 +21586,7 @@ int em10SomebodyFindNowCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -21537,7 +21643,7 @@ int em10SomebodyDamageNowCk(cEm10* em)
         list_n = 0;
         for (i = 0; i < list_total; i++) {
             cEm* e = EmMgr.fastAt(i);
-            if (e->id > 0xF && e->id <= 0x20) {
+            if (EM_ID_GANADO(e->id)) {
                 if (list_n == 256) {
                     list_n = 0xFFFFFFFFu;
                     break;
@@ -21557,7 +21663,7 @@ int em10SomebodyDamageNowCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e == em) {
@@ -21611,7 +21717,7 @@ int em10SomebodyNearCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -21649,7 +21755,7 @@ void em10FindNotify(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -22560,7 +22666,7 @@ void em10SetWalkMotion(cEm10* em, int a)
     if (CheckInWater(em, 0)) {
         v = 1;
     }
-    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) || SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
         if (v == 2) {
             v = 1;
         }
@@ -22677,7 +22783,7 @@ void em10SetDashMotion(cEm10* em)
     if (CheckInWater(em, 0)) {
         v = 1;
     }
-    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) || SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
         if (v == 2) {
             v = 1;
         }
@@ -22871,7 +22977,7 @@ int em10DashCk(cEm10* em)
         if (o->id <= 0xF) {
             continue;
         }
-        if (o->id > 0x20) {
+        if (o->id > 0x20 && !EM_ID_SW(o->id)) {
             continue;
         }
         if (o->hp <= 0) {
@@ -22943,7 +23049,7 @@ int em10StayCk(cEm10* em)
         return 1;
     }
     if (((pG->stage_no == 1 && pG->room_no == 1) || (pG->stage_no == 1 && pG->room_no == 0x11) ||
-         (pG->stage_no == 4 && pG->room_no == 0)) &&
+         (pG->stage_no == 4 && pG->room_no == 0) || pG->room_id == 0x500 || pG->room_id == 0x504) &&
         pPL->pos.y > 6000.0f && em->l_pl < 144000000.0f) {
         if (em->l_pl < 36000000.0f) {
             Vec tbl[4] = {
@@ -22984,7 +23090,7 @@ int em10StayCk(cEm10* em)
     n = 0;
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* e = EmMgr.fastAt(i);
-        if (e->isAlive() && e->id > 0xF && e->id <= 0x20 && e->hp > 0 && e != em &&
+        if (e->isAlive() && EM_ID_GANADO(e->id) && e->hp > 0 && e != em &&
             e->checkStatus(EM_STATUS_ACTIVE) && EM10_WK(e)->L_pl_route < w->L_pl_route) {
             n++;
         }
@@ -23043,7 +23149,7 @@ int em10GoSubStayCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -23649,7 +23755,7 @@ void em10DragonFireCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (!e->checkStatus(EM_STATUS_ACTIVE)) {
@@ -24782,7 +24888,7 @@ void em10ActEvtSetTrade(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e == em) {
@@ -25032,6 +25138,9 @@ int em10RoofDmCk(cEm10* em)
     default:
         break;
     }
+    if (pG->room_id == 0x51B || (pG->room_id == 0x502 && (em->flag & 0x10000000))) {
+        return 0;
+    }
     if (w->Wep_type == 4) {
         u8 r = Rnd() % 3;
         if (r != 0) {
@@ -25197,7 +25306,7 @@ int em10DootAtkCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -25247,7 +25356,7 @@ int em10ThrowNearCk(cEm10* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -25931,7 +26040,7 @@ int em10SetDmVal(cEm10* em)
         far = 1;
     }
     dmg = 100;
-    if (em->dmg.m_Wep <= 0x2D) {
+    if (em->dmg.m_Wep <= 0x30) {
         dmg = GetWepDmVal(em, em->dmg.m_Wep, far);
     }
     if (w->Ganado == 1) {
@@ -26445,7 +26554,7 @@ int em10GotoPosCk(cEm10* em)
             if (o->id <= 0xF) {
                 continue;
             }
-            if (o->id > 0x20) {
+            if (o->id > 0x20 && !EM_ID_SW(o->id)) {
                 continue;
             }
             if (o->hp <= 0) {

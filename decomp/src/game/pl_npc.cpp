@@ -2820,7 +2820,7 @@ void cSubChar::analyze()
             if (em == pPL) {
                 continue;
             }
-            if (em->id > 0x3F) {
+            if (em->id > 0x3F && !EM_ID_SW(em->id)) {
                 continue;
             }
             if (em->checkStatus(EM_STATUS_ASHLEY_NO_HELP)) {

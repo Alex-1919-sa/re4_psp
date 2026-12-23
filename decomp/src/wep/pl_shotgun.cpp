@@ -445,6 +445,9 @@ static void wep07_r3_fire10(cPlayer* pl)
         endFrame = 0x28;
         break;
     }
+    if (pG->pl_type == 2) {   // PSP port: Ada's shot motion (wep48) has 38 frames: at 0x28 she never left the fire state (PS2)
+        endFrame = 0x25;
+    }
     if (pl->Motion.Seq_frame >= 10.0f && joyKamae()) {
         PlWepLockCtrl(pl);
     }

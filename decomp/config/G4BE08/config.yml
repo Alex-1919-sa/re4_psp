@@ -86,6 +86,10 @@ modules:
   name: st4_0
   splits: config/G4BE08/modules/st4_0/splits.txt
   symbols: config/G4BE08/modules/st4_0/symbols.txt
+- object: files/Rel/st5_0.rel
+  name: st5_0
+  splits: config/G4BE08/modules/st5_0/splits.txt
+  symbols: config/G4BE08/modules/st5_0/symbols.txt
 - object: files/Rel/t_camera.rel
   name: t_camera
   splits: config/G4BE08/modules/t_camera/splits.txt
@@ -474,6 +478,42 @@ modules:
   name: wep45
   splits: config/G4BE08/modules/wep45/splits.txt
   symbols: config/G4BE08/modules/wep45/symbols.txt
+- object: files/em/em42.rel
+  name: em42
+  splits: config/G4BE08/modules/em42/splits.txt
+  symbols: config/G4BE08/modules/em42/symbols.txt
+- object: files/em/em43.rel
+  name: em43
+  splits: config/G4BE08/modules/em43/splits.txt
+  symbols: config/G4BE08/modules/em43/symbols.txt
+- object: files/em/em44.rel
+  name: em44
+  splits: config/G4BE08/modules/em44/splits.txt
+  symbols: config/G4BE08/modules/em44/symbols.txt
+- object: files/em/em3f.rel
+  name: em3f
+  splits: config/G4BE08/modules/em3f/splits.txt
+  symbols: config/G4BE08/modules/em3f/symbols.txt
+- object: files/em/em4e.rel
+  name: em4e
+  splits: config/G4BE08/modules/em4e/splits.txt
+  symbols: config/G4BE08/modules/em4e/symbols.txt
+- object: files/em/wep48.rel
+  name: wep48
+  splits: config/G4BE08/modules/wep48/splits.txt
+  symbols: config/G4BE08/modules/wep48/symbols.txt
+- object: files/em/wep49.rel
+  name: wep49
+  splits: config/G4BE08/modules/wep49/splits.txt
+  symbols: config/G4BE08/modules/wep49/symbols.txt
+- object: files/em/wep50.rel
+  name: wep50
+  splits: config/G4BE08/modules/wep50/splits.txt
+  symbols: config/G4BE08/modules/wep50/symbols.txt
+- object: files/em/wep54.rel
+  name: wep54
+  splits: config/G4BE08/modules/wep54/splits.txt
+  symbols: config/G4BE08/modules/wep54/symbols.txt
 - object: files/em/wep47.rel
   name: wep47
   splits: config/G4BE08/modules/wep47/splits.txt

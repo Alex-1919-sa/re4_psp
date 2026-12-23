@@ -270,6 +270,9 @@ static int run_mefw(int op)
     if (!mefw.done) {
         return -1; /* its thread may still run: the module stays */
     }
+    if (op == MEFW_LEAVE) {
+        return mefw.result; /* the program ends: nothing to unload */
+    }
     sceKernelDelayThread(1000);
     sceKernelStopModule(m, 0, 0, &start, 0);
     sceKernelUnloadModule(m);
@@ -318,7 +321,13 @@ static void take_me_back(void)
     if (had < 0 || me_mode != 2 || !me_worker) {
         return; /* never left us, or lost: the CPU paths stay */
     }
+    /* a console froze here or right after it: r120s99 skipped after 24 pictures, last log line "mov: closed" (user,
+     * 2026-12-23). The firmware's decoder has just ended: let it settle, and keep every step in the log */
+    glue_log("me: taking the ME back\n");
+    glue_log_flush();
+    sceKernelDelayThread(60000);
     run_mefw(MEFW_GAME);
+    glue_log_flush();
     ctl.quit = 0;
     ctl.quit_ack = 0;
     ctl.rd = harvested_jobs = ctl.wr;
@@ -341,6 +350,7 @@ static void take_me_back(void)
     }
     glue_log("me: worker back: %s, %u us\n", me_mode == 1 ? "yes" : "NO, jobs stay on the CPU",
              (unsigned)(sceKernelGetSystemTimeLow() - t0));
+    glue_log_flush();
 }
 
 void me_init(void)
@@ -608,8 +618,52 @@ void me_mix(const MeMixJob *j)
 
 void me_use_published_clip_inputs(void) { clip_inputs_published = 1; }
 
+/* HOME -> Exit, the same in every mode of the game. me_exit alone froze a PSP-2000 after the last log line: the firmware still had the
+ * worker library's sleep handler, whose code is in the memory of the program that ends. Starting the firmware's ME program again, as for
+ * a movie, froze it too, not every time: the log ended right after "mefw op 1" (user, 2026-12-23, r405). Now the game thread stops
+ * between two frames with the GE done, and the ME stays in reset with the firmware's own handler back (MEFW_LEAVE). */
+static volatile int exit_wanted, exit_parked;
+static void exit_park(void)
+{
+    u32 t0 = sceKernelGetSystemTimeLow();
+    while (sceGeDrawSync(1) > 0 && sceKernelGetSystemTimeLow() - t0 < 200000) {
+        sceKernelDelayThread(500);
+    }
+    exit_parked = 1;
+    for (;;) {
+        sceKernelSleepThread();
+    }
+}
+/* the exit callback (psp_main.c) */
+void me_leave(void)
+{
+    if (is_emulator() || !me_worker) {
+        me_exit();
+        return;
+    }
+    exit_wanted = 1;
+    for (int i = 0; i < 2000 && !exit_parked; i++) {
+        sceKernelDelayThread(1000);
+    }
+    glue_log("me: exit: game %s, ME %s\n", exit_parked ? "stands" : "gave no frame (a load, a movie, a hang)",
+             firmware_state > 0 ? "with the firmware" : "with the worker");
+    glue_log_flush();
+    if (firmware_state > 0) {
+        return; /* a movie: the firmware has it already */
+    }
+    snd_mix_on_me(0);
+    me_exit();
+    glue_log_flush();
+    if (run_mefw(MEFW_LEAVE) < 0) {
+        glue_log("me: exit: the helper mefw.prx is old or failed\n");
+    }
+}
+
 void me_list_begin(int list)
 {
+    if (exit_wanted) {
+        exit_park();
+    }
     if (want_firmware && !firmware_state) {
         if (!is_emulator()) {
             give_me_away();

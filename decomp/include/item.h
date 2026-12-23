@@ -112,6 +112,7 @@ public:
     void clear();
     int set_game(int trial_flag);
     int set_ada(int no);
+    void set_separate();   // Separate Ways
     int set_char(int no);
     int set_stage1(int no);
     int set_stage2(int no);

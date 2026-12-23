@@ -511,7 +511,7 @@ static void character_shadow_pass(void)
     u32 tgt = RE4_FB_END; /* EFFECT_MAP_BYTES */
     int first = !csh_map_drawn;
     if (first) {
-        int n = (int)(csh_map->size / CSH_TEXEL);
+        int n = (int)(csh_map->size / CSH_TEXEL + 0.5f);
         csh_map_drawn = (n < 64 ? 64 : n > CSH_MAP ? CSH_MAP : n) & ~1;
         csh_draw_map(csh_map, tgt, csh_map_drawn, seen);
     }

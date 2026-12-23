@@ -152,7 +152,7 @@ struct FREE_EM10 {
     u8 Atk_no_wait;              // 0x696 (0xA76)  SideStep / SitDown: no attack while set (PS2 Atk_no_wait)
     u8 Atk_ck;              // 0x697 (0xA77)  attack connected (em10AtkCk) (PS2 Atk_ck)
     u8 Atk_ck2;              // 0x698 (0xA78)  em10TorchFrameAtkCkSub (PS2 Atk_ck2)
-    u8 pad_699;
+    u8 R513_jump;            // 0x699 (0xA79)  SEPARATE WAYS r513: Jump with the room motion
     u8 Walk_type;              // 0x69A (0xA7A)  EM10_WALK_MOT switch (PS2 Walk_type)
     u8 DownCnt;              // 0x69B (0xA7B)  Rnd % 5 + 5 at init (PS2 DownCnt)
     u8 EffKindIdCsaw;              // 0x69C (0xA7C)  0x2C: weapon / chainsaw effects (PS2 EffKindIdCsaw)

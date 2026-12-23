@@ -23,6 +23,7 @@
 #include "pl_sub.h"
 #include "pl_wep.h"
 #include "global.h"
+#include "room_data.h"
 #include "math_sub.h"
 #include "db_log.h"
 #include "motion.h"
@@ -74,7 +75,7 @@ static inline void emDoorMatUpdate(cEmDoor* em)
 // pG->Key_flg bit of key `no`.
 static inline u32 emDoorKeyCk(u32 no)
 {
-    u32* tbl = pG->Key_flg;
+    u32* tbl = KeyFlgTbl();
 
     return tbl[no >> 5] & (0x80000000 >> (no & 0x1F));
 }
@@ -1811,7 +1812,7 @@ void emDoor_R1_Break(cEmDoor* pEm)
             *flg |= 1;
         }
         if (w->Key_flag != KYF_MAX) {
-            u32* tbl = pG->Key_flg;
+            u32* tbl = KeyFlgTbl();
 
             FlagOn(tbl, (u32) w->Key_flag);
         }

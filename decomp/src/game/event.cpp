@@ -215,10 +215,37 @@ void re4_mov_close(void);
 }
 static Event* evt_movie;
 static int evt_movie_start;   // event frame of the movie's first picture
+static char evt_file[0x20];   // the file EvtReadExec loaded last
 
 int EvtMovieOn()
 {
     return evt_movie != 0;
+}
+
+// Separate Ways: a chapter begins with its movies and the page of the chapter (a sub screen). The room came into view between
+// them, for a moment and with the fade in of a skipped event (user, 2026-12-23): from the end of a movie the screen stays
+// black, in the fade nobody else uses, until the next movie or the sub screen (sscrn.cpp SubScreenExec, EvtBlackEnd).
+static int evt_black;        // the room asked for it (EvtBlackBegin)
+static int evt_black_left;   // frames until it ends by itself, if no sub screen comes
+
+void EvtBlackBegin()
+{
+    evt_black = 1;
+}
+
+void EvtBlackEnd()
+{
+    if (evt_black_left > 0) {
+        FadeKill(FADE_NO_ERROR);
+    }
+    evt_black = evt_black_left = 0;
+}
+
+void EvtBlackMove()   // main.cpp, each frame
+{
+    if (evt_black_left > 0 && --evt_black_left == 0) {
+        EvtBlackEnd();
+    }
 }
 
 static void EvtMovieClose()
@@ -226,15 +253,30 @@ static void EvtMovieClose()
     if (evt_movie != 0) {
         evt_movie = 0;
         re4_mov_close();
+        if (evt_black) {
+            FadeSetW(FADE_NO_ERROR, 0, 0, 0);
+            evt_black_left = 300;
+        }
     }
 }
 
 static void EvtMovieOpen(Event* e)
 {
+    const char* name = e->Name;
+
     EvtMovieClose();
-    if (re4_mov_exists(e->Name) && re4_mov_open(e->Name)) {   // "event/evd/r300s00.evd": mov.c takes the base name
+    // Separate Ways: the events of stage 5 are called r6xx inside (r503s00.evd is r61fs00, r508s00c.evd is r608s00), the
+    // movies have the names of the files. The "c" files begin with a skip to their cut: their movie starts from there.
+    if (strncmp(name, "event/evd/r6", 12) == 0 && evt_file[0] != 0) {
+        name = evt_file;
+    }
+    if (re4_mov_exists(name) && re4_mov_open(name)) {   // "event/evd/r300s00.evd": mov.c takes the base name
         evt_movie = e;
-        evt_movie_start = 0;
+        evt_movie_start = name == evt_file ? e->NowTotalFrame : 0;
+        if (evt_black_left > 0) {
+            FadeKill(FADE_NO_ERROR);
+            evt_black_left = 0;
+        }
     }
 }
 
@@ -1019,6 +1061,9 @@ int Event::ExePacket_SetParts(Event* pEvt)
         switch (pG->pl_costume) {
         case 1:
         case 2:
+#if RE4_PSP
+        case 3:   // the uniform in Professional (pl_sub.cpp PlSetCostume)
+#endif
             if (strcmp(pac->parts.name, "ev000e") == 0 || strcmp(pac->parts.name, "ev001e") == 0) {
                 return pEvt->ExePacket_SetPartsSub(pac->parts.name, "em/pl00/pl000e.bin", "em/pl00/pl000a.tpl", pac->parts.oya);
             }
@@ -1115,6 +1160,9 @@ int Event::ExePacket_SetMdt(Event* pEvt)
         return 1;
     }
     MesData.registData(1, (u8*) dat);
+#if RE4_PSP
+    MesItalian((u8*) dat);
+#endif
     pEvt->FlgOnStatus(EvtStfSetMdt);
     return 1;
 }
@@ -1946,7 +1994,12 @@ void Event::MesSet(int noMes, int timer, int px, int py)
 {
     int i;
 
+#if RE4_PSP
+    // English (1): only what the Italian block really has
+    if (pSys->language != 1 || (FlgCkStatus(EvtStfSetMdt) && (noMes == -1 || MesItalianText(MesData.m_Data[1], noMes) != NULL))) {
+#else
     if (pSys->language != 1) {
+#endif
         DpfFlagOff(pG, DPF_MESSAGE);
         if (noMes == -1) {
             cMes.WaitEnd(0);
@@ -2264,7 +2317,7 @@ int EventMgr::Run()
                 continue;
             }
             if (!e->FlgCkStatus(EvtStfEvtCancelFalse) && !e->FlgCkStatus(EvtStfEvtCancelOn) && !e->FlgCkStatus(EvtStfEventEnd)
-                && !e->FlgCkStatus(EvtStfDiedemoSet) && ((Key.trg & 0x20000000) || e->FlgCkStatus(EvtStfEvtCancelSet))) {
+                && !e->FlgCkStatus(EvtStfDiedemoSet) && ((Key.trg & 0x20000000) || (SysFlagChk(pG, SYS_MOVIE_BROWSER) && (Key.trg & KEY_B)) || e->FlgCkStatus(EvtStfEvtCancelSet))) {
                 e->RunEvtCancel();
             }
         }
@@ -2518,6 +2571,9 @@ int EventMgr::EvtReadExec(char* pNameEvt, int emId, u32 evtReadFlag)
         SceSleep(2);
     }
     if (EvtReadMram(pNameEvt, emId, &addr, 0, 0)) {
+#if RE4_PSP
+        strncpy(evt_file, pNameEvt, sizeof(evt_file) - 1);
+#endif
         if (EvtMgr.SetEvt((void*) addr, &evt)) {
             if (evtReadFlag & EvtReadFlagDiedemo) {
                 evt->FlgOnStatus(EvtStfEndSleepOrder);

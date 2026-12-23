@@ -170,6 +170,17 @@ void R402Main()
         r402_work->timer = 1;
         em_destroy();
     }
+    if (!StaFlagChk(pG, STA_EVENT)) {   // PSP port: makes room for an enemy near the player
+        if (cEm* far = MercFarEnemy()) {
+            for (int i = 0; i < 0x70; i++) {
+                if (r402_work->em[i].isAlive() == 1 && r402_work->em[i].getPtr() == far) {
+                    ((cEmGanado*) far)->setLost();
+                    r402_work->em[i].destroy();
+                    break;
+                }
+            }
+        }
+    }
 }
 
 // The ladder motions of the Ada game (her own climb set from the etc archive).
@@ -554,8 +565,8 @@ static void em_destroy()
 // Respawning slot: sets list entry `list` into slot `no` while fewer than `max` were set; 1 when set.
 int R402EmSetSubMugen(int no, int list, int* cnt, int max, int findPl)
 {
-    if (*cnt < max) {
-        if (r402_work->em[no].isAlive() == 0) {
+    if (*cnt < max || RE4_PSP) {   // PSP port (user 2026-12-23): the refills never run out, only the number alive limits them
+        if (r402_work->em[no].isAlive() == 0 && R402CalcActiveEmWarp() <= 9) {
             R402EmSetSub(no, list, findPl);
             (*cnt)++;
             return 1;
@@ -606,6 +617,9 @@ static void R402EmSetMain()
     for (;;) {
         n = R402CalcActiveEmWarp();
         SceDebugDisp("LiveNum:[%d]", n);
+        if (n > 5 && n <= 8) {
+            n = 5;   // PSP port: every zone refills up to 10 alive (R402EmSetSubMugen), not only below 5..8
+        }
         if (n <= 8) {
             if (!(pG->Room_flg[1] & 0x20000)) {
                 if (r402_work->em[0x27].isActive() == 0 && r402_work->em[0x28].isActive() == 0) {
@@ -787,7 +801,7 @@ static void R402EmSetMain()
             }
         }
         if (pG->Room_flg[2] & 0x4000000) {
-            if (n <= 6) {
+            if (n <= 10) {   // PSP port: PS2 lets the Garradors out with 8 alive; with 6 they stayed in
                 if (!(pG->Room_flg[0] & 0x200)) {
                     if (MercSysWk.kill > 19) {
                         if (r402_work->em[0x38].isActive() != 1 || !(pG->Room_flg[1] & 0x10000)) {

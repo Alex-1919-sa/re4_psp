@@ -8,6 +8,7 @@
 #include "esp.h"
 #include "espgen.h"
 #include "obj.h"
+#include "obj04.h"
 #include "scroll.h"
 #include "rnd.h"
 #include "main_sub.h"
@@ -1336,7 +1337,37 @@ int EspSeqSet(cEspSeqTbl* pSeq, cEffectCore* pCore, u32* pRand_seed, cModel* pMo
     cParts* parts;
 
     if ((u8) (pSeq->Id + 4) <= 3) {
-        EfmSeqSet(pSeq, pCore, pRand_seed, pMod, *pMat, 0, 0.0f, pOffset);
+        cObj* efm = EfmSeqSet(pSeq, pCore, pRand_seed, pMod, *pMat, 0, 0.0f, pOffset);
+#if RE4_PSP
+        // The colour control reached the sprites only: the hourglasses' light columns (effect models) kept their own colour,
+        // red in r403's sunset (user, 2026-12-23).
+        if (pSct && efm && pSeq->Id == 0xFF) {
+            OBJ04_FREE* w = EFM04_WK((cObj04*) efm);
+            if (pSct->OverWrite_flg & 4) {
+                w->Col_start_r = pSct->Col_start_r;
+                w->Col_start_g = pSct->Col_start_g;
+                w->Col_start_b = pSct->Col_start_b;
+                w->Col_start_a = pSct->Col_start_a;
+            }
+            if (pSct->Mul_flg & 4) {
+                w->Col_start_r = w->Col_start_r * pSct->Col_start_r / 255;
+                w->Col_start_g = w->Col_start_g * pSct->Col_start_g / 255;
+                w->Col_start_b = w->Col_start_b * pSct->Col_start_b / 255;
+                w->Col_start_a = w->Col_start_a * pSct->Col_start_a / 255;
+            }
+            if (pG->room_id == 0x403) {
+                // the column takes the room's lights, red in r403's evening: their strength without the tint, as in the
+                // other levels (trans_lit.cpp natLightColumn knows this value; user, 2026-12-23)
+                efm->SetAddAmb(0, 0, 1);
+            }
+            if ((pSct->OverWrite_flg | pSct->Mul_flg) & 4) {
+                w->Col_r = (f32) w->Col_start_r;
+                w->Col_g = (f32) w->Col_start_g;
+                w->Col_b = (f32) w->Col_start_b;
+                w->Col_a = (f32) w->Col_start_a;
+            }
+        }
+#endif
         *ppEsp = EspGetDmyPtr();
         return 1;
     }

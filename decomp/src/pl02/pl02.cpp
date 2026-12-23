@@ -7,6 +7,8 @@
 #include "pendulum.h"
 #include "db_log.h"
 #include "esp.h"
+#include "sce.h"
+#include "pl_cloth.h"
 #include <dolphin/os.h>
 
 
@@ -144,11 +146,19 @@ cPlAda::cPlAda()
     weaponInit();
     init1();
     setMotion();
+    // PSP port: the grappling hook, in every Ada archive of the PS2 disc
+    arc = pG->pPlayer;
+    WireSetMod(PL_ARC_PTR(arc, 141), PL_ARC_PTR(arc, 142));
+    WireSetMot(0, PL_ARC_PTR(arc, 147), PL_ARC_PTR(arc, 143), PL_ARC_PTR(arc, 148), PL_ARC_PTR(arc, 144),
+               PL_ARC_PTR(arc, 149), PL_ARC_PTR(arc, 145), PL_ARC_PTR(arc, 150), PL_ARC_PTR(arc, 146));
+    WireSetMotInit();
     arc = pG->pPlayer;
     EspDataLoad((u32) PL_ARC_PTR(arc, 0x1A), EFF_PL00, 0);
     startUp();
     if (pG->pl_costume == 1) {
         EstSet(this, -1, 0, 0, EFF_CORE, 0x59, 0x800, ESP_CORE_KIND_NONE, 0, 0);
+    } else if (pG->room_id == 0x508 || pG->room_id == 0x509 || pG->room_id == 0x50B) {   // PSP port: Separate Ways
+        EstSet(this, -1, 0, 0, EFF_PL00, 11, 0x800, ESP_CORE_KIND_NONE, 0, 0);
     }
     pFsdTbl = pl_fs_tbl;
 }
@@ -213,6 +223,14 @@ void cPlAda::setModel()
     }
     info->be_flag |= 0x40;
     addModel(info);
+    if (pG->pl_costume == 3) {   // PSP port: the Separate Ways dress has the knife on the leg (PS2: every costume)
+        Body->m_pHair = info;
+        info = ModInfoMgr.create(PL_ARC(14), PL_ARC(5));
+        if (VALID_PTR(info)) {
+            addModel(info);
+            Body->m_pKnife = info;
+        }
+    }
     TevScaleGroup = 1;
     setFace(0);
     setRightHand(0);
@@ -246,11 +264,14 @@ void cPlAda::setRightHand(int no)
     case 1:
         data = Body->pWepHand;
         break;
+    case 11:   // PSP port (PS2)
+        data = PL_ARC(25);
+        break;
     default:
         data = (void*) no;
         break;
     }
-    if ((info = ModInfoMgr.create(data, PL_ARC(5))) != 0) {
+    if ((info = ModInfoMgr.create(data, PL_ARC(pG->pl_costume == 3 ? 16 : 5))) != 0) {
         addModel(info);
         Body->m_pHandR = info;
         Body->pRightData = data;
@@ -285,13 +306,22 @@ void cPlAda::setLeftHand(u32 no)
     case 4:
         data = PL_ARC(0x15);
         break;
+    case 5:   // PSP port (PS2): 5 the shotgun, 7 the grappling hook, 8
+        data = PL_ARC(22);
+        break;
+    case 7:
+        data = PL_ARC(151);
+        break;
+    case 8:
+        data = PL_ARC(23);
+        break;
     default:
         data = (void*) no;
         break;
     }
     Body->oldLhandNo = Body->nowLhandNo;
     Body->nowLhandNo = no;
-    info = ModInfoMgr.create(data, PL_ARC_PTR(pG->pPlayer, 5));
+    info = ModInfoMgr.create(data, PL_ARC_PTR(pG->pPlayer, pG->pl_costume == 3 ? 16 : 5));
     if (info == 0) {
         pLog->err(0, 0, "cPlLeon::setLeftHand() ModInfoMgr.create() failed");
     } else {
@@ -367,7 +397,9 @@ void cPlAda::setHead(void* bin, void* tpl)
 // Cloth set-up by costume (cPlayer::startUp): costume 2 the hair + holster chains, costume 1 none.
 void cPlAda::initCloth()
 {
-    if (pG->pl_costume != 1) {
+    if (pG->pl_costume == 3) {   // PSP port: PS2 PlClothSetAda4, the same chain as PlClothSetAda
+        PlClothSetAda(this, &adaRibbon, &adaDress, &adaHair, 0);
+    } else if (pG->pl_costume != 1) {
         PlClothSetAda2(this, &adaRibbon, &adaDress, &adaHair, 0);
     } else {
         PlClothSetAda3(this, &adaRibbon, &adaDress, &adaHair, 0);
@@ -377,7 +409,9 @@ void cPlAda::initCloth()
 // Per-frame cloth update by costume (cPlayer::move).
 void cPlAda::moveCloth()
 {
-    if (pG->pl_costume != 1) {
+    if (pG->pl_costume == 3) {
+        PlClothMoveAda(this, &adaRibbon, &adaDress, &adaHair);
+    } else if (pG->pl_costume != 1) {
         PlClothMoveAda2(this, &adaRibbon, &adaDress, &adaHair);
     } else {
         PlClothMoveAda3(this, &adaRibbon, &adaDress, &adaHair);

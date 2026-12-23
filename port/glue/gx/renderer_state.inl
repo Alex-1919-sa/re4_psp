@@ -93,7 +93,11 @@ static u32 vram_tex_arena_size = 0x200000u - RE4_FB_END; /* texture arena bytes 
 #define EFB_COPY_STRIDE 256
 /* The render target after the depth buffer, in the low 2 MB: the GXCopyTex target, or a character's shadow map (128 KB)
  * with its softened copy (32 KB). Each is drawn and used at once, so they share it */
-#define EFFECT_MAP_BYTES 0x28000u
+#define EFFECT_TARGET_BYTES 0x28000u
+/* filter00's two 256 x 136 8888 copies (framebuffer_copy.inl): not in the depth buffer, which peek_capture reads after the
+ * frame (GXPeekZ: r403's lens flare lay over walls and characters without it) */
+#define FILTER_MAP_OFFSET 0x12000u
+#define EFFECT_MAP_BYTES (FILTER_MAP_OFFSET + 0x44000u)
 /* VRAM offset of the target; 0: no copies (VRAM textures off) */
 static u32 efb_copy_vram_offset;
 /* the immediate path's VRAM ring (vram_imm) */ /* VRAM texture cache (vram_tex) */
@@ -160,8 +164,8 @@ extern int re4_room_sky;   /* scroll.cpp: the room has a sky dome */
  * (r100's tree trunks) got no lights and drew black. 0: the game's lights (PS2 baked scenery still skips them) */
 int glue_scenelight_ambient;
 /* W1 draw distance with fog (worldoff.txt second number, game units = mm) */
-f32 re4_w1_far = 18000.0f;
-static f32 fog_fit_far = 18000.0f; /* gx_pixel_state.inl GXSetFog: the game's fog curve is matched up to here */
+f32 re4_w1_far = 30000.0f; /* was 18000 (the user asked for a farther fog, 2026-12-22); worldoff.txt "0 18000" = the old one */
+static f32 fog_fit_far = 30000.0f; /* gx_pixel_state.inl GXSetFog: the game's fog curve is matched up to here */
 /* worldoff.txt (hex): world-render lever items off, bit per item (W0 1, W1 2, W2 4, W3 8; docs/devlog.md) */
 u32 re4_worldoff;
 u32 re4_r2off =
@@ -264,6 +268,13 @@ static f32 near_plane_min = 400.0f;
  * device.) nearoff.txt: off */
 #define NEAR_PASS_DEPTH 57344
 #define NEAR_PASS_ZNEAR 100.0f /* the game's ZNEAR */
+/* GXPeekZ (gx_transform.inl): the points asked in this frame, the last frame's answers (0: nothing there), the world's projection */
+#define PEEK_MAX 192
+static s16 peek_x[PEEK_MAX], peek_y[PEEK_MAX], peek_px[PEEK_MAX], peek_py[PEEK_MAX]; /* p: the last frame's */
+static int peek_failed; /* no projection known: nothing can be told, the lights show */
+static u32 peek_z[PEEK_MAX];
+static int peek_count, peek_known;
+static f32 peek_near, peek_far, peek_clip_near = 400.0f, peek_scale = 65535.0f;
 static int near_pass_on, near_pass_wanted, near_pass_drawing, near_pass_off = -1;
 static u32 stat_near_frames, stat_near_draws;
 /* depth range on the GE: 0 full, 1 world 0..NEAR_PASS_DEPTH, 2 the close part */
@@ -278,6 +289,9 @@ static int t4_old_count;
 #define DL_CACHE_BUDGET (11u << 20)
 static void dl_free_all(void);
 static int dl_flush_requested;
+extern int glue_ge_no_memory; /* dvd.c */
+static int t4_ram_mips_off;
+static void t4_reset(void);
 static void vram_tex_reset(void);
 extern u32 glue_quit_frame;      /* io.c */
 extern void re4_exit(const char *why); /* psp_main.c */
@@ -292,6 +306,8 @@ static inline u8 geometry_stamp(int level) { return (u8)(level << 6 | (stat_fram
  * new data) */
 void glue_gx_room_change(void)
 {
+    glue_log("gx: room change\n");
+    glue_log_flush();
     dl_flush_requested = 1;
     mesh_flush_requested = 1;
 }

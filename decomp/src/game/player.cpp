@@ -173,6 +173,9 @@ void PlayerLifeReset()
         break;
     case 2:
         U16Set2(pG->pl_life, pG->pl_life_max, 1560);
+        if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port
+            U16Set2(pG->pl_life, pG->pl_life_max, 1200);
+        }
         break;
     case 3:
         U16Set2(pG->pl_life, pG->pl_life_max, 1680);
@@ -273,6 +276,51 @@ void cPlayer::init1()
     Motion.pAttachCam = (ATTACH_CAMERA*) PL_MEM_ALLOC(0x98, 510);
 }
 
+#if RE4_PSP
+// PSP port: the player's position must stay a number. A NaN is reported once per stage with the motion that was
+// playing and undone (last good position), so that the camera and the enemies keep working.
+static inline int plBadF(const f32& f) { return ((*(const u32*) &f) & 0x7F800000) == 0x7F800000; }
+static inline int plBadV(const Vec& v) { return plBadF(v.x) || plBadF(v.y) || plBadF(v.z); }
+static Vec plGoodPos, plGoodAng;
+static cPlayer* plGoodOf;
+static int plBadLog;
+static void plCheck(cPlayer* pl, const char* stage)
+{
+    if (!plBadV(pl->pos) && !plBadV(pl->ang)) {
+        plGoodPos = pl->pos;
+        plGoodAng = pl->ang;
+        plGoodOf = pl;
+        return;
+    }
+    if (plBadLog < 24) {
+        MOTION_INFO* w = &pl->Motion;
+        int part = -1, n = 0;
+        for (cParts* p = pl->pList; p; p = p->pList, n++) {
+            if (plBadV(p->pos) || plBadV(p->ang) || plBadV(p->world)) { part = n; break; }
+        }
+        plBadLog++;
+        OSReport("player NaN: after %s | pos %f %f %f ang %f %f %f | rno %d %d %d %d | first bad part %d\n", stage, pl->pos.x, pl->pos.y, pl->pos.z,
+                 pl->ang.x, pl->ang.y, pl->ang.z, pl->r_no_0, pl->r_no_1, pl->r_no_2, pl->r_no_3, part);
+        OSReport("player NaN: motion wep+%x pl+%x frame %f/%f speed %f %f attr %x flag %x state %x null %x %x hokan %d/%d old %f %f %f B %p rate %f\n",
+                 (u32) w->pMot - (u32) pG->pWep, (u32) w->pMot - (u32) pG->pPlayer, w->Mot_frame, w->Mot_frame_max, w->Seq_speed, pG->Speed,
+                 w->Mot_attr, w->Mot_flag, w->Mot_state, w->Null_pos, w->Null_rot, w->Hokan_cnt, w->Hokan_frame,
+                 w->Pos_move_old.x, w->Pos_move_old.y, w->Pos_move_old.z, pl->pMotionB, pl->pMotionB ? pl->pMotionB->Brate : 0.0f);
+    }
+    if (plGoodOf != pl) {
+        plGoodPos = pG->pl_pos;
+        plGoodAng.x = plGoodAng.z = 0.0f;
+        plGoodAng.y = pG->pl_ang_y;
+    }
+    pl->pos = plGoodPos;
+    pl->ang = plGoodAng;
+    pl->Motion.Pos_move_old.x = pl->Motion.Pos_move_old.y = pl->Motion.Pos_move_old.z = 0.0f;
+    pl->matUpdate();
+}
+#define PL_CHECK(name) plCheck(this, name)
+#else
+#define PL_CHECK(name)
+#endif
+
 // Place the player at the room start position and run the first frames of its motion.
 void cPlayer::startUp()
 {
@@ -283,9 +331,11 @@ void cPlayer::startUp()
     m_Frame = 0;
     m_Hokan = 0;
     setRno(0, 0, 0, 1);
+    PL_CHECK("start position");
     move();
     motionMove();
     motionMove();
+    PL_CHECK("start motion");
     SatMgr.check(this, m_pSatMask);
     matUpdate();
 }
@@ -315,7 +365,9 @@ void cPlayer::move()
     if (Wep->m_pWep) {
         Wep->m_pWep->m_SightEm = 0;
     }
+    PL_CHECK("other code");
     MotBase->adjust();
+    PL_CHECK("MotBase adjust");
     dmg.move();
     keyConfig();
     dmgCheck();
@@ -343,7 +395,9 @@ moveChecked:
     }
     moveBinocular();
     subCharLiveCheck();
+    PL_CHECK("damage check");
     Pl_func_tbl[r_no_0](this);
+    PL_CHECK("routine");
     if (DbgFlagChk(pG, DBG_KAIOUKEN)) {
         // the u8 compared as an int (`cmpwi -1`): the original's test, always true
         if (PlKaiou != -1) {
@@ -359,18 +413,23 @@ moveChecked:
     m_Flag = (u16) m_Flag;
     shadowCtrl();
     MotBase->move();
+    PL_CHECK("MotBase move");
     Neck->move();
     moveEye();
     Body->waistSet(*Waist);
     Body->move();
     moveMatCalcBefore();
     partsWorldCalc();
+    PL_CHECK("parts");
     partsFixAdjust();
+    PL_CHECK("fixed foot");
     PartsWorldPosCalc(this);
     if (!DbgFlagChk(pG, DBG_PL_NOHIT)) {
         savePos = pos;
         EmAtCheck(this);
+        PL_CHECK("enemy push");
         SatMgr.check(this, m_pSatMask);
+        PL_CHECK("walls");
         if ((int) savePos.x != (int) pos.x || (int) savePos.y != (int) pos.y || (int) savePos.z != (int) pos.z) {
             moved = 1;
         }
@@ -379,6 +438,7 @@ moveChecked:
     PartsWorldPosCalc(this);
     Wep->move();
     moveCloth();
+    PL_CHECK("weapon and cloth");
     seqSeCtrl();
     updateOldPos();
     visibleCtrl();

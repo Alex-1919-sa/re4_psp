@@ -175,6 +175,23 @@ UNITS = {
         ("wep43/pl_handgun.cpp", "PlHandgunMove", "wep/pl_handgun.cpp", {".rodata": 0x190}),
         ("wep43/wep43.cpp", "Wep43_init", None, {".rodata": 0x358}),
     ],
+    "wep48": [
+        ("wep48/pl_shotgun.cpp", None, "wep/pl_shotgun.cpp"),
+        ("wep48/wep48.cpp", None),
+    ],
+    "wep49": [
+        ("wep49/objTompson.cpp", None, "wep12/objTompson.cpp"),
+        ("wep49/pl_machine.cpp", None, "wep/pl_machine.cpp"),
+        ("wep49/wep49.cpp", None),
+    ],
+    "wep50": [
+        ("wep50/pl_adabow.cpp", None),
+        ("wep50/wep50.cpp", None),
+    ],
+    "wep54": [
+        ("wep54/pl_handgun.cpp", None, "wep/pl_handgun.cpp"),
+        ("wep54/wep54.cpp", None),
+    ],
     "wep44": [
         ("wep44/pl_handgun.cpp", None, "wep/pl_handgun.cpp"),
         ("wep44/wep44.cpp", "Wep44_init", None, {".rodata": 0x1c8}),
@@ -318,6 +335,46 @@ UNITS = {
         ("st4_0/r411.cpp", "R411Init", "st4/r411.cpp", {".rodata": 0x2130}),
         # st4.cpp includes map_obj.h/light.h/widget.h/atari.h (their strings + its cManager<cLight> block)
         ("st4_0/" + _ST4[0], *_ST4[1:], {".rodata": 0x21AC}),
+    ],
+    # PSP port: Separate Ways, from the PS2 module st5_0.rel (no GameCube original: nothing to match)
+    "st5_0": [
+        ("st5_0/em_wrap.cpp", None, "st/em_wrap_v2.cpp"),
+        ("st5_0/cSceObj.cpp", None, "st/cSceObj.cpp"),
+        ("st5_0/st5_sub.cpp", None, "st5/st5_sub.cpp"),
+        ("st5_0/st5_obj.cpp", None, "st5/st5_obj.cpp"),
+        ("st5_0/r500.cpp", None, "st5/r500.cpp"),
+        ("st5_0/r501.cpp", None, "st5/r501.cpp"),
+        ("st5_0/r502.cpp", None, "st5/r502.cpp"),
+        ("st5_0/r503.cpp", None, "st5/r503.cpp"),
+        ("st5_0/r504.cpp", None, "st5/r504.cpp"),
+        ("st5_0/r505.cpp", None, "st5/r505.cpp"),
+        ("st5_0/r506.cpp", None, "st5/r506.cpp"),
+        ("st5_0/r507.cpp", None, "st5/r507.cpp"),
+        ("st5_0/r508.cpp", None, "st5/r508.cpp"),
+        ("st5_0/r509.cpp", None, "st5/r509.cpp"),
+        ("st5_0/r50a.cpp", None, "st5/r50a.cpp"),
+        ("st5_0/r50b.cpp", None, "st5/r50b.cpp"),
+        ("st5_0/r50c.cpp", None, "st5/r50c.cpp"),
+        ("st5_0/r50d.cpp", None, "st5/r50d.cpp"),
+        ("st5_0/r50e.cpp", None, "st5/r50e.cpp"),
+        ("st5_0/r50f.cpp", None, "st5/r50f.cpp"),
+        ("st5_0/r510.cpp", None, "st5/r510.cpp"),
+        ("st5_0/r511.cpp", None, "st5/r511.cpp"),
+        ("st5_0/r512.cpp", None, "st5/r512.cpp"),
+        ("st5_0/r513.cpp", None, "st5/r513.cpp"),
+        ("st5_0/r514.cpp", None, "st5/r514.cpp"),
+        ("st5_0/r515.cpp", None, "st5/r515.cpp"),
+        ("st5_0/r516.cpp", None, "st5/r516.cpp"),
+        ("st5_0/r517.cpp", None, "st5/r517.cpp"),
+        ("st5_0/r518.cpp", None, "st5/r518.cpp"),
+        ("st5_0/r519.cpp", None, "st5/r519.cpp"),
+        ("st5_0/r51a.cpp", None, "st5/r51a.cpp"),
+        ("st5_0/r51b.cpp", None, "st5/r51b.cpp"),
+        ("st5_0/r51c.cpp", None, "st5/r51c.cpp"),
+        ("st5_0/r51e.cpp", None, "st5/r51e.cpp"),
+        ("st5_0/r51d.cpp", None, "st5/r51d.cpp"),
+        ("st5_0/r51f.cpp", None, "st5/r51f.cpp"),
+        ("st5_0/st5.cpp", None, "st5/st5.cpp"),
     ],
     # st3_0 (disc 2): em_wrap.cpp (third revision, src/st/em_wrap_v3.cpp: cEmRouteRun/cEmRouteExec), cSceObj.cpp (stripped: no
     # *Move3_y/setStart members), then 13 rooms. r300.cpp starts at setResetNum (the reset
@@ -597,6 +654,17 @@ for _em in ["em10", "em11", "em12", "em13", "em14", "em15", "em16", "em17", "em1
         (f"{_em}/em10_tmpl.cpp", 0x43518, "em10/em10_tmpl.cpp", {".rodata": 0x1D40}),
         (f"{_em}/{_em}_set.cpp", "_prolog", None, {".rodata": 0x1E88}),
     ]
+
+# PSP port, Separate Ways: Ganado modules of the PS2 (its em10.cpp is the same library)
+for _em in ["em42", "em43", "em44"]:
+    UNITS[_em] = [
+        (f"{_em}/em10.cpp", None, "em10/em10.cpp"),
+        (f"{_em}/em10_tmpl.cpp", None, "em10/em10_tmpl.cpp"),
+        (f"{_em}/{_em}_set.cpp", None),
+    ]
+
+UNITS["em3f"] = [("em3f/em3f.cpp", None)]   # PSP port: the boss of r51d
+UNITS["em4e"] = [("em4e/em4e.cpp", None)]   # PSP port: the guns of r513
 
 # Module units the original REL link dead-stripped at function level (bodies gone, strings and constant
 # pools kept, like the DOL's SDK/dead game functions): tools/strip_unused.py --module removes every

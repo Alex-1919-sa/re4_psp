@@ -28,6 +28,9 @@
 #include "option.h"
 #include "mercenaries.h"
 #include "ref_access.h"
+#include "em.h"
+#include "em_set.h"
+#include "math_sub_decl.h"
 #include <string.h>
 
 static void IdSetColLoop(IDSystem* id, int no, u8 type, int on);
@@ -1252,3 +1255,79 @@ int CountDown::checkState(u32 state)
 {
     return getState(state) ? 1 : 0;
 }
+
+#ifdef RE4_PSP
+// The bosses: chainsaw sisters / villager (16), Garradors (1c), gatling men (1d), the big chainsaw (20).
+static int mercIsBoss(int id, int type)
+{
+    return id == 0x16 || (id == 0x1C && (type == 0xA || type == 0xD)) || (id == 0x1D && type == 2) || (id == 0x20 && type == 0x16);
+}
+
+// PSP port (user 2026-12-23): the enemies never run out (the bosses still come once). The original marks a list entry as used for the whole
+// game (be_flag bit 1 and the death bit), so each zone of rooms 400 / 403 gives its few enemies only once.
+int MercEntryFree(u32 no)
+{
+    EM_LIST* d = &pG->Em_list[no];
+
+    if (d->be_flag & 2) {
+        if (mercIsBoss(d->id, d->type) || GetEmPtrFromList(no)) {
+            return 0;
+        }
+        d->be_flag &= ~2;
+    }
+    if (pG->em_list_no >= 0) {
+        u32* tbl = EM_FLG_ROW(pG->em_list_no);
+
+        tbl[no >> 5] &= ~(0x80000000 >> (no & 31));
+    }
+    return 1;
+}
+
+// Called once a frame by the four rooms: an enemy over 12 m away, out of the picture, that did not come 2 m
+// nearer in 240 frames holds a place of the alive limit for nothing.
+cEm* MercFarEnemy()
+{
+    static f32 from[160];
+    static u8 wait[160];
+    static int tick;
+    u32 i, n = EmMgr.getArrayNum();
+    cEm* res = 0;
+
+    if (++tick < 8) {
+        return 0;
+    }
+    tick = 0;
+    if (n > 160) {
+        n = 160;
+    }
+    for (i = 0; i < n; i++) {
+        cEm* em = EmMgr.fastAt(i);
+        Vec pos, scr;
+        f32 d;
+
+        if (em->id < 0x10 || em->id > 0x20 || !em->isAlive() || !em->checkStatus(EM_STATUS_ACTIVE) || em->hp <= 0 ||
+            em->r_no_0 != 1 || mercIsBoss(em->id, em->type) || em->l_pl < 144000000.0f) {
+            wait[i] = 0;
+            continue;
+        }
+        pos = em->pos;
+        pos.y += 1000.0f;
+        if (GetScreenPos(&pos, &scr) && scr.x > 0.0f && scr.x < 512.0f && scr.y > 0.0f && scr.y < 448.0f) {
+            wait[i] = 0;
+            continue;
+        }
+        d = sqrtf(em->l_pl);
+        if (wait[i] == 0 || d < from[i] - 2000.0f) {
+            from[i] = d;
+            wait[i] = 1;
+            continue;
+        }
+        if (++wait[i] > 30 && !res) {
+            wait[i] = 0;
+            em->Item_id = 0;   // setLost would drop it there
+            res = em;
+        }
+    }
+    return res;
+}
+#endif

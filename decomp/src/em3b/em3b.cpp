@@ -841,7 +841,7 @@ void em3bRunDownCkTruck(cEm3b* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -891,7 +891,7 @@ void em3bRunDownCkCart(cEm3b* em)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {

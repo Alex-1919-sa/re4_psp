@@ -960,7 +960,7 @@ void emBarrelRunDownCk(cEmBarrel* pEm)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {

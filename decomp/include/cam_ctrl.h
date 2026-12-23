@@ -243,6 +243,8 @@ private:
     void debugDrawRail(CAMERA_DATA* pCdat);
 public:
     void UpCutCall(int cutNo, Vec* pos, Vec* ang, Vec* scale, int data_sel);
+    void startBattery(Mtx m, int no, int scope);
+    void endBattery();
     void startPushObject();
     void endPushObject();
     void StartLookDownEm(void* pEm);

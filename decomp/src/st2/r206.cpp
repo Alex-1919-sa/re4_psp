@@ -509,7 +509,7 @@ int chkAliveGanadeNum()
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* em = EmMgr.fastAt(i);
 
-        if (em->id >= 0x10 && em->id <= 0x20 && em->checkStatus(EM_STATUS_ACTIVE) != 0 && em->isAlive()) {
+        if (EM_ID_GANADO(em->id) && em->checkStatus(EM_STATUS_ACTIVE) != 0 && em->isAlive()) {
             cnt++;
         }
     }

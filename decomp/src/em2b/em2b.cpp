@@ -5088,7 +5088,7 @@ void em2bR11eScrBrkCk(cEm2b* em)
     if (pG->pEmi == 0) {
         return;
     }
-    if (pG->stage_no != 1 || pG->room_no != 0x1E) {
+    if (pG->room_id != 0x11E && pG->room_id != 0x50A) {
         return;
     }
     for (i = 0; i < pG->pEmi->n; i++) {
@@ -5145,7 +5145,7 @@ void em2bR11eScrBrkCk2(cEm2b* em, Vec* pos, f32 rad)
     if (pG->pEmi == 0) {
         return;
     }
-    if (pG->stage_no != 1 || pG->room_no != 0x1E) {
+    if (pG->room_id != 0x11E && pG->room_id != 0x50A) {
         return;
     }
     for (i = 0; i < pG->pEmi->n; i++) {

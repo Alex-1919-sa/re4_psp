@@ -40,6 +40,9 @@ static u32 SceExecOt;
 void ScenarioInit()
 {
     memclr_asm(&SceSys, sizeof(cSceSys));
+    if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
+        SceSys.m_chapter_no = ADA_MISSION_1;
+    }
 }
 
 // Room start: resets the event / up-cut state and hand-over functions, kills the scenario tasks,

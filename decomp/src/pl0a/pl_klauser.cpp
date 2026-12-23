@@ -19,6 +19,23 @@
 
 // Store through a reference: a scalar (non-struct) MEM, so pG is reloaded after every store.
 
+// Archive indices that differ on the PS2 (em/pl0a): the mutated arm's 4 textures are 0x10 (GC 0xB), the knife is 0xD
+// (GC 0xE), the last body part 0xE / 0xF (GC 0xF / 0x10), and the attack motions start 4 later (0x8D..0x90)
+#ifdef RE4_PSP
+#include "kr_glow.h"
+#define KR_ARM_TPL 0x10
+#define KR_KNIFE 0xD
+#define KR_PART 0xE
+#define KR_PART_TPL 0xF
+#define KR_MOT 0x8D
+#else
+#define KR_ARM_TPL 0xB
+#define KR_KNIFE 0xE
+#define KR_PART 0xF
+#define KR_PART_TPL 0x10
+#define KR_MOT 0x89
+#endif
+
 static void pl_R1_KlauserAttack(cPlayer* pl);
 
 static TexRenderMng* pl0aTex;
@@ -250,7 +267,7 @@ void cPlKlauser::setModel()
     krModel[0] = info;
     info->be_flag |= 0x20;
     addModel(info);
-    info = ModInfoMgr.create(PL_ARC(0xA), PL_ARC(0xB));
+    info = ModInfoMgr.create(PL_ARC(0xA), PL_ARC(KR_ARM_TPL));
     if (!VALID_PTR(info)) {
         pLog->err(0, 0, "cPlKlauser::setModel() failed.");
         return;
@@ -260,7 +277,7 @@ void cPlKlauser::setModel()
     info->be_flag |= 0x20;
     info->be_flag &= ~8;
     addModel(info);
-    info = ModInfoMgr.create(PL_ARC(0xE), PL_ARC(9));
+    info = ModInfoMgr.create(PL_ARC(KR_KNIFE), PL_ARC(9));
     if (!VALID_PTR(info)) {
         pLog->err(0, 0, "cPlLeon::setModel() failed.");
         return;
@@ -268,13 +285,17 @@ void cPlKlauser::setModel()
     addModel(info);
     Body->m_pKnife = info;
     Body->setKnife(false);
-    info = ModInfoMgr.create(PL_ARC(0xF), PL_ARC(0x10));
+    info = ModInfoMgr.create(PL_ARC(KR_PART), PL_ARC(KR_PART_TPL));
     if (!VALID_PTR(info)) {
         pLog->err(0, 0, "cPlLeon::setModel() failed.");
         return;
     }
     addModel(info);
+#if RE4_PSP   // no render textures here: a fixed glow texture, additive and red, on the arm only
+    info = ModInfoMgr.create(PL_ARC(0x18), krGlowTpl);
+#else
     info = ModInfoMgr.create(PL_ARC(0x18), PL_ARC(0x19));
+#endif
     if (!VALID_PTR(info)) {
         pLog->err(0, 0, "cPlLeon::setModel() failed.");
         return;
@@ -284,7 +305,15 @@ void cPlKlauser::setModel()
     info->be_flag &= ~8;
     krModel[2]->color[3] = 0;
     krModel[2]->invisible_factor = 0.9999f;
+#if RE4_PSP
+    info->be_flag |= 0x20;   // its own colour and alpha (transMove pulses color[3])
+    info->color[0] = 255;
+    info->color[1] = 48;
+    info->color[2] = 24;
+    info->blend_mode = 1;
+#else
     setTexRender(info);
+#endif
     TevScaleGroup = 1;
     setFace(0);
     setRightHand(0);
@@ -430,7 +459,7 @@ static void pl_R1_KlauserAttack(cPlayer* pl)
 
     switch (pl->r_no_2) {
     case 0:
-        pl->motionSet(PL_ARC(0x8A), 5, 0, 1, 0);
+        pl->motionSet(PL_ARC(KR_MOT + 1), 5, 0, 1, 0);
         pl->x890 = 10;
         StaFlagOn(pG, STA_KLAUSER_TRANSFORM);
         pl->Neck->clear();
@@ -450,7 +479,7 @@ static void pl_R1_KlauserAttack(cPlayer* pl)
         }
         break;
     case 0xA:
-        pl->motionSet(PL_ARC(0x8B), 5, 0, 1, 0);
+        pl->motionSet(PL_ARC(KR_MOT + 2), 5, 0, 1, 0);
         pl->r_no_2 = 0xB;
         break;
     case 0xB:
@@ -468,10 +497,13 @@ static void pl_R1_KlauserAttack(cPlayer* pl)
         }
         break;
     case 0x14:
-        pl->motionSet(PL_ARC(0x8C), 5, 0, 1, 0);
+        pl->motionSet(PL_ARC(KR_MOT + 3), 5, 0, 1, 0);
         pl->atari.setPriority(PRI_LV2);
         pl->dmg.set(0, 0x80);
         EstSet(pl, -1, 0, 0, EFF_PL00, 0xB, 0, ESP_CORE_KIND_MARK, pl, 0);
+#if RE4_PSP
+        SndCall(1, 0x35, &pl->pos, 0, 0, 0);   // PS2 (pl0a.rel 0x195c): his shout with the blow (user, 2026-12-23)
+#endif
         SndCall(1, 0x53, &pl->pos, 0, 0, 0);
         pl->r_no_2 = 0x15;
         // fallthrough
@@ -498,7 +530,7 @@ static void pl_R1_KlauserAttack(cPlayer* pl)
         }
         break;
     case 0x1E:
-        pl->motionSet(PL_ARC(0x89), 5, 0, 1, 0);
+        pl->motionSet(PL_ARC(KR_MOT), 5, 0, 1, 0);
         pl->x890 = 0x14;
         StaFlagOff(pG, STA_KLAUSER_TRANSFORM);
         pl->krEffWait = 1;

@@ -1021,7 +1021,7 @@ int emBarredNearCk(cEmBarred* pEm)
         if (!e->isAlive()) {
             continue;
         }
-        if (e->id > 0x3F) {
+        if (e->id > 0x3F && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -1136,7 +1136,7 @@ int emBarredUnderCk(cEmBarred* pEm)
         if (!e->isAlive()) {
             continue;
         }
-        if (e->id > 0x3F) {
+        if (e->id > 0x3F && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {

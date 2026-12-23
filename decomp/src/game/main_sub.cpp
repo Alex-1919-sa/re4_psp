@@ -502,8 +502,8 @@ void DrawTexture(GXTexObj* texobj, s16 x, s16 y, s16 z, s16 w, s16 h)
 
     C_MTXOrtho(proj, 0.0f, 448.0f, 0.0f, (f32) Rmode.fbWidth, 0.0f, -100.0f);
     GXSetProjection(proj, 1);
-    // PSP: GE quad, texture replace, alpha > 1, no blend, z ALWAYS without write
-    static const GeMode m = { GE_NOBLEND, GE_Z_ALWAYS, GE_AT_GT(1), GE_T_REPLACE | GE_TCC, 0 };
+    // PSP: GE quad, texture replace, no alpha test (whole pictures: the file pages), no blend, no z
+    static const GeMode m = { GE_NOBLEND, GE_NOZ, GE_NOAT, GE_T_REPLACE, 0 };
     GeVtx* v = ge_imm(&m, GE_QUADS, 4, texobj, 0);
     f32 x2 = (s16) (x + w), y2 = (s16) (y + h);
     ge_v(&v[0], x, y, z, 0.0f, 0.0f, 0xFFFFFFFF);

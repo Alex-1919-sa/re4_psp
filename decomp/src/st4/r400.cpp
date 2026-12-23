@@ -306,6 +306,11 @@ void R400Main()
     SceDebugDisp("");
     SceDebugDisp("");
     if (!StaFlagChk(pG, STA_EVENT)) {
+        if (cEm* far = MercFarEnemy()) {   // PSP port: makes room for an enemy near the player; no kill (base follows)
+            ((cEmGanado*) far)->setLost();
+            EmMgr.destroy(far);
+            r400_work->base--;
+        }
         r400_work->cnt = SceCountEmAlive(0x10, 0x20);
         if (r400_work->timer == 1 && !(pG->Room_flg[0] & 0x80000000)) {
             r400_work->base = r400_work->cnt;
@@ -485,11 +490,17 @@ int em_reset(int no, int chk)
     if (chk == 1 && r400_work->cnt > 9) {
         return 0;
     }
-    if (pG->Em_list[no].be_flag & 2) {
+    if (RE4_PSP) {   // PSP port: endless refills
+        if (!MercEntryFree(no)) {
+            return 0;
+        }
+    } else if (pG->Em_list[no].be_flag & 2) {
         return 0;
     }
     cEmWrap em;
-    em.setEm(no, -1, 1, 1, 1);
+    if (!em.setEm(no, -1, 1, 1, 1) || em.getPtr() == errEm) {
+        return 0;   // PSP port: not created, not counted
+    }
     em.setGoto(&pPL->pos, 0xC);
     r400_work->base++;
     r400_work->cnt++;

@@ -234,6 +234,10 @@ public:
 // partner's, or the one a player damage routine animates from).
 #define EM_ARC(w, no) PL_ARC_PTR((w)->subArc, no)
 // The same for the enemy module's own archive; the enemy is the local `em`.
+// PSP port: Separate Ways. The PS2 enemy ids 0x40..0x4F are object ids here: its enemy lists are moved to 0x60..0x6F
+// (stage.cpp readEmList). 0x4E is the cannon, the others are Ganado modules.
+#define EM_ID_SW(id) ((id) >= 0x60 && (id) <= 0x6D)
+#define EM_ID_GANADO(id) (((id) >= 0x10 && (id) <= 0x20) || EM_ID_SW(id))
 #define ARC(no) PL_ARC_PTR(em->subArc, no)
 
 void emMove(cEm* pEm);        // per-frame update of one alive work: distance to the player, damage info, move()

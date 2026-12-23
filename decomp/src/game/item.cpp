@@ -119,6 +119,10 @@ const ITEM_WEAPON_INFO wep_info[] = {
     {0x94, 0, 0x21, 0, 0, 0x18, {7, 9, 11, 13, 15, 17, 0}},
     {0x52, 0, 0x1C, 0, 0, 0x72, {0, 0, 0, 0, 0, 0, 0}},
     {0x3E, 0, 0x0B, 0, 0, 0x20, {30, 50, 100, 150, 200, 250, 0}},
+    // Separate Ways: Ada's shotgun-class 0x47, 0x53 (Chicago Typewriter), 0x10 (bow)
+    {0x47, 0, 0x07, 0, 0, 0x18, {12, 12, 12, 12, 12, 12, 0}},
+    {0x53, 0, 0x0C, 0, 0, 0x6A, {20, 25, 30, 35, 40, 50, 0x8000}},
+    {0x10, 0, 0x30, 0, 0, 0x11, {1, 1, 1, 0, 0, 0, 0}},
 };
 
 const WEAPON_LEVEL wep_level_info[] = {
@@ -130,6 +134,7 @@ const WEAPON_LEVEL wep_level_info[] = {
     {0x30, {6, 1, 3, 6}}, {0x31, {6, 1, 3, 6}}, {0x32, {6, 1, 3, 6}}, {0x33, {6, 1, 3, 6}},
     {0x3E, {6, 1, 3, 6}}, {0x36, {3, 1, 2, 3}}, {0xAB, {3, 1, 2, 3}}, {0x34, {6, 1, 3, 6}},
     {0x2A, {3, 1, 3, 3}}, {0x2B, {3, 1, 3, 3}}, {0x37, {6, 1, 3, 6}},
+    {0x47, {6, 1, 1, 6}}, {0x53, {6, 1, 1, 6}},
 };
 
 const ITEM_COMBINATION combination_info[] = {
@@ -394,6 +399,62 @@ int cItemMgr::set_ada(int no)
         arm(search(0x21));
     }
     return 0;
+}
+
+// Separate Ways start set (PS2 set_ada(2, 1)): Blacktail and shotgun with levels, ammo, a spray.
+void cItemMgr::set_separate()
+{
+    static const u16 tbl[][2] = {{0x27, 1}, {0x47, 1}, {0x04, 30}, {0x18, 15}, {0x05, 1}};
+    cItem* p;
+    u32 i;
+
+    dump(0x7C);
+    dump(0x7D);
+    dump(0x7E);
+    dump(0x7F);
+    get(0x7C, 0);
+    for (i = 0; i < sizeof(tbl) / sizeof(tbl[0]); i++) {
+        PutInCase(tbl[i][0], tbl[i][1], 0);
+    }
+    p = search(0x27);
+    p->setBulletLevel(2);
+    p->setPowerLevel(2);
+    p->setSpeedLevel(2);
+    p->setReloadLevel(1);
+    CHARGE(p);
+    p = search(0x47);
+    p->setBulletLevel(3);
+    p->setPowerLevel(2);
+    p->setSpeedLevel(0);
+    p->setReloadLevel(0);
+    CHARGE(p);
+    arm(search(0x27));
+}
+
+// PS2 ada_weapon_level: the tuning every weapon has in Separate Ways (there is no tune-up). lv: power, speed, reload, bullet.
+static const u8* adaWeaponLevel(u16 id)
+{
+    static const u8 tbl[][5] = {
+        {0x30, 6, 1, 2, 3}, {0x2F, 6, 1, 2, 2}, {0x47, 3, 1, 1, 4}, {0x10, 1, 1, 1, 1}, {0x53, 7, 1, 1, 7}, {0x27, 3, 3, 2, 3},
+        {0x00, 1, 1, 1, 1},
+    };
+    int i;
+
+    for (i = 0; tbl[i][0] && tbl[i][0] != id; i++) {
+    }
+    return tbl[i] + 1;
+}
+
+// Tuning level of stat `type` (0 power, 1 speed, 2 reload, 3 capacity) a weapon bought in Separate Ways has (ss_shop.cpp).
+int AdaWeaponLevel(u16 id, int type)
+{
+    return adaWeaponLevel(id)[type];
+}
+
+// Rounds a weapon bought in Separate Ways comes with (merchant.cpp).
+int AdaWeaponCharge(u16 id)
+{
+    return WeaponId2ChargeNum(id, adaWeaponLevel(id)[3]);
 }
 
 // Start set by player type: 1 Ashley (nothing here), 2 Ada (Assignment Ada: Punisher/TMP/Rifle),
@@ -1197,6 +1258,12 @@ void cItemMgr::gameInit()
 {
     clear();
     roomInit();
+    if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
+        set_separate();
+        pG->weapon_no = WeaponId2WeaponNo(m_wep_id);
+        pG->weapon_type = WeaponId2WeaponType(m_wep_id);
+        return;
+    }
     if (!SysFlagChk(pG, SYS_OMAKE_ADA_GAME) && !SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) {
         if (pG->pl_type == 1) {
             m_char = 0;
@@ -1285,9 +1352,9 @@ int cItemMgr::init()
         // string addi): set inside the loop body, the single set does not dominate the call block, so
         // gcse cprop leaves `sz` a pseudo (sched1 ranks the r3 copy at weight 0 next to the stw) and
         // update_equiv_regs substitutes the constant afterwards.
-        sz = 8 * sizeof(u32);
+        sz = 9 * sizeof(u32);   // PS2: ids to 0x10F
     }
-    m_flag_num = 8;
+    m_flag_num = 9;
 #line 2522 "D:/Bio4/Prog/item.cpp"
     m_pAvailable = (u32*) MEM_ALLOC(sz, 1, 13);
     if (m_pAvailable == 0) {
@@ -1330,6 +1397,9 @@ void itemInfo(ITEM_ID id, ITEM_INFO* info)
     case 0x37:
     case 0x3E:
     case 0x40:
+    case 0x47:
+    case 0x53:
+    case 0x10:
     case 0x51:
     case 0x52:
     case 0x6B:
@@ -1397,6 +1467,7 @@ void itemInfo(ITEM_ID id, ITEM_INFO* info)
         info->defNum = 5;
         info->maxNum = 10;
         break;
+    case 0x11:
     case 0x72:
         info->type = 2;
         info->defNum = 5;
@@ -1570,6 +1641,11 @@ void itemInfo(ITEM_ID id, ITEM_INFO* info)
     case 0xFB:
     case 0xFC:
     case 0xFD:
+    case 0x106:   // Separate Ways files and treasure maps
+    case 0x107:
+    case 0x108:
+    case 0x109:
+    case 0x10A:
         info->type = 10;
         info->defNum = 1;
         info->maxNum = 1;
@@ -1582,6 +1658,11 @@ void itemInfo(ITEM_ID id, ITEM_INFO* info)
     case 0x7F:
     case 0xA9:
     case 0xFE:
+    case 0x10B:
+    case 0x10C:
+    case 0x10D:
+    case 0x10E:
+    case 0x10F:
         info->type = 11;
         info->defNum = 1;
         info->maxNum = 1;
@@ -1669,6 +1750,16 @@ void cItemMgr::construct(cItem* p, ITEM_ID id)
         }
         p->bullet = BULLET(p);
         setBullet(p, WeaponId2ChargeNum(id, 1));
+        if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
+            const u8* lv = adaWeaponLevel(id);
+
+            p->setPowerLevel(lv[0] - 1);
+            p->setSpeedLevel(lv[1] - 1);
+            p->setReloadLevel(lv[2] - 1);
+            p->setBulletLevel(lv[3] - 1);
+            // PS2: a charge of 0x8000 (0x53) = endless, the magazine shows the first level's
+            setBullet(p, WeaponId2ChargeNum(id, id == 0x53 ? 1 : lv[3]));
+        }
     }
     if (itemType(id) == 9) {
         p->lv = 0;
@@ -1887,7 +1978,7 @@ int cItemMgr::get(ITEM_ID id, int num)
         if (num == 0) {
             num = 30;
         }
-        m_bonus_point = num * 30;
+        m_bonus_point = num;   // the message shows seconds (PS2 SLUS 0x11e710), the timer below counts frames
         MercSysSetBonusTime(num * 30);
         return 1;
     }
@@ -2563,7 +2654,7 @@ int cItemMgr::reloadable(cItem* p, int flag)
         return 0;
     }
     id = weaponId(p);
-    if (id == 0x52) {
+    if (id == 0x52 || id == 0x10) {   // PSP port: 0x10 = Ada's crossbow (PS2): counts loose bolts like the bow
         return 0;
     }
     WeaponId2ChargeNum(id, p->getBulletLevel() + 1);
@@ -2689,7 +2780,7 @@ int cItemMgr::trigger(cItem* p)
     if (p == 0) {
         return 0;
     }
-    if (p->id == 0x6D) {
+    if (p->id == 0x6D || p->id == 0x53) {   // PSP port: 0x53 (Separate Ways) never runs out, as on the PS2
         return 1;
     }
     WeaponId2ChargeNum(p->id, p->getBulletLevel() + 1);
@@ -2699,6 +2790,9 @@ int cItemMgr::trigger(cItem* p)
 
         if (p->id == 0x52) {
             return dump(0x72);
+        }
+        if (p->id == 0x10) {
+            return dump(0x11);
         }
         n = BULLET(p);
         if (n == 0) {
@@ -2818,6 +2912,12 @@ u16 cItemMgr::bulletNum(ITEM_ID id)
     return total;
 }
 
+// Ada's Chicago Typewriter at its last capacity level (Separate Ways gives it so): the PS2 charge 0x8000.
+int ItemEndless(cItem* p)
+{
+    return p && p->id == 0x53 && p->getBulletLevel() == 6;
+}
+
 // Loaded rounds of a weapon slot (rocket launcher: loose rockets; grenades/knife: count); debug
 // infinite ammo returns 100.
 u16 cItemMgr::bulletNum(cItem* p)
@@ -2834,6 +2934,12 @@ u16 cItemMgr::bulletNum(cItem* p)
     case 1:
         if (p->id == 0x52) {
             return num(0x72);
+        }
+        if (p->id == 0x10) {
+            return num(0x11);
+        }
+        if (ItemEndless(p)) {   // PS2: a charge of 0x8000
+            return 1;
         }
         n = BULLET(p);
         break;

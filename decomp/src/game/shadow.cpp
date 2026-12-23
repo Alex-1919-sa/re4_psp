@@ -1763,6 +1763,8 @@ struct CharShadowMap {
     f32 bound[CHAR_SHADOW_MAX][3][2];   // each character's from, to in s, t and distance
 };
 #define CHAR_SHADOW_SIZE 9000.0f   // the map covers at most this much
+#define CHAR_SHADOW_JOIN 8000.0f   // a character that had no shape the frame before joins below this: no switching at the limit
+#define CHAR_SHADOW_STEP 896.0f    // the map's width goes in steps of 64 texels (character_shadows.inl CSH_TEXEL 14)
 static CharShadowMap charShadowMap;
 static struct {
     cModel* model;
@@ -1830,10 +1832,16 @@ static cLight* charShadowLight(cModel* m, Vec* pos, Vec* dir, Vec* lpos, f32* da
 // the screen (their shadow may be on it).
 void CharacterShadowTrans()
 {
-    struct { cEm* em; f32 dist; } near[CHAR_SHADOW_MAX];
+    struct { cEm* em; f32 dist; int was; } near[CHAR_SHADOW_MAX];
     int n = 0;
 
     CharShadowMap* c = &charShadowMap;
+    // the characters of the last frame: they keep their place, else the shadows flicker between shape and blob
+    cModel* before[CHAR_SHADOW_MAX];
+    int beforeNum = pG->Frame_cnt - charShadowFrame <= 2 ? c->n : 0;
+    for (int i = 0; i < beforeNum; i++) {
+        before[i] = charShadow[i].model;
+    }
     c->n = 0;
     charShadowFrame = pG->Frame_cnt;
     if (!char_shadow_on || DpfFlagChk(pG, DPF_SHADOW)) {
@@ -1852,10 +1860,14 @@ void CharacterShadowTrans()
         }
         Vec v;
         PSMTXMultVec(pG->Camera.v_mat, &em->pList->world, &v);
-        if (v.z > 3000.0f || v.z < -15000.0f) {
+        int was = 0;
+        for (int i = 0; i < beforeNum; i++) {
+            was |= before[i] == em;
+        }
+        if (v.z > 3000.0f || v.z < (was ? -16000.0f : -15000.0f)) {
             continue;   // behind the camera by more than a shadow's length, or too far to see its shape
         }
-        f32 d = PSVECSquareMag(&v);
+        f32 d = PSVECSquareMag(&v) * (was ? 0.7f : 1.0f);
         if (n == CHAR_SHADOW_MAX && near[n - 1].dist <= d) {
             continue;
         }
@@ -1866,6 +1878,7 @@ void CharacterShadowTrans()
         }
         near[i].em = em;
         near[i].dist = d;
+        near[i].was = was;
     }
     // The nearest one's light casts all the shadows in one map. shortcut: characters lit by another shadow light, and the
     // second one under a point light, keep their foot blobs; one map per light when a room shows the need.
@@ -1885,6 +1898,17 @@ void CharacterShadowTrans()
         r = r < 1100.0f ? 1100.0f : r > 3000.0f ? 3000.0f : r;
         if (light == 0) {
             point = l->Type == 0 || re4_char_shadow_light[0] != 0.0f;
+            if (point) {   // the map turns with the character: hold it still while only the breathing moves the hips
+                static cEm* aimEm;
+                static Vec aim;
+                if (aimEm != em || PSVECSquareDistance(&aim, &pos) > 150.0f * 150.0f) {
+                    aimEm = em;
+                    aim = pos;
+                }
+                pos = aim;
+                PSVECSubtract(&pos, &lpos, &d);
+                r += 150.0f;
+            }
             dist = PSVECMag(&d);
             dir = d;
 #line 1900 "D:/Bio4/Prog/shadow.cpp"
@@ -1917,7 +1941,8 @@ void CharacterShadowTrans()
             nlo[x] = light && lo[x] < a ? lo[x] : a;
             nhi[x] = light && hi[x] > b ? hi[x] : b;
         }
-        if (nhi[0] - nlo[0] > CHAR_SHADOW_SIZE || nhi[1] - nlo[1] > CHAR_SHADOW_SIZE || nhi[2] - nlo[2] > CHAR_SHADOW_SIZE) {
+        f32 most = near[i].was ? CHAR_SHADOW_SIZE : CHAR_SHADOW_JOIN;
+        if (nhi[0] - nlo[0] > most || nhi[1] - nlo[1] > most || nhi[2] - nlo[2] > most) {
             continue;
         }
         if (em->Motion.Mot_flag & 0x00100000) {
@@ -1948,6 +1973,29 @@ void CharacterShadowTrans()
     c->axis[3] = -PSVECDotProduct(&dir, &org) - lo[2];
     c->reach = hi[2] - lo[2];
     c->size = hi[0] - lo[0] > hi[1] - lo[1] ? hi[0] - lo[0] : hi[1] - lo[1];
+    // A parallel light: the texels stay at the same places in the world. A map that fits the characters exactly moves and
+    // stretches by parts of a texel each frame, and every edge trembles. So: width in steps, corner on the soft map's texels.
+    f32 corner[2] = {0.0f, 0.0f};
+    if (!point) {
+        static f32 width;
+        f32 need = c->size + 2.0f * c->size / 128.0f + 56.0f;
+        if (need > width || need < width - 2.0f * CHAR_SHADOW_STEP) {
+            width = CHAR_SHADOW_STEP * (f32) (int) (need / CHAR_SHADOW_STEP + 1.0f);
+        }
+        f32 texel = width > 3584.0f ? width / 128.0f : 28.0f;   // of the soft map
+        for (int j = 0; j < 2; j++) {
+            f32 at = PSVECDotProduct(j ? &up : &side, &org);
+            f32 from = at + lo[j] - (width - (hi[j] - lo[j])) * 0.5f;
+            f32 step = (f32) (int) (from / texel);
+            if (step * texel > from) {
+                step -= 1.0f;   // rounded towards zero: down
+            }
+            corner[j] = step * texel;
+            lo[j] = corner[j] - at;
+            hi[j] = lo[j] + width;
+        }
+        c->size = width;
+    }
     // s = (side.(p - org) - lo) / (hi - lo), t the other way round along up; a point light divides by the distance from it
     const f32* a[2] = {&side.x, &up.x};
     for (int j = 0; j < 2; j++) {
@@ -1965,6 +2013,9 @@ void CharacterShadowTrans()
             c->row[j][x] = k * a[j][x] + (point ? 0.5f * c->axis[x] : 0.0f);
         }
         c->row[j][3] = -k * (a[j][0] * o->x + a[j][1] * o->y + a[j][2] * o->z) + at0;
+        if (!point) {
+            c->row[j][3] = j ? (corner[1] + c->size) / c->size : -corner[0] / c->size;
+        }
     }
     for (int x = 0; x < 3; x++) {
         c->row[2][x] = point ? c->axis[x] : 0.0f;

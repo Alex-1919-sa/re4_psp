@@ -119,6 +119,53 @@ void SmdSetup(int blockNo)
 // Creates a cObj (createBack 2) for every used cSmdWork (id != 0xFF), registers it by id (0xFE = not
 // registered) and work index, gives it its model / motion / placement (SmdSetParam) and its SMX
 // parameters; a work already owned by another block is an error. Returns -1 on a model failure.
+#if RE4_PSP
+// How many layers of other room models lie over a model (tools: PC table from the disc's room data): gx draws it that many small
+// depth steps further away, so walls, floors and what lies on them do not flicker.
+#include "scr_depth.inc"
+static u8 scrDepth[1024];   // by ObjMgr work
+
+int ScrDepthLevel(cModel* m)
+{
+    if (m->kindid != 2 || ObjMgr.pArray == NULL) {
+        return 0;
+    }
+    u32 no = ((u32) m - (u32) ObjMgr.pArray) / ObjMgr.size;
+    return no < 1024 ? scrDepth[no] : 0;
+}
+
+static void scrDepthSet(cObj* obj, int blkNo, int work)
+{
+    static const ScrDepthRoom* r;
+    u32 no = ((u32) obj - (u32) ObjMgr.pArray) / ObjMgr.size;
+    int lv = 0;
+
+    if (work == 0 || r == NULL || r->room != pG->room_id) {
+        r = NULL;
+        for (u32 i = 0; i < sizeof(scr_depth_room) / sizeof(scr_depth_room[0]); i++) {
+            if (scr_depth_room[i].room == pG->room_id) {
+                r = &scr_depth_room[i];
+            }
+        }
+    }
+    if (blkNo == -1 && r != NULL && r->num == pSmd->nModel) {
+        lv = scr_depth_data[r->ofs + work / 2] >> (work & 1) * 4 & 15;
+    }
+    // r404: two sky shells 4 m apart at 590 m, and two sea layers 1 m apart. With 16 bits one depth unit is 13 m there, so
+    // the bright shell came through the other as flickering white lines (user, 2026-12-23): the back ones lie further away
+    if (blkNo == -1 && pG->room_id == 0x404 && pSmd->nModel == 163) {
+        if (work == 162) {
+            lv = 6;
+        } else if (work == 160) {
+            lv = 2;
+        }
+    }
+    if (no < 1024) {
+        scrDepth[no] = lv;
+    }
+}
+#endif
+
 int setObj(int blkNo)
 {
     cSmdWork* w = pSmd->getWorkPtr(0);
@@ -135,6 +182,9 @@ int setObj(int blkNo)
             continue;
         }
         workInit(obj);
+#if RE4_PSP
+        scrDepthSet(obj, blkNo, i);
+#endif
         if (scrObjTbl[w->WorkNo] == NULL && w->WorkNo != 0xFE) {
             scrObjTbl[w->WorkNo] = obj;
         }

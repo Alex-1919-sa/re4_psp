@@ -31,8 +31,8 @@
 #include "occl_box.h"
 
 /* VRAM offsets: map colour (32 KB) and z (16 KB) inside the main z buffer */
-#define OCC_FB RE4_FB_DEPTH
-#define OCC_ZB (RE4_FB_DEPTH + OCCL_W * OCCL_H * 4)
+#define OCC_FB (RE4_FB_DEPTH + OCCL_DEPTH_LINE * RE4_FB_STRIDE * 2u)
+#define OCC_ZB (OCC_FB + OCCL_W * OCCL_H * 4)
 #define OCCL_NEAR 200.0f    /* mm */
 #define OCCL_WIDE 1.3f      /* map field of view: tan(half angle) x this */
 #define OCCL_EYE_MAX 300.0f /* mm: eye prediction error past which the map is not used */

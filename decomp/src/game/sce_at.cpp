@@ -32,6 +32,7 @@
 #include "pad.h"
 #include "est.h"
 #include "esp.h"
+#include "espgen.h"
 #include "shadow.h"
 #include "room_data.h"
 #include "etc_model.h"
@@ -102,7 +103,7 @@ static inline u32* flags51BC()
 // Door unlock bits (SCE_AT_DATA_DOOR key_flg).
 static inline u32* doorUnlock()
 {
-    return pG->Key_flg;
+    return KeyFlgTbl();
 }
 // Global ITEM_SET flags (SCE_AT_DATA_ITEM flagNo): the item was taken.
 static inline u32* itemFlags()
@@ -112,7 +113,7 @@ static inline u32* itemFlags()
 // Global item-found flags (Item_flg[4..]): the item was seen / its area found.
 static inline u32* itemFindFlags()
 {
-    return &pG->Item_flg[4];
+    return pG->stage_no == 5 ? St5FindFlg : &pG->Item_flg[4];   // PSP port: Separate Ways
 }
 // Halfword fields of the save items: the original forms the address as integer arithmetic with the index
 // first (`idx*16 + ((u32)pG + ofs)`): non-struct MEM with an unflagged base, so pG is reloaded after
@@ -236,7 +237,14 @@ void sceAtDebugDisp();
 void sceAtItemFindCheck();
 static void sceAtDataLoopInit();
 
-static SceAtFuncTbl sceAtFunc_tbl[21] = {
+// PSP port: PS2 type 21, the places Ada's grappling hook reaches (Separate Ways).
+int sceAtFunc_ada_wire(SCE_AT_DATA* w, cModel*)
+{
+    SceExec(0x12, (TaskFunc) SceAdaHookShot, w, 0, SCE_PRIO_DEF_2, 0);
+    return 0;
+}
+
+static SceAtFuncTbl sceAtFunc_tbl[22] = {
     {sceAtFunc_normal, 0},      // 0x00
     {sceAtFunc_door, 1},        // 0x01
     {sceAtFunc_exec, 0},        // 0x02
@@ -258,6 +266,7 @@ static SceAtFuncTbl sceAtFunc_tbl[21] = {
     {sceAtFunc_hide, 0},        // 0x12
     {sceAtFunc_pos_jump, 0},    // 0x13
     {sceAtFunc_normal, 0},      // 0x14  item parent
+    {sceAtFunc_ada_wire, 0},    // 0x15
 };
 
 // Room start: resets the area system (ordering table, hit / exec flags, reservations) and links the
@@ -454,7 +463,7 @@ void SceAtCheck()
         case 0x45:
             break;
         default:
-            if (em->id > 0x3F) {
+            if (em->id > 0x3F && !EM_ID_SW(em->id)) {
                 continue;
             }
             break;
@@ -567,6 +576,12 @@ int sceAtCheck_main(cEm* em, int target_type)
             case SCEAT_ID_DOOR:
                 c |= ACTCTR_DOOR_COLOR;
                 break;
+            case SCEAT_ID_ADA_WIRE:   // only when the player looks at the far end (60 degrees each side)
+                if ((w->hit_type & 1) && fabsf(Muku(&em->pos, &w->ada_wire.pos2, em->ang.y, PI)) > PI / 3.0f) {
+                    continue;
+                }
+                c |= ACTCTR_HOOKSHOT_COLOR;
+                break;
             case SCEAT_ID_STOOP:
                 if (PlGetStatus() & 0x8000) {
                     continue;
@@ -593,8 +608,8 @@ int sceAtCheck_main(cEm* em, int target_type)
                 break;
             }
 #ifdef RE4_PSP
-            if (ft > 0x14) {
-                continue;  // PS2 data has type 21 (Ada's grapple points, Separate Ways): no handler in this code
+            if (ft > 0x15) {
+                continue;
             }
 #endif
             ActBtn.set(kind, w->priority, (void*) sceAtFunc_tbl[ft].func, w, c, DISP_A_NORMAL, ACT_FUNC_SCE_AT, (void*) em);
@@ -605,7 +620,7 @@ int sceAtCheck_main(cEm* em, int target_type)
                 continue;
             }
         }
-        if (ft > 0x14) {
+        if (ft > 0x15) {
             continue;
         }
         if (hit != 0 && sceAtFunc_tbl[ft].exclusive != 0) {
@@ -1096,10 +1111,10 @@ void sceAtGetItem(SCE_AT_ITEM* w)
         put = ItemMgr.get(it->item_id, it->item_num);
         if (it->item_id == 0x73) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_time, 0);
-            cMes.MesSet(MES_CORE(0x94), 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x94), 0x64, y, 0x11, 0, 0, 4);   // PS2: no currency sign after the number
         } else if (it->item_id == 0x75) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_point, 0);
-            cMes.MesSet(MES_CORE(0x95), 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x95), 0x64, y, 0x11, 0, 0, 4);   // PS2: no currency sign after the number
         } else {
             if ((s32) money < (s32) pG->peseta) {
                 cMes.MesSetNumber(0, pG->peseta - money, 0);
@@ -1107,7 +1122,7 @@ void sceAtGetItem(SCE_AT_ITEM* w)
             cMes.MesSet(0x14, 0x64, y, 0x10000011, 0, 0, 4);
         }
         mes = 0;
-        SndCall(0, 0x10, 0, 0, 0, 0);
+        SndCall(0, it->item_id == 0x73 ? 0x40 : it->item_id == 0x75 ? 0 : 0x10, 0, 0, 0, 0);   // PS2 (SLUS-21134 0x267CDC, 0x268884): the hourglasses have their own sounds
         break;
     }
     case 3:
@@ -1351,10 +1366,10 @@ void sceAtGetItem_NoModel(SCE_AT_ITEM* w)
         put = ItemMgr.get(it->item_id, it->item_num);
         if (it->item_id == 0x73) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_time, 0);
-            cMes.MesSet(MES_CORE(0x94), 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x94), 0x64, y, 0x11, 0, 0, 4);   // PS2: no currency sign after the number
         } else if (it->item_id == 0x75) {
             cMes.MesSetNumber(0, ItemMgr.m_bonus_point, 0);
-            cMes.MesSet(MES_CORE(0x95), 0x64, y, 0x10000011, 0, 0, 4);
+            cMes.MesSet(MES_CORE(0x95), 0x64, y, 0x11, 0, 0, 4);   // PS2: no currency sign after the number
         } else {
             if ((s32) money < (s32) pG->peseta) {
                 cMes.MesSetNumber(0, pG->peseta - money, 0);
@@ -1362,7 +1377,7 @@ void sceAtGetItem_NoModel(SCE_AT_ITEM* w)
             cMes.MesSet(0x14, 0x64, y, 0x10000011, 0, 0, 4);
         }
         mes = 0;
-        SndCall(0, 0x10, 0, 0, 0, 0);
+        SndCall(0, it->item_id == 0x73 ? 0x40 : it->item_id == 0x75 ? 0 : 0x10, 0, 0, 0, 0);   // PS2 (SLUS-21134 0x267CDC, 0x268884): the hourglasses have their own sounds
         break;
     }
     case 3:
@@ -1905,7 +1920,7 @@ int sceAtCheckLadderUp(SCE_AT_DATA_LADDER* ladder, cModel* pEm)
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* em = EmMgr.fastAt(i);
 
-        if (em->id <= 0x20 && pEm != em) {
+        if ((em->id <= 0x20 || EM_ID_SW(em->id)) && pEm != em) {
             if (AreaHitCheck(&area, &em->pos) == 1) {
                 return 0;
             }
@@ -4086,6 +4101,9 @@ void sceAtSetItem(SCE_AT_ITEM* w)
 #endif
             ok = 0;
         } else if (bitOff(it->ctrl_flag) && em != 0) {
+            if (SysFlagChk(pG, SYS_SEPARATE_WAYS) && it->eff_type >= 3 && it->eff_type <= 6) {   // PSP port: PS2
+                it->eff_type = 2;
+            }
             it->item_pos = em->pos;
             it->item_pos.y += 50.0f;
             if (it->open_ang == 0.0f) {
@@ -4254,6 +4272,49 @@ void sceAtItemEffDelete(SCE_AT_DATA_ITEM* it)
     }
 }
 
+// PSP port (user, 2026-12-23): the light over the Mercenaries' hourglasses is yellow. The bonus one (0x75) has the red
+// light of the healing items (est 0x33); the time one (0x73, est 0x4D, eff_sys.cpp) still turns red in r403's sunset.
+static ESPSEQ_CONTROL* hourglassGlow(int id)
+{
+    static ESPSEQ_CONTROL c;
+
+    memset(&c, 0, sizeof(c));
+    if (id == 0x75) {
+        c.OverWrite_flg = 4;
+        c.Col_start_r = 255;   // the same in the four levels (user, 2026-12-23)
+        c.Col_start_g = 215;
+        c.Col_start_b = 40;
+        c.Col_start_a = 140;
+        return &c;
+    }
+    if (id == 0x73 && pG->room_id == 0x403) {
+        c.Mul_flg = 4;
+        c.Col_start_r = 255;   // the colour as it is: the control only marks the light column (esp_sub.cpp)
+        c.Col_start_g = 255;
+        c.Col_start_b = 255;
+        c.Col_start_a = 255;
+        return &c;
+    }
+    return 0;
+}
+
+// The bonus one's glitter (est 0x21, bluish white): yellow too.
+static ESPSEQ_CONTROL* hourglassSpark(int id)
+{
+    static ESPSEQ_CONTROL c;
+
+    if (id != 0x75) {
+        return 0;
+    }
+    memset(&c, 0, sizeof(c));
+    c.Mul_flg = 4;
+    c.Col_start_r = 255;
+    c.Col_start_g = 225;
+    c.Col_start_b = 60;
+    c.Col_start_a = 255;
+    return &c;
+}
+
 // Starts the item's glow effect for its effType (1 plain glow 0x21 / on a model 0x2D, 2 recovery
 // 0x33 + glow, 3 0x2C, 4 treasure 0x31, 5 ammo 0x2F, 7 0x46, 8 falling 0x33 800 below, 9 0x4D) at
 // item.pos + ofs (or on model `m`); items on a parent get the parts-relative variants (only the
@@ -4298,8 +4359,8 @@ void sceAtItemEffSet(SCE_AT_ITEM* w, cModel* pModel)
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x31, 0xC00, it->eff_setno, parent, 0);
                 break;
             case 2:
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x33, 0xC00, it->eff_setno, parent, 0);
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x21, 0xC00, it->eff_setno, parent, 0);
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x33, 0xC00, it->eff_setno, parent, hourglassGlow(it->item_id));
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x21, 0xC00, it->eff_setno, parent, hourglassSpark(it->item_id));
                 break;
             case 7:
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x46, 0xC00, it->eff_setno, parent, 0);
@@ -4312,7 +4373,7 @@ void sceAtItemEffSet(SCE_AT_ITEM* w, cModel* pModel)
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x21, 0xC00, it->eff_setno, parent, 0);
                 break;
             case 9:
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x4D, 0xC00, it->eff_setno, parent, 0);
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x4D, 0xC00, it->eff_setno, parent, hourglassGlow(it->item_id));
                 break;
             case 6:
                 break;
@@ -4341,8 +4402,8 @@ void sceAtItemEffSet(SCE_AT_ITEM* w, cModel* pModel)
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x31, 0xC00, it->eff_setno, 0, 0);
                 break;
             case 2:
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x33, 0xC00, it->eff_setno, 0, 0);
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x21, 0xC00, it->eff_setno, 0, 0);
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x33, 0xC00, it->eff_setno, 0, hourglassGlow(it->item_id));
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x21, 0xC00, it->eff_setno, 0, hourglassSpark(it->item_id));
                 break;
             case 7:
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x46, 0xC00, it->eff_setno, 0, 0);
@@ -4355,7 +4416,7 @@ void sceAtItemEffSet(SCE_AT_ITEM* w, cModel* pModel)
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x21, 0xC00, it->eff_setno, 0, 0);
                 break;
             case 9:
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x4D, 0xC00, it->eff_setno, 0, 0);
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x4D, 0xC00, it->eff_setno, 0, hourglassGlow(it->item_id));
                 break;
             case 6:
                 break;
@@ -4514,7 +4575,7 @@ void sceAtItemDisappearEffSet(SCE_AT_ITEM* w, cModel* pModel)
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x32, 0xC00, it->eff_setno, pModel, 0);
                 break;
             case 2:
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x34, 0xC00, it->eff_setno, pModel, 0);
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x34, 0xC00, it->eff_setno, pModel, hourglassGlow(it->item_id));
                 break;
             case 7:
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x47, 0xC00, it->eff_setno, pModel, 0);
@@ -4543,7 +4604,7 @@ void sceAtItemDisappearEffSet(SCE_AT_ITEM* w, cModel* pModel)
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x32, 0xC00, it->eff_setno, 0, 0);
                 break;
             case 2:
-                EstSet(0, -1, &p, 0, EFF_CORE, 0x34, 0xC00, it->eff_setno, 0, 0);
+                EstSet(0, -1, &p, 0, EFF_CORE, 0x34, 0xC00, it->eff_setno, 0, hourglassGlow(it->item_id));
                 break;
             case 7:
                 EstSet(0, -1, &p, 0, EFF_CORE, 0x47, 0xC00, it->eff_setno, 0, 0);
@@ -4669,5 +4730,29 @@ void sceAtItemDisappearEffSet(SCE_AT_ITEM* w, cModel* pModel)
     case 8:
     case 9:
         break;
+    }
+}
+
+// PSP port, Separate Ways (PS2 SceAtItemEmItemDelete): takes away the items enemies have dropped.
+void SceAtItemEmItemDelete()
+{
+    SCE_AT_DATA* w = sceAtGetOtAddr(sceAtSetOtStart());
+
+    while (w != 0) {
+        SCE_AT_DATA* next = sceAtGetOtAddr(w);
+
+        if ((w->be_flg & 1) && w->id == 3 && (((SCE_AT_ITEM*) w)->item.ctrl_flag & 0x20)) {
+            SCE_AT_ITEM* it = (SCE_AT_ITEM*) w;
+
+            sceAtItemEffDelete(&it->item);
+            it->item.ctrl_flag &= ~0x20;
+            SceAtSetEnable(w->no, 0);
+            releaseModel(it, 0);
+            if (w->be_flg & 4) {
+                Mem_free(w);
+                DelPrim(&pS->ot[15], (u32*) w);
+            }
+        }
+        w = next;
     }
 }

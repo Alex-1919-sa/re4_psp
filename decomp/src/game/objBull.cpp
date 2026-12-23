@@ -843,7 +843,7 @@ void objBullMoveAdjustEM(cObjBull* pObj)
             } else if (em->id == 3) {
                 objBullSetAdjust(pObj, em);
             } else if (em->id > 0xF) {
-                if (em->id <= 0x40) {
+                if (em->id <= 0x40 || EM_ID_SW(em->id)) {
                     objBullSetAdjust(pObj, em);
                 }
             }
@@ -1331,7 +1331,7 @@ int SubCkNearEm()
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* em = EmMgr.fastAt(i);
 
-        if (em->isAlive() && em->id > 0xF && em->id <= 0x20 && em->hp > 0 && (em->be_flag & 2)) {
+        if (em->isAlive() && EM_ID_GANADO(em->id) && em->hp > 0 && (em->be_flag & 2)) {
             PSMTXMultVec(inv, &em->pos, &v);
             if (v.x < -2000.0f) {
                 continue;

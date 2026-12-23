@@ -106,6 +106,13 @@ def ps2_t4(gx0):
     return r
 
 
+def ps2_menu(gx0):
+    """a menu picture (ss/) with the PS2's own 16 colours: T4. As DXT1 the grey fades of the save and map screens got pink
+    and green stripes"""
+    import ps2swap
+    return CUR_PATH.startswith("ss/") and gx0 in ps2swap.T4_EXACT and gx0 not in ps2swap.T4_BAD and ps2_t4(gx0)
+
+
 def ps2_fx(gx0):
     """--ps2: an effect-pack texture with a T4 entry (ps2swap.T4_FX): T4 on any path. 2026-12-05: etc/core.das is not a
     3D path (cap 512, no T4), so its glows / flames stayed DXT1 with 1-bit alpha: hard discs around the torches."""
@@ -133,7 +140,7 @@ def tpl(d, base=0, fit=True):
     # TEX_CAP (2026-11-12, GE texture fetch is a frame limit on the PSP): mipmapped textures drop their top levels
     # until both sides fit; single-level ones are resampled like the 512 case
     fitted = {}
-    cap = TEX_CAP if fit and CUR_PATH.split("/")[0] in ("em", "st1", "st2", "st3", "st4") else texconv.GE_MAX   # 3D only; menus / HUD keep 512
+    cap = TEX_CAP if fit and CUR_PATH.split("/")[0] in ("em", "st1", "st2", "st3", "st4", "st5") else texconv.GE_MAX   # 3D only; menus / HUD keep 512
     if cap == TEX_CAP and CUR_PATH.startswith("em/pl"):
         cap = max(cap, PL_CAP)
     # half size (user 2026-11-20): every enemy texture, and the ground (rooms' colour + mask pairs, both halves)
@@ -223,13 +230,13 @@ def tpl(d, base=0, fit=True):
                 gemodel.texture(gx0, w, h, fmt)   # level 0 stays GX here: a padded GE copy in the sidecar
             elif nconv and fmt == 14 and data not in t4_bad and ps2_t8(gx0):
                 t4_done[data] = gemodel.texture_t8(*ps2_t8(gx0), w, h)   # the texels here stay DXT1, for when the sidecar has no room
-            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and (mipcap or ps2_fx(gx0) or face and ps2_t4(gx0)) and len(gx0) == size0 and data not in t4_bad:
+            elif nconv and fmt == 14 and (d[o + 0x22] == 0 or T4_GCMIP) and (mipcap or ps2_fx(gx0) or face and ps2_t4(gx0) or ps2_menu(gx0)) and len(gx0) == size0 and data not in t4_bad:
                 # single-level 3D CMPR -> swizzled T4 in place (same size), its palette in the sidecar; the glue binds
                 # T4 when it finds the palette. TEX_MIPS=1: the old DXT1 mip levels.
                 r = (ps2_t4(gx0) if TEX_T4 else None) or (texconv.cmpr_t4(gx0, w, h) if TEX_T4 else None)
                 if r and len(r[1]) == size0:
                     d[base + data:base + data + size0] = r[1]
-                    t4_done[data] = gemodel.texture_clut(r[1], w, h, r[0], *(texconv.t4_mips([tuple(c) for c in r[0]], r[1], w, h) if T4_MIPS else (0, b"")))
+                    t4_done[data] = gemodel.texture_clut(r[1], w, h, r[0], *(texconv.t4_mips([tuple(c) for c in r[0]], r[1], w, h) if T4_MIPS and (mipcap or face or not ps2_menu(gx0)) else (0, b"")))
                 elif TEX_MIPS:
                     nmip, mips = texconv.cmpr_mips(gx0, w, h)
                     if nmip:

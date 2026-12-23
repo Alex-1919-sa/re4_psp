@@ -113,3 +113,42 @@ extern "C" const volatile u32 *glue_ge_hw(void)
     kcall(ge_hw_read, 0x80000000u);
     return ge_hw;
 }
+/* A lost GE interrupt (2026-12-22, r104: after the merchant's movie, while the ME changed hands): the GE had run the list's FINISH
+ * and END and stood still, but the kernel never heard of it: the list stayed "drawing" and nothing was drawn any more. The GE
+ * runs these two commands once more, which raises the interrupt again. 1 = done, 0 = the GE is not in that state */
+static volatile u32 ge_lost[6];
+static int ge_resend(void)
+{
+    volatile u32 *exec = (volatile u32 *)0xBD400100u, *pc = (volatile u32 *)0xBD400108u, *stall = (volatile u32 *)0xBD40010Cu;
+    volatile u32 *mask = (volatile u32 *)0xBC300008u;
+    u32 a = *pc & 0x0FFFFFFCu;
+    ge_lost[0] = 0;
+    if ((*exec & 1) || a != (*stall & 0x0FFFFFFCu) || a < 0x08800008u || a >= 0x0C000000u) {
+        return 0;
+    }
+    const volatile u32 *w = (const volatile u32 *)(0xA0000000u | (a - 8));
+    if (w[0] >> 24 != 0x0F || w[1] >> 24 != 0x0C) {
+        return 0;
+    }
+    ge_lost[1] = a;
+    ge_lost[2] = *(volatile u32 *)0xBD400304u;
+    ge_lost[3] = *(volatile u32 *)0xBD400308u;
+    ge_lost[4] = *(volatile u32 *)0xBC300000u;
+    ge_lost[5] = *mask;
+    *mask |= 1u << 25; /* the GE's interrupt line */
+    *pc = a - 8;
+    __asm__ volatile("sync");
+    *exec = 1;
+    __asm__ volatile("sync");
+    ge_lost[0] = 1;
+    return 1;
+}
+extern "C" const volatile u32 *glue_ge_resend(void)
+{
+    if (!me_worker) {
+        return 0;
+    }
+    ge_lost[0] = 0;
+    kcall(ge_resend, 0x80000000u);
+    return ge_lost[0] ? ge_lost : 0;
+}

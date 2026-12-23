@@ -350,18 +350,19 @@ ReadFile EmFileTbl[64] = {
     { 0x99, 0x9A, 1 }, { 0x82, 0x83, 1 }, { 0xB8, 0xB9, 1 }, { 0x7F, 0x80, 1 },
     { 0x8C, 0x8D, 1 }, { 0x9B, 0x9C, 1 }, { 0xB6, 0xB7, 1 }, { 0x18, 0x19, 1 },
 };
+// PSP port: 0x112.. = the enemies with Ada's own kick and damage motions, as on the PS2 (dvd.cpp)
 ReadFile EmFileTbl_Ada[64] = {
     { 0x06, 0x00, 0 }, { 0x06, 0x00, 0 }, { 0x79, 0x7A, 1 }, { 0x62, 0x63, 1 },
     { 0x49, 0x4A, 1 }, { 0x1B, 0x63, 1 }, { 0x18, 0x19, 1 }, { 0x18, 0x19, 1 },
     { 0x18, 0x19, 1 }, { 0x18, 0x19, 1 }, { 0x18, 0x19, 1 }, { 0x18, 0x19, 1 },
     { 0x18, 0x19, 1 }, { 0x18, 0x19, 1 }, { 0x75, 0x76, 1 }, { 0x5D, 0x5E, 1 },
-    { 0x18, 0x19, 1 }, { 0x1E, 0x1F, 1 }, { 0x2B, 0x2C, 1 }, { 0x38, 0x4F, 1 },
-    { 0x39, 0x50, 1 }, { 0x2E, 0x2F, 1 }, { 0xE4, 0x31, 1 }, { 0x32, 0x33, 1 },
-    { 0x34, 0x35, 1 }, { 0x36, 0x37, 1 }, { 0x3A, 0x3B, 1 }, { 0x3C, 0x3D, 1 },
-    { 0xE5, 0x9E, 1 }, { 0xE6, 0xAB, 1 }, { 0xB0, 0xB1, 1 }, { 0xE7, 0x05, 1 },
+    { 0x112, 0x19, 1 }, { 0x113, 0x1F, 1 }, { 0x114, 0x2C, 1 }, { 0x115, 0x4F, 1 },
+    { 0x116, 0x50, 1 }, { 0x117, 0x2F, 1 }, { 0xE4, 0x31, 1 }, { 0x118, 0x33, 1 },
+    { 0x34, 0x35, 1 }, { 0x119, 0x37, 1 }, { 0x11A, 0x3B, 1 }, { 0x11B, 0x3D, 1 },
+    { 0xE5, 0x9E, 1 }, { 0xE6, 0xAB, 1 }, { 0x11C, 0xB1, 1 }, { 0xE7, 0x05, 1 },
     { 0xE8, 0x0D, 1 }, { 0x0E, 0x0F, 1 }, { 0x10, 0x11, 1 }, { 0x12, 0x13, 1 },
     { 0x14, 0x15, 1 }, { 0x16, 0x17, 1 }, { 0x20, 0x21, 1 }, { 0x25, 0x26, 1 },
-    { 0x29, 0x2A, 1 }, { 0x3E, 0x3F, 1 }, { 0x40, 0x41, 1 }, { 0x43, 0x44, 1 },
+    { 0x29, 0x2A, 1 }, { 0x3E, 0x3F, 1 }, { 0x40, 0x41, 1 }, { 0x11D, 0x44, 1 },
     { 0x47, 0x48, 1 }, { 0x4B, 0x4C, 1 }, { 0x53, 0x54, 1 }, { 0x55, 0x56, 1 },
     { 0x57, 0x58, 1 }, { 0xA6, 0xA7, 1 }, { 0x96, 0x97, 1 }, { 0x18, 0x19, 1 },
     { 0x64, 0x65, 1 }, { 0x7B, 0x7C, 1 }, { 0xA3, 0xA4, 1 }, { 0x18, 0x19, 1 },
@@ -405,10 +406,31 @@ ReadFile EmFileTbl_Klauser[64] = {
     { 0x8C, 0x8D, 1 }, { 0x9B, 0x9C, 1 }, { 0xB6, 0xB7, 1 }, { 0x18, 0x19, 1 },
 };
 
+// PSP port: the enemies of Separate Ways (PS2 ids 0x3F, 0x42, 0x43, 0x44, 0x4E; the 0x4x ones are 0x6x here)
+static ReadFile* swEmFile(int id)
+{
+    static ReadFile tbl[5] = { { 260, 261, 1 }, { 262, 263, 1 }, { 264, 265, 1 }, { 266, 267, 1 }, { 268, 269, 1 } };
+
+    switch (id) {
+    case 0x62:
+        return &tbl[0];
+    case 0x63:
+        return &tbl[1];
+    case 0x64:
+        return &tbl[2];
+    case 0x6E:
+        return &tbl[3];
+    case 0x3F:
+        return &tbl[4];
+    }
+    return NULL;
+}
+
 // Reads the enemy file for `id` from the per-character file table (EmFileTbl*; entries with a DLL
 // become "em*.drs"): to `addr`, or to a new allocation (grown to `size` if smaller) when addr is
 // NULL; the REL part after the data offset at +4 is copied out when it does not fit. Sleeps on the
 // scenario task if inside it. Fills `m`; returns 1 on success.
+extern "C" u32 re4_rel_id(const char* path);
 int readEmData(MODULE_DAT* m, int id, void* addr, u32 size)
 {
     DVD_READINFO info;
@@ -440,6 +462,9 @@ int readEmData(MODULE_DAT* m, int id, void* addr, u32 size)
     case 4:
         e = &EmFileTbl_Klauser[id];
         break;
+    }
+    if (swEmFile(id) != NULL) {
+        e = swEmFile(id);
     }
     if (e->file == 0) {
         return 0;
@@ -498,6 +523,22 @@ int readEmData(MODULE_DAT* m, int id, void* addr, u32 size)
         pArc = addr;
         newSize = len;
     }
+#ifdef RE4_PSP
+    if (e->dll != 0 && *(u32*) ((u8*) pArc + 4) == 0) {
+        // the PS2 files of the bonus characters' enemies (em46..em70) have no module (offset 0), like Ada's pl0b / pl0c:
+        // the whole archive was copied as the "module", then "BSS SIZE OVER" forever. The code is in the program
+        static OSModuleHeader noModule[4];
+        u32 relId = re4_rel_id(FileTbl[e->dll].name);
+        m->ctrl_flag.off(MODULE_CTRL_DLL_MALLOC);
+        OSReport("enemy: %s has no module, %s linked by id %u\n", name, FileTbl[e->dll].name, (unsigned) relId);
+        if (relId != 0) {
+            OSModuleHeader* h = &noModule[m - EmReadModule];
+            memset(h, 0, sizeof(*h));
+            h->info.id = relId;
+            pModule = h;
+        }
+    } else
+#endif
     if (e->dll != 0) {
         pModule = (void*) (*(u32*) ((u8*) pArc + 4) + (u32) pArc);
         dataSize = (u32) pModule - (u32) pArc;
@@ -539,6 +580,9 @@ void setEmModule(MODULE_DAT* m, int id)
     case 4:
         e = &EmFileTbl_Klauser[id];
         break;
+    }
+    if (swEmFile(id) != NULL) {
+        e = swEmFile(id);
     }
     if (m->pDll != NULL) {
         if (!m->ctrl_flag.check(MODULE_CTRL_DLL_LINK)) {
@@ -691,7 +735,9 @@ void ReadPlayerData(int type, int costume)
         }
         break;
     case 2:
-        if (costume != 1) {
+        if (costume == 3) {
+            file = 0xFF;   // PSP port: pl16, Separate Ways
+        } else if (costume != 1) {
             file = 0xA8;
         } else {
             file = 0xB4;
@@ -740,6 +786,18 @@ void ReadPlayerData(int type, int costume)
         ReleasePlData();
         pArc = (void*) PL_DATA_ADDR;
         pModule = (OSModuleHeader*) (*(u32*) (data + 4) + (u32) data);
+#ifdef RE4_PSP
+        if (*(u32*) (data + 4) == 0) {
+            // the PS2 pl0b / pl0c (Ada) have no module in the archive (offset 0): the archive's own words were read as
+            // the header, "BSS SIZE OVER" forever. The code is in the program, found by its id (pl02 = 12)
+            static OSModuleHeader noModule;
+            memset(&noModule, 0, sizeof(noModule));
+            noModule.info.id = 12;
+            pModule = &noModule;
+            dataSize = size;
+            OSReport("player: %s has no module, pl02 linked by id\n", FileTbl[file].name);
+        } else
+#endif
         dataSize = (u32) pModule - (u32) data;
         bssSize = size - dataSize;
         size = dataSize;
@@ -801,11 +859,12 @@ ReadFile wep_data_leon[46] = {
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
 };
-ReadFile wep_data_ada[46] = {
+// PSP port: 4 and 7 (handgun and shotgun of Separate Ways) as on the PS2.
+ReadFile wep_data_ada[49] = {   // PSP port: 0x30 = the crossbow of Separate Ways
     { 0xCC, 0xCD, 0 }, { 0xD4, 0xD5, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
-    { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
+    { 0x100, 0x101, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x102, 0x103, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0xD8, 0xD9, 0 }, { 0xD6, 0xD7, 0 },
-    { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
+    { 0x10E, 0x10F, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0xB2, 0xB3, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
@@ -813,7 +872,8 @@ ReadFile wep_data_ada[46] = {
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
     { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
-    { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
+    { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
+    { 0x110, 0x111, 0 },
 };
 static ReadFile wep_data_hunk[46] = {
     { 0xCE, 0xCF, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 }, { 0x00, 0x00, 0 },
@@ -878,6 +938,11 @@ void ReadWepData(u32 no, u32 type)
 
     if (pG->pl_type == 4) {
         data = (u8*) Game.omake_wep_addr;
+#ifdef RE4_PSP
+    } else if (pG->pl_type == 2) {
+        // the PS2 Ada archives (0x11ac80 / 0x11f2c0) are bigger than the player slot (0x118000)
+        data = (u8*) WEP_DATA_ADDR + 0x8000;
+#endif
     } else {
         data = (u8*) WEP_DATA_ADDR;
     }
@@ -995,7 +1060,7 @@ void ReadWepData(u32 no, u32 type)
         TaskSleep(1);
     }
     total = info.read_size[0][0] + info.read_size[0][1];
-    if (total > WEP_DATA_MAX) {
+    if (total > (u32) (WEP_DATA_MAX - (pG->pl_type == 2 ? 0x8000 : 0))) {
         pLog->err(0, 0, "WEAPON_DATA IS TOO LARGE (DATA)");
 #line 1560 "D:/Bio4/Prog/read.cpp"
         HALT();
@@ -1003,6 +1068,15 @@ void ReadWepData(u32 no, u32 type)
     pG->pWep = (PlArc*) info.start_addr[0][0];
     pModule = (OSModuleHeader*) (*(u32*) (data + 4) + (u32) data);
     size = (u32) pModule - (u32) data;
+#ifdef RE4_PSP
+    if (*(u32*) (data + 4) == 0) {   // the PS2 weapons of Ada (wep48, wep54) have no module in the archive, as pl0b
+        static OSModuleHeader noModule;
+        memset(&noModule, 0, sizeof(noModule));
+        noModule.info.id = re4_rel_id(FileTbl[e->dll].name);
+        pModule = &noModule;
+        size = total;
+    }
+#endif
     bssSize = total - size;
     if (!WepReadModule.ctrl_flag.check(MODULE_CTRL_DLL_LINK)) {
         bss = NULL;

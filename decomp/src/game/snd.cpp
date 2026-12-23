@@ -575,6 +575,26 @@ int emSeCheck(u16* blk, u16* call_no, int id)
                 *blk = i + 8;
             }
             break;
+        case 0x62:   // PSP port: Separate Ways, the sound block of em42
+            if (pSnd->snd_em_id[i] == 0x42) {
+                *blk = i + 8;
+            }
+            break;
+        case 0x63:   // PSP port: Separate Ways, the sound block of em43
+            if (pSnd->snd_em_id[i] == 0x43) {
+                *blk = i + 8;
+            }
+            break;
+        case 0x64:   // PSP port: Separate Ways, the sound block of em44
+            if (pSnd->snd_em_id[i] == 0x15) {
+                *blk = i + 8;
+            }
+            break;
+        case 0x6E:   // PSP port: Separate Ways, the sound block of em4e
+            if (pSnd->snd_em_id[i] == 0x26) {
+                *blk = i + 8;
+            }
+            break;
         default:
             if (pSnd->snd_em_id[i] == id) {
                 *blk = i + 8;
@@ -660,6 +680,42 @@ void seRandomCheck(int blk, u16* call_no)
     if (g == 0) {
         return;
     }
+#if RE4_PSP
+    {   // PSP port: the disc has no random tables; the PS2 makes them when a block is loaded (SndSetSBL, SLUS 0x1721e0):
+        // group g = every SIT of the block with rnd_no g. The converter left them empty, so only the first of each enemy's
+        // phrases, hit and death voices was ever heard (user, 2026-12-23). Read from the SITs here, no table needed.
+        static u16 lastTbl[SND_ISS_BLK_MAX][32];   // last one played + 1
+        SND_SIT* s = Snd_iss_blk[blk].sit_adrs;
+        u32 n = Snd_iss_blk[blk].sit_num;
+        u32 num = 0;
+        u32 k;
+        u16 pick;
+
+        if (g < 0 || g >= 32) {
+            return;
+        }
+        for (k = 0; k < n; k++) {
+            num += s[k].rnd_no == g;
+        }
+        if (num == 0) {
+            return;
+        }
+        do {
+            u32 r = (u32) Rnd() % num;
+            pick = *call_no;
+            for (k = 0; k < n; k++) {
+                if (s[k].rnd_no == g && r-- == 0) {
+                    pick = (u16) k;
+                    break;
+                }
+            }
+            retry--;
+        } while (pick + 1 == lastTbl[blk][g] && retry != 0);
+        lastTbl[blk][g] = pick + 1;
+        *call_no = pick;
+        return;
+    }
+#endif
     data = SndMem.blk_mram[blk];
     tbl = (u32*) (data + ((u32*) data)[1]);
     if (tbl[g] == 0) {
@@ -706,10 +762,31 @@ u32 FootSeCall(u16 call_no, Vec* pos, u8 vol, u32 flag)
 // Door SE `no` (block 7) when the door block is loaded.
 u32 DoorSeCall(u16 call_no)
 {
-    if (!SND_BIT_CK(pSnd->blk_flag, 7)) {
+    // PS2 (SLUS-21134 0x16DD70): no door file. The room's own bank (block 6) holds an open / close pair per door kind; the
+    // room's DSE table (u32 n, n x {u16 other room, u16 kind[5]}) names the kind. call_no 0: leaving, 1: arrived.
+    static const u8 kind_se[12] = {0x64, 0x66, 0x68, 0x6A, 0x75, 0x77, 0x79, 0x7B, 0x7D, 0x7F, 0x81, 0x83};
+    static u16 from = 0xFFFF;
+    const u8* d = (const u8*) GetDataExt(pG->pRoom, "DSE", 0);
+    u16 other = call_no == 0 ? pG->RoomNo_next : from;
+    u32 door = pG->door_se < 5 ? pG->door_se : 0;
+    if (call_no == 0) {
+        from = pG->room_id;
+    } else {
+        pG->door_se = 0;
+    }
+    if (d == NULL) {
         return 0;
     }
-    return SndCall(7, call_no, 0, 0, 0, 0);
+    u32 n = *(const u32*) d;
+    for (u32 i = 0; i < n && i < 64; i++) {
+        const u16* e = (const u16*) (d + 4 + 12 * i);
+        if (e[0] == other) {
+            u16 kind = e[1 + door];
+            OSReport("door se: room %03x other %03x door %d kind %d call %d\n", pG->room_id, other, door, kind, call_no);
+            return kind < 12 ? SndCall(6, kind_se[kind] + call_no, 0, 0, 0, 0) : 0;
+        }
+    }
+    return 0;
 }
 
 void getCam2SndAngle(f32* pan, f32* span, f32* dist, Vec* pos);
@@ -787,6 +864,9 @@ u32 SndCall(u16 blk, u16 no, Vec* pos, int id, int vol, cUnit* obj)
 
     c->para_flag = 0;
     sit = Snd_get_sit_adrs(blk, no);
+    if (!(sit->flag & 0x4) && (sit->note & 0xFF) > 127) {
+        return 0;   // PSP port: a key outside the bank (r404 0x62, ladder steps): silent on the PS2, a random region here
+    }
     v = Snd_iss_get_sit_vol(blk, no);
     sv = Snd_iss_get_sit_svol(blk, no);
     pan = Snd_iss_get_sit_pan(blk, no);
@@ -1164,6 +1244,19 @@ u32 SndStrReq(int blk, int no, int flg, int time, int vol, f32 s_time)
         if (blk == 1 || flg >= 0) {
             w = NULL;
         }
+#ifdef __psp__
+        // PSP: a stream that faded out while the room loaded keeps its slot until the next SndMove; resuming it gave no music
+        // after a continue. Closed (rno 4 / 5) or gone: free the slot and start again. Still fading: drop a queued stop.
+        if (w != NULL) {
+            SND_STR* old = Snd_search_str_work_snd_id(w->play_id);
+            if (old == NULL || old->rno == 4 || old->rno == 5) {
+                memclr_asm(w, sizeof(BGM_STAT));
+                w = NULL;
+            } else if (w->stop_req == 1) {
+                old->req_flag &= ~0x8;
+            }
+        }
+#endif
         if (w == NULL) {
             wk = pullStrWorkNo();
             if (wk == -1) {
@@ -2335,6 +2428,32 @@ int SndBgmTblSet(u16 room_no, int tbl_no)
         }
     }
     return ret;
+}
+
+int SndBgmTblSet2(u16 room_no, int tbl_no)
+{
+    u16* rl = (u16*) ((u8*) SndMem.bgm_tbl + SndMem.bgm_tbl->list_ofs);
+    SndBgmRoom* r;
+    int i;
+    int j;
+    int k;
+
+    for (i = 0; rl[i] != 0xFFFF; i++) {
+        if (rl[i] == room_no) {
+            r = (SndBgmRoom*) ((u8*) SndMem.bgm_tbl + SndMem.bgm_tbl->room_ofs + ((u32*) ((u8*) SndMem.bgm_tbl + SndMem.bgm_tbl->room_ofs))[i]);
+            for (j = 0; j < (int) r->num; j++) {
+                if (r->e[j].id == tbl_no) {
+                    for (k = 0; k < 6; k++) {
+                        pSnd->room_bgm_tbl[k] = r->e[j].bgm[k];
+                        pSnd->room_str_tbl[k] = r->e[j].str[k];
+                    }
+                    return 1;
+                }
+            }
+            break;
+        }
+    }
+    return 0;
 }
 
 // Sets the auto-start bits of the room's BGM slot 0 (type bit0) / slot 1 (bit1) / stream (bit2)

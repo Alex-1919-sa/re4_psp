@@ -183,7 +183,7 @@ static int nr_packet_level(const NrMesh *m, f32 k)
         low_z += mv[2][a] * (mv[2][a] >= 0.0f ? lo[a] : hi[a]);
         high_z += mv[2][a] * (mv[2][a] >= 0.0f ? hi[a] : lo[a]);
     }
-    if (!(high_z <= -1.0f && -low_z <= fminf(dl_far, dl_far_prop))) {
+    if (!(high_z <= -1.0f && -low_z <= far_limit())) {
         return -1;
     }
     int level = -high_z <= dl_lod_dist ? 0 : -high_z <= dl_lod2_dist ? 1 : 2;
@@ -289,14 +289,14 @@ static int nr_far_box(const f32 mv[3][4], const f32 lo[3], const f32 hi[3])
         e += 4.0f * h[r] * h[r];
     }
     f32 near_z = -c[2] - h[2], far_z = -c[2] + h[2];
-    if (near_z <= dl_lod_dist || proj[0][2] != 0.0f || proj[1][2] != 0.0f) {
+    if (near_z <= dl_lod_dist || nr_backdrop || proj[0][2] != 0.0f || proj[1][2] != 0.0f) {
         return 0;
     }
     f32 x = fabsf(c[0]) * proj[0][0], y = fabsf(c[1]) * proj[1][1], hx = h[0] * proj[0][0], hy = h[1] * proj[1][1];
-    if (x - hx > far_z || y - hy > far_z || near_z > fminf(dl_far, dl_far_prop) || near_z * near_z > e * nr_scenery_ratio_sq) {
+    if (x - hx > far_z || y - hy > far_z || near_z > far_limit() || near_z * near_z > e * nr_scenery_ratio_sq) {
         return -1;
     }
-    if (far_z > fminf(dl_far, dl_far_prop) || (x + hx) * 240.0f > 1800.0f * near_z || (y + hy) * 240.0f > 1800.0f * near_z) {
+    if (far_z > far_limit() || (x + hx) * 240.0f > 1800.0f * near_z || (y + hy) * 240.0f > 1800.0f * near_z) {
         return 0;
     }
     return near_z > dl_lod2_dist ? 2 : 1;
@@ -401,7 +401,7 @@ static int nr_occl_cells(const NrMesh *m, u32 i, const GeometryEntry *e, f32 k)
     int any = 0;
     u32 fogged = 0, all = 0;
     const f32 *vz = position_matrices[current_position_matrix][2];
-    f32 fog_z = fog_ramp_on() && projection_type == 0 ? -fog_ge_end : -1e9f;
+    f32 fog_z = fog_hides() ? -fog_ge_end : -1e9f;
     const u8 *cp = e->ck;
     for (u32 c = 0; c < n; c++, cp += 20) {
         const s16 *b = (const s16 *)(cp + 8);
@@ -501,6 +501,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
             lo[a] = m->box.bmin[a] * k;
             hi[a] = m->box.bmax[a] * k;
         }
+        nr_backdrop = backdrop_box(position_matrices[current_position_matrix], lo, hi);
         box_mask = box_need_mask(lo, hi);
         nr_clip_mask_parts[0] += m->np;
         nr_clip_mask_parts[1] += m->np * __builtin_popcount(~box_mask & 63);
@@ -571,7 +572,7 @@ static inline __attribute__((always_inline)) int nr_submit_rigid(NrMesh *m, cons
         if (!e) {
             continue;
         }
-        int pf = cr >= 0 ? cr : projection_type != 0 || pd <= dl_lod_dist ? 0 : pd > dl_lod2_dist ? 2 : 1;
+        int pf = cr >= 0 ? cr : projection_type != 0 || pd <= dl_lod_dist || nr_backdrop ? 0 : pd > dl_lod2_dist ? 2 : 1; /* a sky keeps its shape */
         if (__builtin_expect(nr_dump_tris_frame && stat_frames == nr_dump_tris_frame, 0) && nr_occ_pm) { /* trisdump.txt */
             const struct NrPBox *b = test_box ? &pb[i] : 0;
             f32 c[3], h[3];
@@ -768,7 +769,29 @@ static int nr_draw_run(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4]
         /* occlusion (occl.c): placed models, not effects */
         nr_occ_v = !m->dyn && projection_type == 0 ? v : 0;
         nr_occ_pm = pm;
+        nr_backdrop = 0;
+        /* the sea and the coast of Assignment Ada reach the horizon: the game's own long fog, not the one that ends at the
+         * draw distance (it turned the sea into a flat light sheet; user, 2026-12-22) */
+        int sea = 0;
+        if (model_fog_on && !m->dyn && m->box.nv && fog_long_end > fog_long_start && backdrop_room()) {
+            f32 lo[3], hi[3];
+            for (int a = 0; a < 3; a++) {
+                lo[a] = m->box.bmin[a] * k;
+                hi[a] = m->box.bmax[a] * k;
+            }
+            sea = backdrop_box(mv, lo, hi) && !model_state_additive;
+        }
+        if (sea) {
+            /* no haze: on the PS2 the sea is almost black and the far trees are black against the sky (user, 2026-12-23) */
+            sceGuFog(1e7f, 2e7f, fog_color);
+        }
+        nr_long_fog = sea;
         int cr = nr_submit_rigid(m, mv, depth, k);
+        nr_long_fog = 0;
+        if (sea) {
+            sceGuFog(model_fog_start, model_fog_end, fog_color);
+        }
+        nr_backdrop = 0;
         nr_occ_v = 0;
         if (cr > 0) { /* nr_billboard_best_view: the view nr_billboard_pick_view picked above */
             if (nr_color_material_on) {
@@ -886,7 +909,13 @@ int nr_far_level(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void
         lo[a] = m->box.bmin[a] * k;
         hi[a] = m->box.bmax[a] * k;
     }
+    nr_backdrop = backdrop_box(mv, lo, hi);
+    if (nr_backdrop) { /* with its own fog: the normal path (nr_draw) */
+        nr_backdrop = 0;
+        return 0;
+    }
     int level = nr_far_box(mv, lo, hi);
+    nr_backdrop = 0;
     if (level <= 0) {
         nr_far_culled += level < 0;
         return level;
@@ -903,7 +932,7 @@ int nr_far_level(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void
 void nr_draw_far(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void *mesh, u32 color, int cull, int level)
 {
     static const u32 *run_end; /* the GE list right after the last model here: its state still stands */
-    static int run_cull;
+    static int run_cull, run_vertex_color;
     NrMesh *m = mesh;
     frame_begin();
     imm_leave();
@@ -925,6 +954,12 @@ void nr_draw_far(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], void
         ge_ambient = 0x12345678u;
         ge_diff_bad = 1;
         nr_baked_lighting(color);
+        run_vertex_color = nr_color_material_on;
+    } else if (run_vertex_color) {
+        /* the model before turned the colour material off after its list: without it this one drew without its baked colours
+         * (bright, bluish houses that flickered in rooms whose cut has a smaller colour factor than the baked one) */
+        sceGuColorMaterial(GU_AMBIENT);
+        nr_color_material_on = 1;
     }
     ge_clut_pre();
     nr_dxt_bound = 0;

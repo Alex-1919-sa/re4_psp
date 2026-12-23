@@ -73,6 +73,7 @@
 #include "eff_sys.h"
 #include "etc_model.h"
 #include "light_area.h"
+extern int re4_now_loading;      // main.cpp: "Loading..." on the black screen
 
 #ifdef __psp__
 // PSP port: 1 = a boss is alive. render_options.inl then lifts the draw limit and the fog wall that comes with it.
@@ -304,7 +305,7 @@ void gameInit()
     if (SysFlagChk(pG, SYS_LOAD_GAME)) {
         GameLoad();
     }
-    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME))) {
+    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || (SysFlagChk(pG, SYS_OMAKE_ETC_GAME)) || SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
         pG->game_mode = 5;
     }
     if (SysFlagChk(pG, SYS_NEW_GAME) || pG->SaveKind == 3) {
@@ -332,11 +333,14 @@ void gameStageInit()
         SysFlagOff(pG, SYS_CONTINUE_AFTER);
     }
     if (ExtFlagChk(pSys, EXT_COSTUME)) {
-        if (!SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+        if (!SysFlagChk(pG, SYS_OMAKE_ADA_GAME) && !SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
             if (!SysFlagChk(pG, SYS_OMAKE_ETC_GAME) && pG->room_id == 0x120 &&
                 (SysFlagChk(pG, SYS_NEW_GAME) || pG->SaveKind == 3)) {
                 int res;
 
+#if RE4_PSP
+                re4_now_loading = 0;   // a question on the screen
+#endif
                 DpfFlagOff(pG, DPF_MESSAGE);
                 cMes.setLayout(0, 0);
                 cMes.MesSet(150, 100, 336 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1, 1, 0, 0, 4);
@@ -392,6 +396,7 @@ void gameRoomInit()
 
     DC.setNBlkStop(1);
     SndReadAddrInit();
+    re4_now_loading = 1;
     gameRoomMemInit();
     if (pG->shooting_mode != 0) {
         pG->debug_mode = 0;
@@ -587,6 +592,7 @@ void gameRoomInit()
     DbgFlagOff(pG, DBG_ROOMJMP);
     Block.check(0);
     Filter09SetbUse(0, 1);
+    re4_now_loading = 0;
     fadeSetG(0x80000002, 0, 0, 0);
     fadeSetG(0x80000000, 20, 0, 0);
     SubScreenWait(15);
@@ -882,11 +888,25 @@ bool cGameSave::load(SAVE_DATA_HEAD* head)
         SndBgmTblInit();
         MerchantDataLoad(head->pMr);
         ItemMgr.load(head->pItm);
-        if (pG->game_cnt == 1) {
+        if (pG->game_cnt == 1 && !SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port: PS2, Leon's bonus stock is not Ada's
             Merchant2ndRoundInit();
         }
         ItemMgr.dumpType(7);
         pG->room_id = 0x120;
+        if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port: a new round of Separate Ways (title.cpp titleSeparate / titleExit)
+            pG->room_id = 0x500;
+            pG->room_id_prev = 0x500;
+            pG->JumpPoint = 0;
+            pG->Part = 0;
+            pG->pl_pos.x = 26161.0f;
+            pG->pl_pos.y = 1111.0f;
+            pG->pl_pos.z = 1115.0f;
+            pG->pl_ang_y = -1.82f;
+            pG->pl_type = 2;
+            pG->game_costume = 2;
+            pG->pl_costume = 3;
+            pG->chapter = 20;
+        }
     } else {
         RoomData.load(head->pRm);
         SscrnDataLoad(head->pSs);
@@ -1105,7 +1125,7 @@ void gameDiedemoCheck()
         DiedemoExec(90, 0);
     }
     if ((s16) pG->pl_life <= 0) {
-        if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
+        if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME) || SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
             DiedemoExec(90, 2);
         } else {
             DiedemoExec(90, 0);
@@ -1260,12 +1280,19 @@ void gameDoordemo()
     } else if (Flag54(0x80000) || Flag54(0x100)) {
         fadeSetG(0, 0, 0, 0);
     } else {
+        // PSP: the old room's bank plays the door (PS2), so before its memory is taken; the screen goes black first
+        u32 door_se = DoorSeCall(0);
         switch (SceSys.m_door_fade_eff) {
         case 0:
         default: {
             Filter09GetEFB_801D19E0();
             Filter09SetbUse(1, 1);
-            fadeSetG(0, 120, 0, 0);
+            fadeSetG(0, 50, 0, 0);
+            while (Fade[0].flags & 1) {
+                TaskSleep(1);
+            }
+            TaskSleep(1);
+            Filter09SetbUse(0, 1);   // its buffer goes with the room's memory
             break;
         }
         case 1: {
@@ -1279,6 +1306,9 @@ void gameDoordemo()
             fadeSetG(0, 0, 0, 0);
             break;
         }
+        }
+        for (int i = 0; door_se != 0 && i < 45 && SndEndCheck(door_se) == 0; i++) {
+            TaskSleep(1);
         }
     }
     if (!Flag54(0x80000) && !Flag54(0x100)) {
@@ -1308,9 +1338,6 @@ void gameDoordemo()
         while (SndStatDisp(req) == 0) {
             TaskSleep(1);
         }
-    }
-    if (!Flag54(0x80000) && !Flag54(0x100)) {
-        DoorSeCall(0);
     }
     pG->pl_pos = pG->NextPos;
     pG->pl_ang_y = pG->NextY;
@@ -1720,6 +1747,8 @@ void gameDebugDisp()
                 case 0x10:
                 case 0x11:
                 case 0x12:
+                case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66:
+                case 0x67: case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D:   // PSP port: Separate Ways
                 case 0x13:
                 case 0x14:
                 case 0x15:

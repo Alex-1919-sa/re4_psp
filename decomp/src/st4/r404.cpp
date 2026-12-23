@@ -215,13 +215,10 @@ u8 r404_initEmSet()
     // `&rot[n]` as the pos base plus the frame-slot distance, computed AFTER the two template copies.
     // ONE variable `t` serves both address chains so cse1 keeps a second real mulli and the re-set
     // chain gives the target's issue order.
-    u32 t = n * 12;
-    t += (u32) &pos;
-    Vec* b = (Vec*) t;
-    t = n * 12;
-    t += (u32) &pos;
-    t += 0x28;
-    Vec* r = (Vec*) t;
+    // PSP: the 0x28 bytes from pos to rot were the GameCube compiler's stack: here the player's angle came from other stack
+    // data, at times a NaN (black screen: the camera; enemies without heads: their neck angle)
+    Vec* b = &pos[n];
+    Vec* r = &rot[n];
     cPlayer* pl = pPL;
 
     pl->setPos(b);
@@ -274,8 +271,13 @@ int r404_setEm(u32 no, int force)
         return 0;
     }
     cEmWrap em;
+    if (RE4_PSP) {
+        MercEntryFree(no);   // PSP port: an entry whose enemy is gone can be set again
+    }
     if (!(pG->Em_list[no].be_flag & 2)) {
-        em.setEm(no, -1, 1, 1, 1);
+        if (!em.setEm(no, -1, 1, 1, 1) || em.getPtr() == errEm) {
+            return 0;
+        }
     } else {
         em.setPtr(no, -1, 1);
         if (em.ckResetEnable() == 0) {
@@ -521,7 +523,7 @@ static void r404_checkEmSetA()
     for (;;) {
         if (SceAtHitCheck(8) == 1) {
             r404_setEm6();
-            if (r404_work->cnt6 > 0xE) {
+            if (!RE4_PSP && r404_work->cnt6 > 0xE) {
                 break;
             }
         }
@@ -535,7 +537,7 @@ static void r404_checkEmSetB()
     for (;;) {
         if (SceAtHitCheck(9) == 1) {
             r404_setEm1_4();
-            if (r404_work->cnt1_4 > 0xE) {
+            if (!RE4_PSP && r404_work->cnt1_4 > 0xE) {
                 break;
             }
         }
@@ -549,7 +551,7 @@ static void r404_checkEmSetC()
     for (;;) {
         if (SceAtHitCheck(0xA) == 1) {
             r404_setEm2_5();
-            if (r404_work->cnt2_5 > 0xE) {
+            if (!RE4_PSP && r404_work->cnt2_5 > 0xE) {
                 break;
             }
         }
@@ -563,7 +565,7 @@ static void r404_checkEmSetD()
     for (;;) {
         if (SceAtHitCheck(0xC) == 1) {
             r404_setEm3();
-            if (r404_work->cnt3 > 0xE) {
+            if (!RE4_PSP && r404_work->cnt3 > 0xE) {
                 break;
             }
         }
@@ -577,7 +579,7 @@ static void r404_checkEmSetK()
     for (;;) {
         if (SceAtHitCheck(0x17) == 1) {
             r404_setEm13();
-            if (r404_work->cnt13 > 9) {
+            if (!RE4_PSP && r404_work->cnt13 > 9) {
                 break;
             }
         }
@@ -591,7 +593,7 @@ static void r404_checkEmSetL()
     for (;;) {
         if (SceAtHitCheck(0x16) == 1) {
             r404_setEm14();
-            if (r404_work->cnt14 > 0xE) {
+            if (!RE4_PSP && r404_work->cnt14 > 0xE) {
                 break;
             }
         }
@@ -605,7 +607,7 @@ static void r404_checkEmSetM()
     for (;;) {
         if (SceAtHitCheck(0x18) == 1) {
             r404_setEm15();
-            if (r404_work->cnt15 > 0xE) {
+            if (!RE4_PSP && r404_work->cnt15 > 0xE) {
                 break;
             }
         }
@@ -701,6 +703,13 @@ static void r404_execEmSetCheck()
     SceExec(0x12, (TaskFunc) r404_checkEmSetM, 0, 0, SCE_PRIO_DEF_2, 0);
     SceExec(0x12, (TaskFunc) r404_checkEmSetChainSaw, 0, 0, SCE_PRIO_DEF_2, 0);
     for (;;) {
+        if (!StaFlagChk(pG, STA_EVENT)) {
+            if (cEm* far = MercFarEnemy()) {   // PSP port: makes room for an enemy near the player; no kill (total follows)
+                ((cEmGanado*) far)->setLost();
+                EmMgr.destroy(far);
+                r404_work->total--;
+            }
+        }
         r404_work->cnt = SceCountEmAlive(r404_work->emId, -1);
         eprintf(0x1E, 0x8C, 0, 0, "em_num:%d", r404_work->cnt);
         eprintf(0x1E, 0x9C, 0, 0, "total :%d", r404_work->total);

@@ -919,7 +919,7 @@ void CameraControl::areaHitCheck()
             }
             break;
         case 2:
-            attr = 8;
+            attr = pG->stage_no == 5 ? 1 : 8;   // PSP port: PS2 0x101DF4, Separate Ways has the common areas
             break;
         case 3:
             attr = 0x20;
@@ -1070,7 +1070,7 @@ void CameraControl::roomInit()
     m_ang_h_limit = 0.7853982f;
     m_ang_v_limit = 0.3926991f;
     m_quick_cnt = 0xF;
-    m_key_speed = 0.001f;
+    m_key_speed = 0.0016f;   // PSP: d-pad look, was 0.001f
     m_behind_A_ratio = 0.75f;
     clearAttachCamera();
     m_system_flag |= 2;
@@ -1214,6 +1214,7 @@ void CameraControl::Move()
         break;
     case 0x10:
     case 0x11:
+    case 0x12:   // PSP port: startBattery
         CamSmth.setRatio(0.0f);
         m_pProc->move();
         cur = m_pProc->param;
@@ -1896,8 +1897,8 @@ void CameraControl::r0_Free()
         r1++;
     }
     case 1: {
-        ang.y -= (f32) joy->substickX * 0.00125f;
-        ang.x -= (f32) joy->substickY * 0.00125f;
+        ang.y -= (f32) joy->substickX * 0.002f;   // PSP: d-pad look, was 0.00125f
+        ang.x -= (f32) joy->substickY * 0.002f;
         ang.x = ang.x < -0.7853982f ? -0.7853982f : (ang.x > PI * 0.35f ? PI * 0.35f : ang.x);
         ang.y = ang.y < -PI ? PI : (ang.y > PI ? -PI : ang.y);
         {
@@ -2240,6 +2241,22 @@ void CameraControl::UpCutCall(int cutNo, Vec* pos, Vec* ang, Vec* scale, int typ
         upcut_scale = *scale;
     }
     CutCall(cutNo);
+}
+
+// PSP port, Separate Ways: behind the gun Ada fires (r0 0x12), `m` = its barrel; `scope` shows the sight.
+void CameraControl::startBattery(Mtx m, int no, int scope)
+{
+    m_pProc = new (m_Free) CameraBattery(m, no, scope);
+    r0 = 0x12;
+    AreaCheckOnOff(0);
+}
+
+void CameraControl::endBattery()
+{
+    if (m_pProc) {
+        delete m_pProc;
+    }
+    Comeback(0);
 }
 
 // Enters the push-object camera (r0 0xF, CameraPushObject extra).

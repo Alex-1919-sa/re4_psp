@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "stub_cfg.h"
+#include "p11mem.h"
 
 PSP_MODULE_INFO("RE4STUB", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
@@ -41,6 +42,68 @@ static void say(int screen, const char *fmt, ...)
         sceIoClose(fd);
         first = 0;
     }
+}
+
+/* partition 11 (p11mem.prx): 1 = the game's 2.5 MB block fits there and holds what is written */
+static P11Request p11;
+static int p11_probe(void)
+{
+    char path[160];
+    int st = 0;
+    P11Request *arg = &p11;
+    /* the test below can stop the console if the memory stays closed: its file is still there then, and this start and the
+     * later ones do without (delete the file to test again) */
+    char flag[160];
+    snprintf(flag, sizeof flag, "%sp11try.txt", root);
+    SceUID ff = sceIoOpen(flag, PSP_O_RDONLY, 0);
+    if (ff >= 0) {
+        sceIoClose(ff);
+        say(0, "p11: the last test did not end (p11try.txt): not used\n");
+        return 0;
+    }
+    snprintf(path, sizeof path, "%sp11mem.prx", root);
+    p11.size[0] = 0x280000;
+    p11.size[1] = 0x100000;
+    p11.probe = 1;
+    SceUID m = sceKernelLoadModule(path, 0, NULL);
+    int r = m < 0 ? m : sceKernelStartModule(m, sizeof arg, &arg, &st, NULL);
+    for (int i = 0; r >= 0 && !st && i < 1000 && !p11.done; i++) {
+        sceKernelDelayThread(1000);
+    }
+    say(0, "p11: module %08x start %08x done %d protection %08x %08x free %d KB largest %d KB blocks %08x (%08x) %08x (%08x)\n",
+        (unsigned)m, (unsigned)r, p11.done, p11.prot[0], p11.prot[1], p11.total_free >> 10, p11.max_free >> 10,
+        p11.addr[0], (unsigned)p11.id[0], p11.addr[1], (unsigned)p11.id[1]);
+    if (p11.done) {
+        sceKernelDelayThread(2000);
+        sceKernelStopModule(m, 0, 0, &st, 0);
+        sceKernelUnloadModule(m);
+    }
+    say(0, "p11: heads %08x %08x protection after %08x %08x, known open memory %08x\n", p11.head[0], p11.head[1], p11.after[0], p11.after[1], p11.known);
+    if (!p11.done || !p11.addr[0]) {
+        return 0;
+    }
+    ff = sceIoOpen(flag, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+    if (ff < 0) {
+        return 0;
+    }
+    sceIoClose(ff);
+    sceIoSync("ms0:", 0);
+    int bad = 0;
+    for (int i = 0; i < P11_BLOCKS; i++) {
+        volatile unsigned int *u = (volatile unsigned int *)(p11.addr[i] | 0x40000000u);
+        if (!p11.addr[i]) {
+            continue;
+        }
+        for (int k = 0; k < p11.size[i] / 4; k += 1024) {
+            u[k] = 0x5A000000u ^ (unsigned int)(k + i);
+        }
+        for (int k = 0; k < p11.size[i] / 4; k += 1024) {
+            bad += u[k] != (0x5A000000u ^ (unsigned int)(k + i));
+        }
+    }
+    sceIoRemove(flag);
+    say(0, "p11: test %s (%d bad)\n", bad ? "FAILED" : "ok", bad);
+    return !bad;
 }
 
 static const char *explain(unsigned c)
@@ -175,7 +238,8 @@ int main(int argc, char **argv)
         say(0, "edram4.prx load %08x start %08x\n", (unsigned)em, (unsigned)er);
     }
     char prx[160];
-    snprintf(prx, sizeof prx, "%sre4.prx", root);
+    /* re4_low.prx: the same game with a smaller C heap, for a firmware that does not give the block (models go missing) */
+    snprintf(prx, sizeof prx, "%s%s", root, p11_probe() ? "re4.prx" : "re4_low.prx");
     pspDebugScreenPrintf("\n Loading %s ...\n", prx);
     SceUID m = sceKernelLoadModule(prx, 0, NULL);
     say(0, "LoadModule %s = %08x\n", prx, (unsigned)m);

@@ -8,7 +8,8 @@
  * interpolated). */
 #define NR_GUARD 5.0f
 #define NR_GUARD_X 8.0f  /* 1920 of the 2048 px half window (480 px screen) */
-#define NR_GUARD_Y 14.0f /* 1904 of 2048 (272 px screen) */
+/* the letterbox view shows 337 of 448 rows: one unit is 224 x 272 / 337 = 181 px, not 136 (14 let vertices reach 2531 px) */
+#define NR_GUARD_Y 11.0f /* 1989 of 2048 */
 #define NR_CLIP_VERTS 3000
 /* nr_clip_part outcode cache (vertices per entry); larger entries test per triangle */
 #define NR_OC_MAX 16384
@@ -372,7 +373,7 @@ static __attribute__((noinline)) int nr_clip_part(const NrMesh *m, u32 pi, const
         }
         /* past the solid fog a cell has the colour of everything behind it. No fog wall: never outside */
         const f32 *vz = position_matrices[current_position_matrix][2];
-        int fog = fog_ramp_on() && projection_type == 0;
+        int fog = fog_hides();
         for (int a = 0; a < 3; a++) {
             sk[4][a] = fog ? vz[a] * k : 0.0f;
         }

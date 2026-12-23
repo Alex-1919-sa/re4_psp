@@ -144,7 +144,7 @@ void cObjHkSniper::setMotion(cPlayer* pl)
     WEP_MOT(pl, 0x3A, 0x3B);
     WEP_MOT(pl, 0x41, 0x3C);
     WEP_MOT(pl, 0x42, 0x3D);
-    pl->Body->initWepHand((u32) WEP_ARC_PTR(0xD));
+    pl->Body->initWepHand((u32) (pG->pl_costume == 3 ? WEP_ARC_PTR(63) : WEP_ARC_PTR(0xD)));   // PSP port: 3 = the Separate Ways dress
     pl->setRightHand(1);
     pl->setLeftHand(2);
 }

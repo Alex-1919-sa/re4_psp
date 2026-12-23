@@ -19,7 +19,7 @@
 
 extern "C" void OSReport(const char* fmt, ...);
 
-extern void (*ObjInitFunc[0x40])(cObj*);   // game/obj.cpp: per-id constructor table (cObjMgr::construct)
+extern void (*ObjInitFunc[0x44])(cObj*);   // game/obj.cpp: per-id constructor table (cObjMgr::construct)
 extern void (*WeaponMoveFunc)(cPlayer*);   // game/player.cpp: the equipped weapon's per-frame routine
 // WeaponInitFunc (cModel*) is declared in pl_wep.h.
 

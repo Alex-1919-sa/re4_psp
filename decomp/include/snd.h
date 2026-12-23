@@ -334,6 +334,7 @@ void SndSePauseAll(int sw);
 void SndSoftReset();
 void SndBgmTblInit();   // rebuild the room BGM table (game: cGameSave::load after clearGlobalSaveData)
 int SndBgmTblSet(u16 room_no, int tbl_no);
+int SndBgmTblSet2(u16 room_no, int tbl_no);   // PS2: into the live tables only (movie browser)
 void SndBgmTblSetEnable(int kind, int tbl_update);
 void SndBgmTblSetDisable(int kind, int tbl_update);
 void SndSubScreenInit();

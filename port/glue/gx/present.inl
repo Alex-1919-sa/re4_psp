@@ -211,9 +211,7 @@ void glue_gx_present(void)
                      (u32)sceKernelMaxFreeMemSize() >> 10, fo, fr);
             /* glue_memmap only on a fatal error: on the device it hung the title (dev_124..131) */
         }
-        if ((stat_frames / 120) % 2 == 0) {
-            glue_log_flush(); /* the memory-stick log (os.c), every 8 s */
-        }
+        glue_log_flush(); /* the memory-stick log (os.c), every 4 s */
         extern unsigned char *pG; /* game state (global.h GLOBAL_WK), for the test log */
         {
             extern int re4_test_player_pos(float *);

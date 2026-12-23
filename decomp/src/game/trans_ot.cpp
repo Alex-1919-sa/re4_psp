@@ -36,6 +36,7 @@ int g_NowExecOtType;
 // world table, 16 KB, every frame: 63 D-misses a call). r2off.txt bit 0x100: the full walk and clear.
 extern "C" u32 re4_r2off;
 extern "C" void nr_shadow_flush(void);
+extern "C" void nr_depth_level(int level);   // PSP port: 0 = the plain depth, for all but room models
 static u32 s_otbits[OT_MAX][32];
 static u8 s_ot_init;
 static inline void otMark(int type, u32 no)
@@ -422,7 +423,7 @@ int ExecOt(int type)
                         break;
                     }
                 }
-                nr_shadow_flush();   // the queued foot shadows of the models before draw before these entries
+                nr_depth_level(0); nr_shadow_flush();   // the queued foot shadows of the models before draw before these entries
                 for (;; p = OTNX(p)) {
                     if (p->data) {
                         count++;
@@ -444,14 +445,14 @@ int ExecOt(int type)
                 glue_ge_mark(((u32) type << 24) | ((u32) p->func & 0xFFFFFF));   // PSP port: gesig.txt GE timing
                 if (p->func != (void (*)(void*)) ModelRender) {
                     // PSP port: the queued foot shadows of the models before (gx/foot_shadows.inl) draw before this entry
-                    nr_shadow_flush();
+                    nr_depth_level(0); nr_shadow_flush();
                 }
                 p->func(p->data);
                 w->prev_kind = p->kind;
             }
         }
     }
-    nr_shadow_flush();
+    nr_depth_level(0); nr_shadow_flush();
     GXSetAlphaCompare(7, 0, 1, 7, 0);
     g_NowExecOtType = OT_MAX;
     *tag = tag_old;

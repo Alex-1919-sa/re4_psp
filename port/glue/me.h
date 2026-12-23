@@ -226,6 +226,7 @@ void me_drain(void);
  * me_list_begin, on the game thread. me_firmware_ready: 1 = the decoder can run, 0 = not yet, -1 = not possible */
 void me_request_firmware(int on);
 int me_firmware_ready(void);
+void me_leave(void); /* psp_main.c re4_exit */
 /* the pyramid as an ME job; 0: not taken (mode 0 or ring full: caller runs it) */ /* kick_end: every job done before
                                                                                       the list is finished */
 int me_occl_submit(const MeOccl *o);

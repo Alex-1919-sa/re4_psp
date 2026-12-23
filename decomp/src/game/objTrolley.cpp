@@ -652,7 +652,7 @@ void objTrolleyMoveAdjustEM(cObjTrolley* pObj)
             if (em->id == 0x42) {
                 ((cEmWep*) em)->setParentMatCalc(1);
             } else if (em->id > 0xF) {
-                if (em->id <= 0x40) {
+                if (em->id <= 0x40 || EM_ID_SW(em->id)) {
                     objTrolleySetAdjust(pObj, em);
                 }
             }
@@ -760,7 +760,7 @@ void objTrolleyFallEM(cObjTrolley* pObj)
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* em = EmMgr.fastAt(i);
 
-        if (em->isAlive() && em->id > 0xF && em->id <= 0x20 && em->hp > 0) {
+        if (em->isAlive() && EM_ID_GANADO(em->id) && em->hp > 0) {
             em->hp = 0;
             TROLLEY_EM_WK(em)->yaw = em->ang.y;
             em->be_flag |= 0x10000;
@@ -780,7 +780,7 @@ void objTrolleyLostEM(cObjTrolley* pObj)
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* em = EmMgr.fastAt(i);
 
-        if (em->isAlive() && em->id > 0xF && em->id <= 0x20 && (em->be_flag & 2)) {
+        if (em->isAlive() && EM_ID_GANADO(em->id) && (em->be_flag & 2)) {
             ((cEmRoom*) em)->setTrolleyLost();
         }
     }

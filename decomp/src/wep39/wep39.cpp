@@ -234,7 +234,7 @@ void cObjMachinegun::setMotion(cPlayer* pl)
     WEP_MOT(pl, 0x3A, 0x37);
     WEP_MOT(pl, 0x41, 0x38);
     WEP_MOT(pl, 0x42, 0x39);
-    pl->Body->initWepHand((u32) WEP_ARC_PTR(0xC));
+    pl->Body->initWepHand((u32) (pG->pl_costume == 3 ? WEP_ARC_PTR(59) : WEP_ARC_PTR(0xC)));   // PSP port: 3 = the Separate Ways dress
     pl->setRightHand(1);
     pl->setLeftHand(1);
 }

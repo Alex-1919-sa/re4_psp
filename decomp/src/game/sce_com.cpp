@@ -37,7 +37,11 @@
 #include "rnd.h"
 #include "math_sub.h"
 #include "sscrn.h"
+#include "pl_wep.h"
+#include "motion.h"
+#include "esp.h"
 #include "option.h"
+#include "eye_of_ada.h"
 #include "game.h"
 #include "eprintf.h"
 #include "db_log.h"
@@ -687,6 +691,14 @@ void getChapterSection(int no, int* chap, int* sect)
         *chap = 6;
         *sect = 1;
         break;
+    case 20:   // Separate Ways (PSP port: for the save list)
+    case 21:
+    case 22:
+    case 23:
+    case 24:
+        *chap = no - 19;
+        *sect = 1;
+        break;
     default:
         *chap = 1;
         *sect = 1;
@@ -699,6 +711,7 @@ static inline void U16Zero(u16& d) { d = 0; }  // HImode zero (its own `li`), re
 
 // Chapter end task (SceSetChapterEnd): swaps the room data out to show the ChapterEnd screen with
 // its save prompt, then restores everything and executes the door or restarts the BGM.
+int re4_chapter_end;   // PSP: the chapter result is shown (main.cpp: full screen)
 void SceChapterEnd()
 {
     cDataSwap swap;
@@ -757,6 +770,7 @@ void SceChapterEnd()
 #line 994 "D:/Bio4/Prog/sce_com.cpp"
     req = DVD_READ_N(chap_data_name, 0, 0, 0, 0, 5);
     Dvd.ReadCheck(req, 0, 0, &data);
+    re4_chapter_end = 1;
     ce->init(data, SceSys.m_chapter_no);
     ce->move();
     FadeKillAll();
@@ -805,6 +819,7 @@ void SceChapterEnd()
     FadeSetW(0, 5, 0, 0);
     SceSleep(5);
     ce->quit();
+    re4_chapter_end = 0;
     __builtin_delete(ce);
     swap.SwapIn();
     if (sel == 1) {
@@ -852,6 +867,176 @@ void SceSetChapterEnd(int ChapterNo, int door_at_no)
     SceSys.setChapterEnd(ChapterNo, door_at_no);
     SetGameTime();
     SceExec(5, (TaskFunc) SceChapterEnd, 0, 0, SCE_PRIO_DEF_2, 0);
+    SceSleep(1);
+    SceEventEnd(0);
+}
+
+// End of a Separate Ways chapter (PS2 SceMissionEnd): the result, Ada's report, the save question, then the door.
+static void SceMissionEnd()
+{
+    static char name[0x20];
+    cDataSwap swap;
+    void* evt;
+    u32 len;
+    void* data;
+    int i;
+    int sel;
+    u32 disp;
+    u32 stop;
+    Vec plPos;
+    Vec plRot;
+    u16 room = 0;
+    u8 part = 0;
+    char* key = EvtMgr.GetNowExeEvtNamePtr();
+
+    pG->chapter = SceSys.m_chapter_no + 1;
+    if (EvtMgr.IsAliveEvt(key, 0, 1)) {
+        EvtMgr.GetEvt(key, &evt);
+        EvtMgr.DelEvt(evt, 0);
+    }
+    disp = pG->Disp_flg;
+    pG->Disp_flg = 0xFFFFFFFF;
+    DpfFlagOff(pG, DPF_ID_SYSTEM);
+    DpfFlagOff(pG, DPF_MESSAGE);
+    DpfFlagOff(pG, DPF_COCKPIT);
+    stop = pG->Stop_flg;
+    pG->Stop_flg = 0xFFFFFFFF;
+    SpfFlagOff(pG, SPF_SCE);
+    SpfFlagOff(pG, SPF_ID_SYSTEM);
+    SceSleep(2);
+
+    // the result
+    sprintf(name, "SS/___/ada_c%02d.dat", SceSys.m_chapter_no - 19);
+    setLangExt3(name + 3);
+    len = 0;
+    Dvd.FileExistCheck(name, &len);
+    swap.SwapOut((u32) pG->pRoom, len + 0x24000, 0);
+    IDAdaMissionEnd* ms = new IDAdaMissionEnd;
+    i = DvdReadN(name, 0, 0, 0, 0, 5, __FILE__, __LINE__);
+    Dvd.ReadCheck(i, 0, 0, &data);
+    re4_chapter_end = 1;
+    ms->init(data);
+    ms->move();
+    FadeKillAll();
+    FadeSetW(0x80000000, 10, 0, 0);
+    for (i = 0; i < 90; i++) {
+        if (Key.trg & 0x20000000) {
+            ms->skip(90);
+            break;
+        }
+        SceSleep(1);
+    }
+    while (!(Key.trg & 0x80001000)) {
+        SceSleep(1);
+    }
+    FadeSetW(0, 10, 0, 0);
+    while (Fade[0].flags & 1) {
+        SceSleep(1);
+    }
+    SceSleep(2);
+    ms->quit();
+    delete ms;
+    swap.SwapIn();
+
+    // the report of the chapter (the PS2 has room for it beside the stage; here it takes the stage's place)
+    strcpy(name, "SS/___/ada_rep.dat");
+    setLangExt3(name + 3);
+    len = 0;
+    Dvd.FileExistCheck(name, &len);
+    swap.SwapOut((u32) pG->pRoom, len + 0x40000, 0);
+    AdasReport* rep = new AdasReport;
+    rep->read();
+    rep->room_init(1);
+    rep->setReportNo(SceSys.m_chapter_no - ADA_MISSION_1);
+    FadeKillAll();
+    while (rep->move()) {
+        SubScreenWait(5);
+        SceSleep(1);
+    }
+    while (Fade[0].flags & 1) {
+        SceSleep(1);
+    }
+    FadeSetW(0, 0, 0, 0);
+    SceSleep(2);
+    rep->dump();
+    delete rep;
+    swap.SwapIn();
+    re4_chapter_end = 0;
+
+    // the save
+    SceMesSet(MES_CORE(0x80), 1, 1, 0x64, 0x150 - cMes.getLineGap(0) - cMes.getFontHeight(0) - 1);
+    if (SceSys.m_chapter_door >= 0) {
+        SCE_AT_DATA* at = SceAtPtr(SceSys.m_chapter_door);
+
+        plPos = pPL->pos;
+        plRot = pPL->ang;
+        room = pG->room_id;
+        part = pG->Part;
+        if (at->id == 1) {
+            pPL->pos.x = at->door.next_pos.x;
+            pPL->pos.y = at->door.next_pos.y;
+            pPL->pos.z = at->door.next_pos.z;
+            pPL->ang.y = at->door.next_ang_y;
+            pG->room_id_prev = pG->room_id;
+            pG->Part_old = pG->Part;
+            pG->stage_no = at->door.next_stage_no;
+            pG->room_no = at->door.next_room_no;
+            pG->Part = at->door.next_part_no;
+            pG->JumpPoint = 0;
+            pG->r_continue_cnt = 0;
+        }
+    }
+    pG->c_continue_cnt = 0;
+    pG->c_kill_cnt = 0;
+    pG->c_hit_cnt = 0;
+    pG->c_shot_cnt = 0;
+    GameSave.save(pSaveData, 2);
+    sel = SceMesGetSelection();
+    SndCall(0, sel == 1 ? 4 : 5, 0, 0, 0, 0);
+    if (sel == 1) {
+        CardSave(0, 10);
+        SceSleep(1);
+    }
+    pG->Disp_flg = disp;
+    pG->Stop_flg = stop;
+    FadeSetW(0, 0, 0, 0);
+    FadeKill(FADE_NO_ROOM);
+    if (SceSys.m_chapter_door >= 0) {
+        pPL->pos = plPos;
+        pPL->ang = plRot;
+        pG->room_id = room;
+        pG->Part = part;
+        if (SceAtPtr(SceSys.m_chapter_door)) {
+            SceAtPtr(SceSys.m_chapter_door)->door.fade_eff = 2;
+            SceAtExecute(SceSys.m_chapter_door);
+        }
+    } else {
+        SndRoomBgmStartCheck(1);
+        SndRoomStrStartCheck();
+        SndSePauseAll(0);
+        FadeSetW(0x80000000, 10, 0, 0);
+        SceSys.clearChapterEnd();
+    }
+    SceExit();
+}
+
+// Room: end of Separate Ways chapter `chapter`; door area `door_at_no` is taken afterwards (-1 = none).
+void SceSetMissionEnd(int chapter, int door_at_no)
+{
+    FadeSetW(0, 0, 0, 0);
+    SndRoomStrStop(1);
+    SndRoomBgmStop(0, 0);
+    SndRoomBgmStop(1, 0);
+    if (door_at_no >= 0) {
+        SndSeAbsFadeOutAll_sec(1);
+    } else {
+        SndSePauseAll(1);
+    }
+    SceEventStart(0);
+    SpfFlagOff(pG, SPF_SCE);
+    SceSys.setChapterEnd(chapter, door_at_no);
+    SetGameTime();
+    SceExec(7, (TaskFunc) SceMissionEnd, 0, 0, SCE_PRIO_DEF_2, 0);
     SceSleep(1);
     SceEventEnd(0);
 }
@@ -1416,6 +1601,157 @@ int DebugTrg(int)
 }
 #endif
 
+// ---- PSP port: Ada's grappling hook (PS2 sce_com WireSet* / SceAdaHookShot) --------------------------------------------
+
+struct WIRE_DATA {
+    int type;     // 1: one motion, 0: four, from pos / pos2 / pos / pos2
+    int str;      // voice / wire stream
+    u8 est[8];    // effects of the player / the hook per motion, 0 = none (group EFF_PL00)
+    u8 frame[2];  // the two sounds of the last motion
+    u8 se[2];
+};
+
+static const WIRE_DATA WireDataTbl[12] = {
+    { 0, 262, { 0, 26, 0, 27, 28, 0, 29, 0 }, { 26, 28 }, { 14, 13 } },
+    { 1, 263, { 33, 32, 0, 0, 0, 0, 0, 0 }, { 77, 79 }, { 14, 13 } },
+    { 0, 262, { 0, 26, 0, 27, 28, 0, 38, 0 }, { 33, 35 }, { 14, 13 } },
+    { 0, 262, { 0, 26, 0, 27, 28, 0, 38, 0 }, { 33, 35 }, { 14, 13 } },
+    { 0, 262, { 0, 26, 0, 27, 28, 0, 38, 0 }, { 33, 35 }, { 14, 13 } },
+    { 1, 263, { 42, 41, 0, 0, 0, 0, 0, 0 }, { 77, 79 }, { 14, 13 } },
+    { 0, 262, { 0, 34, 0, 35, 36, 0, 37, 0 }, { 33, 0 }, { 20, 0 } },
+    { 0, 262, { 0, 34, 0, 35, 36, 0, 37, 0 }, { 33, 0 }, { 20, 0 } },
+    { 1, 264, { 40, 39, 0, 0, 0, 0, 0, 0 }, { 113, 0 }, { 20, 0 } },
+    { 1, 263, { 42, 41, 0, 0, 0, 0, 0, 0 }, { 77, 79 }, { 14, 13 } },
+    { 1, 263, { 43, 41, 0, 0, 0, 0, 0, 0 }, { 77, 79 }, { 14, 13 } },
+    { 1, 263, { 44, 41, 0, 0, 0, 0, 0, 0 }, { 77, 79 }, { 14, 13 } },
+};
+static void* WireModTbl[2];
+static void* WireMotTbl[12][8];
+
+void WireSetMod(void* bin, void* tpl)
+{
+    WireModTbl[0] = bin;
+    WireModTbl[1] = tpl;
+}
+
+// Motions of row `id`: player / hook pairs; a null one leaves the row's own.
+void WireSetMot(int id, void* m0, void* m1, void* m2, void* m3, void* m4, void* m5, void* m6, void* m7)
+{
+    void* mot[8] = { m0, m1, m2, m3, m4, m5, m6, m7 };
+    int i;
+
+    for (i = 0; i < 8; i++) {
+        if (mot[i]) {
+            WireMotTbl[id][i] = mot[i];
+        }
+    }
+}
+
+// Every row starts as row 0 (the player archive's motions).
+void WireSetMotInit()
+{
+    int i;
+
+    for (i = 1; i < 12; i++) {
+        memcpy(WireMotTbl[i], WireMotTbl[0], sizeof(WireMotTbl[0]));
+    }
+}
+
+static void wireMotion(int id, int step, cObjWep* hook, Vec* pos)
+{
+    const WIRE_DATA* d = &WireDataTbl[id];
+    u8 est;
+
+    MotionSetCore(pPL, &pPL->Motion, WireMotTbl[id][step * 2], 0, 0, 0x201, 0);
+    MotionSetCore(hook, &hook->Motion, WireMotTbl[id][step * 2 + 1], 0, 0, 0x201, 0);
+    if ((est = d->est[step * 2]) != 0) {
+        EstSet(pPL, -1, 0, 0, EFF_PL00, est, 0, ESP_CORE_KIND_NONE, pPL, 0);
+    }
+    if ((est = d->est[step * 2 + 1]) != 0) {
+        EstSet(hook, -1, 0, 0, EFF_PL00, est, 0, ESP_CORE_KIND_NONE, hook, 0);
+    }
+    pPL->setPos(pos);
+}
+
+static void wireWait(const WIRE_DATA* d, int snd)
+{
+    int i;
+
+    while (MotionGetState(pPL) == 0) {
+        for (i = 0; snd && i < 2; i++) {
+            if (d->frame[i] != 0 && MotionCheckCrossFrame(&pPL->Motion, d->frame[i])) {
+                SndCall(5, d->se[i], &pPL->pList->world, 0, 0, pPL);
+            }
+        }
+        SubScreenWait(20);
+        SceSleep(1);
+    }
+}
+
+// Task: Ada shoots the hook and is pulled up from the area's first point to the second.
+void SceAdaHookShot(SCE_AT_DATA* w)
+{
+    SCE_AT_DATA_ADA_WIRE* p = &w->ada_wire;
+    int id = p->wire_id;
+    const WIRE_DATA* d;
+    cObjWep* hook;
+    Vec zero = { 0.0f, 0.0f, 0.0f };
+    int i;
+
+    if (pG->pl_type != 2 || pPL->r_no_0 == 4 || id >= 12) {
+        SceExit();
+    }
+    d = &WireDataTbl[id];
+    KeyStop(0xEFCF0000);
+    SubScreenWait(20);
+    pPL->dmg.set(0, 0x80);
+    SceSleep(1);
+    SndStrPlayBlock(1, d->str, 0.0f);
+    pPL->beginEvent(0);
+    MotionClear(pPL, 1);
+    pPL->setPos(&p->pos);
+    pPL->setAng(0.0f, p->ang_y, 0.0f);
+    pPL->setLeftHand(7);
+    pPL->dmg.set(0, 0x80);
+    pPL->be_flag &= ~0x10;
+    pPL->be_flag |= 0x200000;
+    pPL->matUpdate();
+    hook = (cObjWep*) ObjMgr.createBack(cObjMgr::ID_PL_WEAPON);
+    if (hook == 0) {
+        SceExit();
+    }
+    if (hook->modelInit(WireModTbl[0], WireModTbl[1]) == 0) {
+        ObjMgr.destroy(hook);
+        SceExit();
+    }
+    hook->parentSet(pPL, 16, &zero, &zero);
+    hook->setNoSuspend(1);
+    hook->be_flag |= 0x1000;
+    hook->setPos(&zero);
+    if (d->type == 1) {
+        wireMotion(id, 0, hook, &p->pos);
+        wireWait(d, 1);
+    } else {
+        MotionClear(pPL, 1);
+        for (i = 0; i < 4; i++) {
+            if (i == 1) {
+                MotionClear(pPL, 1);
+            }
+            wireMotion(id, i, hook, (i & 1) ? &p->pos2 : &p->pos);
+            wireWait(d, i == 3);
+        }
+    }
+    pG->Stop_flg &= 0x7FFFFFFF;
+    pPL->be_flag |= 0x10;
+    pPL->dmg.clear();
+    pPL->endEvent(2);
+    pPL->setNoSuspend(0);
+    ObjMgr.destroy(hook);
+    pPL->setLeftHand(0x63);
+    SubScreenWait(20);
+    SceExit();
+}
+
 template <class T>
 // beginEvent(mode) on every live unit of the manager.
 void cManager<T>::beginEvent(int mode)
@@ -1445,3 +1781,11 @@ void cManager<T>::endEvent(int mode)
 }
 
 asm(".section .sdata,\"aw\"\n\t.balign 8\n\t.text");
+
+#if RE4_PSP
+// the room modules call these (st5/r502.cpp); inlined here at -O2, so nothing else emits them
+template void cManager<cEm>::beginEvent(int);
+template void cManager<cEm>::endEvent(int);
+template void cManager<cObj>::beginEvent(int);
+template void cManager<cObj>::endEvent(int);
+#endif

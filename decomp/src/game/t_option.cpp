@@ -388,7 +388,7 @@ void tp_pl_posmove()
 // weapon (weaponRelease / Load / Init) and puts it in the inventory (ItemMgr.debugWeapon).
 void tp_pl_weapon()
 {
-    static const char* strWepName[46] = {
+    static const char* strWepName[49] = {
         "00 HAND",
         "01 HANDGUN      FN57",
         "02 HANDGUN      RUGER",
@@ -434,7 +434,10 @@ void tp_pl_weapon()
         "42 KLAUSER LIGHT-GRENADE",
         "43 WESKER HANDGUN",
         "44 WESKER MAGNUM",
-        NULL,
+        "45 --------",
+        "46 --------",
+        "47 --------",
+        "48 ADA BOW",
     };
     static const char* wepType[4] = {"BASIC", "SILENCER", "STOCK", "SILENCER+STOCK"};
     static const char* bltType[2] = {"NORMAL", "SCOPE"};

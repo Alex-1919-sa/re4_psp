@@ -475,6 +475,23 @@ static void t4_reset(void)
         t4_free(&t4_tex[i]);
     }
 }
+/* The Mercenaries' second hourglass (item 0x75, the bonus from the red box) is reddish brown on the disc; the user wants it yellow
+ * (2026-12-22): the red palette entries get about the same brightness in yellow. The other one (0x73, more time) stays blue. */
+static void hourglass_yellow(u32 key, u8 *pal)
+{
+    if (key != 0x46A4FDB5u) {
+        return;
+    }
+    for (int i = 0; i < 16; i++, pal += 4) {
+        int r = pal[0], g = pal[1];
+        if (r > g + 18) {
+            int v = r * 3 / 2 < 255 ? r * 3 / 2 : 255;
+            pal[0] = v;
+            pal[1] = v * 82 / 100;
+            pal[2] = v / 5;
+        }
+    }
+}
 /* img 0 in the result: no memory for the palette now, do not draw the texture (its texels are not DXT1) */
 static const T4Tex *t4_find(const TexObj *t)
 {
@@ -542,7 +559,7 @@ static const T4Tex *t4_find(const TexObj *t)
                     } else {
                         /* +68 is never 16-aligned, so every level was dropped (no T4 mips anywhere: census
                          * 4:N/0 on device). The GE samples the levels from a 16-aligned RAM copy instead */
-                        u8 *r = (gx_dbg & 0x1000) ? 0 : memalign(16, total);
+                        u8 *r = (gx_dbg & 0x1000) || t4_ram_mips_off ? 0 : memalign(16, total);
                         if (r) {
                             memcpy(r, src, total);
                             copy_bytes[3] += total; copy_count[3]++;
@@ -565,6 +582,7 @@ static const T4Tex *t4_find(const TexObj *t)
             } else {
                 t4_nomip_none++;
             }
+            hourglass_yellow(tex_hash(t), b);
             sceKernelDcacheWritebackRange(b, 64);
         } else {
             free_late(b);

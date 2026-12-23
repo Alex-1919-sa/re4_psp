@@ -2074,7 +2074,7 @@ void emRockRunDownCk(cEmRock* pEm)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->hp <= 0) {
@@ -2145,7 +2145,7 @@ void emRockPushCk(cEmRock* pEm, int frame)
         if (e->id <= 0xF) {
             continue;
         }
-        if (e->id > 0x20) {
+        if (e->id > 0x20 && !EM_ID_SW(e->id)) {
             continue;
         }
         if (e->set != 0x1C) {
@@ -2383,7 +2383,7 @@ void emRockSatClear(cEmRock* pEm)
 {
     FREE_EMROCK* w = EMROCK_WK(pEm);
 
-    if (pG->room_id != 0x11E) {
+    if (pG->room_id != 0x11E && pG->room_id != 0x50A) {
         return;
     }
     if (pEm->type != 3) {
@@ -2403,7 +2403,7 @@ void emRockSatSet(cEmRock* pEm)
     Vec pos;
     Vec rot;
 
-    if (pG->room_id != 0x11E) {
+    if (pG->room_id != 0x11E && pG->room_id != 0x50A) {
         return;
     }
     if (pEm->type != 3) {

@@ -312,4 +312,9 @@ extern u32 mes_col_tbl[10];
 #define MES_CORE(no) (no)
 #endif
 
+#if RE4_PSP
+void MesItalian(u8* data);               // mes.cpp: this message file is shown in Italian
+u16* MesItalianText(u8* data, int no);
+#endif
+
 #endif

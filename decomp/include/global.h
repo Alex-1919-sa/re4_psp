@@ -572,9 +572,9 @@ enum SYS_FLAG {
     SYS_HARD_MODE = 26,
     SYS_MESSAGE_INIT = 27,
     SYS_PUBLICITY_VER = 28,
-    SYS_1d = 29, // PS2: SYS_SAVEDATA_EXIST
-    SYS_1e = 30, // PS2: SYS_PAL
-    SYS_1f = 31, // PS2: SYS_DTV480P
+    SYS_SEPARATE_WAYS = 29, // PSP port (GC: unused; the PS2 number is 19, the typewriter here)
+    SYS_MOVIE_BROWSER = 30, // PSP port (PS2 bit 8): r51f shows the movie browser
+    SYS_ADA_REPORT = 31,    // PSP port (PS2 bit 17): r51f shows Ada's report
 };
 
 // Stop_flg bits
@@ -1161,10 +1161,10 @@ enum EXT_FLAG {
     EXT_GET_OMAKE_ETC_GAME = 9,
     EXT_ASHLEY_ARMOR = 10,
     EXT_0b = 11,
-    EXT_0c = 12,
+    EXT_0c = 12, // PS2: Separate Ways finished, the second special costume (asked in r120)
     EXT_0d = 13,
     EXT_0e = 14,
-    EXT_0f = 15,
+    EXT_0f = 15, // PS2: Ada's report in the EXTRAS list
     EXT_10 = 16,
     EXT_11 = 17,
     EXT_12 = 18,
@@ -1242,6 +1242,9 @@ static inline void U16Set(u16& d, u16 v) { d = v; }
 #define PG_OFS(f) ((u32) &((GLOBAL_WK*) 0)->f)
 // Death words of enemy list `list` (Em_flg row: eight u32, one bit per entry). The scaled index is added to pG
 // first and the member offset last; written as `pG->Em_flg[list]` the address is built differently.
-#define EM_FLG_ROW(list) ((u32*) ((list) * 0x20 + (u32) pG + PG_OFS(Em_flg)))
+// PSP port: the lists of stage 5 (11..16) are in St5EmFlg (game/roomdata.cpp).
+extern u32 St5EmFlg[6][8];
+#define EM_FLG_ROW(list) \
+    (pG->stage_no == 5 && (int) (list) >= 11 ? St5EmFlg[(int) (list) - 11] : (u32*) ((list) * 0x20 + (u32) pG + PG_OFS(Em_flg)))
 
 #endif

@@ -191,8 +191,8 @@ MesPos mes_pos_tbl_usa[] = {
     { 0x64, 0x6E, 0x0000 }, { 0x64, 0xD2, 0x0001 }, { 0x64, 0x5A, 0x0002 }, { 0x64, 0x6E, 0x0003 },
     { 0x64, 0x6E, 0x0004 }, { 0x64, 0x6E, 0x0005 }, { 0x64, 0x6E, 0x0006 }, { 0x64, 0x6E, 0x0007 },
     { 0x64, 0x82, 0x0008 }, { 0x64, 0x6E, 0x0009 }, { 0x64, 0x96, 0x000A }, { 0x64, 0xD2, 0x000B },
-    { 0x64, 0xD2, 0x000C }, { 0x64, 0xD2, 0x000D }, { 0x64, 0xD2, 0x000E }, { 0xC8, 0x6E, 0x000F },
-    { 0x64, 0xD2, 0x0010 }, { 0xC8, 0x6E, 0x0011 }, { 0x64, 0xD2, 0x0012 }, { 0x64, 0xD2, 0x0013 },
+    { 0x64, 0xD2, 0x000C }, { 0x64, 0xD2, 0x000D }, { 0x64, 0xD2, 0x000E }, { 0x5A, 0x6E, 0x000F },
+    { 0x64, 0xD2, 0x0010 }, { 0x5A, 0x6E, 0x0011 }, { 0x64, 0xD2, 0x0012 }, { 0x64, 0xD2, 0x0013 },
     { 0x64, 0xD2, 0x0014 }, { 0x64, 0x8C, 0x0015 }, { 0x64, 0x6E, 0x0016 }, { 0x64, 0x46, 0x0017 },
     { 0x64, 0x46, 0x0018 }, { 0x64, 0x46, 0x0019 }, { 0x64, 0x46, 0x001A }, { 0x64, 0x46, 0x001B },
     { 0x64, 0x6E, 0x001C }, { 0x64, 0x5A, 0x001D }, { 0x64, 0x82, 0x001E }, { 0x64, 0x96, 0x001F },
@@ -2172,10 +2172,16 @@ void cCard::MainLoop(int arg)
     }
 }
 
+#if RE4_PSP
+extern "C" void re4_card_select(int sw);   // port/glue/card.c
+#endif
 // Task entry of the card screen: creates the cCard and CardID, loads the language font and the
 // memcard message layouts, runs MainLoop, tears everything down.
 void CardMainTask(int mode)
 {
+#if RE4_PSP
+    re4_card_select(SysFlagChk(pG, SYS_SEPARATE_WAYS) ? 1 : 0);   // Separate Ways: save_sw.bin, never save.bin
+#endif
     SysFlagOn(pG, SYS_TYPEWRITER);
     pCard = new cCard;
     g_id = new CardID;
@@ -2220,6 +2226,12 @@ int CardLoad()
 // Starts the save screen (save slot `no` preselected, `f` the save flags) and waits for it.
 void CardSave(int no, int f)
 {
+#if RE4_PSP
+    if (pG->stage_no == 5 && !SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // stage 5 without its mode (debug menu): never into the normal saves
+        OSReport("card: no saving in r%03x\n", pG->room_id);
+        return;
+    }
+#endif
     if (f & 2) {
         pG->CardStatus |= 8;
     }
@@ -2248,9 +2260,42 @@ void CardSysSave()
     TaskSleep(1);
 }
 
+#if RE4_PSP
+extern "C" int re4_card_file(const char* name, u8** data);   // port/glue/card.c
+#endif
 // Boot: chains the first-check card screen.
 void CardFirstCheck()
 {
+#if RE4_PSP
+    // the boot check's card screen is skipped (prep.py), and with it the system file: the title never saw the unlocked
+    // extras. Taken here, quietly: the extras and the Mercenaries records only
+    if (pRK->reset_flag == 0) {
+        u8* buf = 0;
+        if (re4_card_file("bh4_system", &buf) >= 0x2000 && CRCVerify(buf, SYS_CRC, *(u32*) (buf + SYS_CRC)) != 0) {
+            SYSTEM_SAVE_WORK* s = (SYSTEM_SAVE_WORK*) (buf + SYS_WORK);
+            pSys->Extra_flg |= s->Extra_flg;
+            for (int i = 0; i < 4; i++) {
+                pSys->MercSysRoom[i] = s->MercSysRoom[i];
+            }
+            for (int i = 0; i < 2; i++) {
+                pSys->MercSysRank[i] = s->MercSysRank[i];
+            }
+            OSReport("card: system file: extras %08x\n", pSys->Extra_flg);
+        } else {
+            OSReport("card: no usable system file: no extras\n");
+        }
+        // what Separate Ways unlocked is in the system file of its own card
+        re4_card_select(1);
+        buf = 0;
+        if (re4_card_file("bh4_system", &buf) >= 0x2000 && CRCVerify(buf, SYS_CRC, *(u32*) (buf + SYS_CRC)) != 0) {
+            SYSTEM_SAVE_WORK* s = (SYSTEM_SAVE_WORK*) (buf + SYS_WORK);
+            pSys->Extra_flg |= s->Extra_flg;
+            pSys->__ssd_padding0[0] = s->__ssd_padding0[0];
+            OSReport("card: Separate Ways: extras %08x report %d\n", pSys->Extra_flg, s->__ssd_padding0[0]);
+        }
+        re4_card_select(0);
+    }
+#endif
     if (pRK->reset_flag != 0 && pRK->MemcardCheckDone == 1) {
         pG->CardStatus |= 0x80000000;
         TaskExit();
@@ -3316,6 +3361,11 @@ skip:
         }
     } else if (pSys->language == 1) {
         switch (p_info->game_mode_disp) {
+#if RE4_PSP
+        case 3:   // EASY
+            id->unitPtr(0x22, (ID_CLASS) type)->be_flag |= 8;
+            break;
+#endif
         case 5:
         default:
             id->unitPtr(0x17, (ID_CLASS) type)->be_flag |= 8;
@@ -3622,7 +3672,7 @@ void CardID::save(cCard* pCard)
 {
     ID_UNIT* u = IdSys.unitPtr(1, IDC_SSCRN_NEAR_0);
     HERMITE_1_PTR* h = u->curve[0];
-    int n = h->nPoint;
+    int n = h->nPoint;   // was byte 3 of the big-endian count: 0 on the PSP, so no typing sound
     int i;
 
     if (pCard->getRno0() == 5) {

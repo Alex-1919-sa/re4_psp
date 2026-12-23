@@ -505,6 +505,7 @@ static int open_vgs(Mus *m)
     }
     SceUID fd = sceIoOpen(p, PSP_O_RDONLY, 0);
     if (fd < 0) {
+        glue_log("mus: open %s = %08x\n", p, (unsigned)fd);
         return 0;
     }
     if (sceIoRead(fd, h, 64) != 64 || memcmp(h, "RE4V", 4)) {
@@ -536,6 +537,7 @@ static int open_vgs(Mus *m)
         m->ring = memalign(64, RING * 4);
     }
     if (!m->vb || (m->raw ? !m->rb : !m->ring)) {
+        glue_log("mus: no memory for %s\n", p);
         sceIoClose(fd);
         return 0;
     }
@@ -642,14 +644,11 @@ static void close_stream(Mus *m)
     /* 64 KB per player: kept, 6 players starved the partition (OSCreateThread 80020190) */
     free(m->abuf);
     free(m->ring);
-    free(m->vb);
-    free(m->rb);
+    /* vb, rb: kept for the next stream */
     music_lock();
     m->abuf = 0;
     m->ring = 0;
-    m->vb = 0;
     m->vgs = 0;
-    m->rb = 0;
     m->raw = 0;
     m->id = -1;
     m->fd = -1;
@@ -1041,6 +1040,10 @@ int mus_init(void)
     for (int i = 0; i < NP; i++) {
         players[i].fd = -1;
         players[i].id = -1;
+        if (i < 3 && me_worker) { /* now, while the C heap is empty: with it full the village and save music stayed silent */
+            players[i].vb = memalign(64, VB_BLK * 4096);
+            players[i].rb = memalign(64, RAWN * 32);
+        }
     }
     SceUID f = glue_switch_open("sound.txt");
     if (f >= 0) {

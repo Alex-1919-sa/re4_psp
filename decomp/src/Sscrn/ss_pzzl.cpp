@@ -1012,6 +1012,12 @@ void pieceModelDisp(SUB_SCREEN* wk)
                 u32 x8 = item->bullet;
                 u32 num = x8 & 0x1FFF;
 
+#if RE4_PSP
+                if (item->id == 0x52 || item->id == 0x10) {   // the bows are never loaded: the loose arrows, as the HUD counts them
+                    num = ItemMgr.bulletNum(item);
+                }
+#endif
+
                 if ((x8 >> 13) == 1) {
                     numDisp(id, num, &scr, 3);
                 } else {

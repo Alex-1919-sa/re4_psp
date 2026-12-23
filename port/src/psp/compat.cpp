@@ -255,3 +255,9 @@ extern "C" void *re4_em10_set_get(void *em, void *fallback)
     }
     return fallback;
 }
+
+// io.c PADRead: a menu is open (title, options, sub screen, typewriter), the d-pad is the GameCube d-pad as well
+extern "C" int re4_menu_open(void)
+{
+    return pG != 0 && (StaFlagChk(pG, STA_SUB_SCRN) || StaFlagChk(pG, STA_TITLE) || SysFlagChk(pG, SYS_TYPEWRITER) || pG->Rno0 == 6);
+}

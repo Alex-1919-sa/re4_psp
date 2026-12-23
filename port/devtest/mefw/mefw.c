@@ -75,6 +75,17 @@ static int worker(SceSize args, void *argp)
         *r->boot_type = 0;
         r->result = sceMeBootStart(r->boot_value);
         h->handler = (PspSysEventHandlerFunc)r->firmware_handler;
+    } else if (h && r->op == MEFW_LEAVE) {
+        /* as MEFW_FIRMWARE without the start: the system's restart loads the ME again */
+        if (r->firmware_handler && r->boot_type && ((unsigned int)r->boot_type >> 24) == 0x88) {
+            RESET_ENABLE |= 4;
+            for (int i = 0; i < MEFW_RESET_WORDS; i++) {
+                RESET_CODE[i] = r->reset_code[i];
+            }
+            *r->boot_type = 0;
+            h->handler = (PspSysEventHandlerFunc)r->firmware_handler;
+            r->result = 0;
+        }
     } else if (h && r->op == MEFW_GAME) {
         h->handler = (PspSysEventHandlerFunc)r->game_handler;
         r->result = 0;

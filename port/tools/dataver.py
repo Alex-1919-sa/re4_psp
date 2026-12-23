@@ -27,6 +27,9 @@ CHANGES = [
     ("*", "*", "release of 2026-12-22, 21:08"),
     ("conv", "ss/item/*,ss/cmn/itm*", "models of the items to examine"),
     ("conv", "st3/r333.das", "course of the jet-ski ride"),
+    ("conv", "st5/*,ss/*", "Separate Ways: rooms and screens; menu pictures with the PS2's own colours"),
+    ("bgm", "*", "music of The Mercenaries and Separate Ways"),
+    ("movies", "*", "movies of Separate Ways"),
 ]
 LIST = ".converted"                              # OUT/.converted: "version path" for every file conv.py finished, last line wins
 

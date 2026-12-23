@@ -23,6 +23,9 @@
 #define RE4_FB_SECOND RE4_FB_BYTES
 #define RE4_FB_DEPTH (RE4_FB_BYTES * 2u)
 #define RE4_FB_END (RE4_FB_DEPTH + RE4_FB_STRIDE * RE4_FB_HEIGHT * 2u)
+/* occl.c draws its map (48 KB) into the depth buffer after the picture: over the last lines, so the rest still holds the
+ * picture's depth for peek_capture (gx/frame.inl) */
+#define OCCL_DEPTH_LINE 224
 typedef char Re4FramebufferFits[RE4_FB_END < 0x200000u ? 1 : -1];
 /* A vertex buffer the GE reads from eDRAM once it is drawn regularly (gx/geometry_residency.inl). Zero = in main RAM */
 typedef struct {

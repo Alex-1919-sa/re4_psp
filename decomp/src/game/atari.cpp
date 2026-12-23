@@ -695,7 +695,7 @@ void SatPrepareCandidates()
     if (pSUB) satAddRegion(regions, count, pSUB->pos);
     if (!SpfFlagChk(pG, SPF_EM)) {
         for (cEm* em = EmMgr.getActiveWork(); em && count < SAT_BATCH_REGIONS; em = EmMgr.getNext(em)) {
-            if (em->isAlive() && em->id >= 0x10 && em->id <= 0x20 && (em->atari.m_flag & 0x100)) {
+            if (em->isAlive() && EM_ID_GANADO(em->id) && (em->atari.m_flag & 0x100)) {
                 satAddRegion(regions, count, em->pos);
             }
         }

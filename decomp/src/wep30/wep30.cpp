@@ -148,7 +148,7 @@ void cObjHandGre::setMotion(cPlayer* pl)
         pl->Wep->m_pWepHand->setDisp(0, 0);
     }
     if (bulletNum()) {
-        hand = WEP_ARC_PTR(0x7);
+        hand = WEP_ARC_PTR(pG->pl_costume == 3 ? 41 : 0x7);
     } else {
         hand = PL_ARC_PTR(pG->pPlayer, 0x11);
     }

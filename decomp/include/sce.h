@@ -66,6 +66,13 @@ enum CHAPTER_NO {
 };
 
 void SceSetChapterEnd(int ChapterNo, int door_at_no);
+void SceSetMissionEnd(int chapter, int door_at_no);   // Separate Ways (chapter: ADA_MISSION_1..)
+// PSP port: Ada's grappling hook (sce_com.cpp, from the PS2 program).
+struct SCE_AT_DATA;
+void WireSetMod(void* bin, void* tpl);
+void WireSetMot(int id, void* m0, void* m1, void* m2, void* m3, void* m4, void* m5, void* m6, void* m7);
+void WireSetMotInit();
+void SceAdaHookShot(SCE_AT_DATA* w);
 void SceCamMove(Vec* pCamPos, Vec* pTarget, f32 fovy);
 enum OpenBoxType {
     OpenBoxLR = 0,

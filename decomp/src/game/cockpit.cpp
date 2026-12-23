@@ -16,6 +16,7 @@ Cockpit Cckpt;
 int g_boss_bar_flag = 0;
 
 static int dispBulletDigit(u8 no);
+int ItemEndless(cItem* p);   // item.cpp
 
 // Game start: resets the id (HUD sprite) system.
 void Cockpit::gameInit()
@@ -119,7 +120,8 @@ void LifeMeter::roomInit()
     for (int id = 0x43; id <= 0x45; id++) {
         ID_UNIT* name = IdSys.unitPtr(id, IDC_LIFE_METER);
         name->be_flag &= ~8;
-        if (pG->pl_type == id - 0x40) {
+        // the plates' textures: 0x43 "Krauser" (type 4), 0x44 "Wesker" (5), 0x45 "HUNK" (3)
+        if (pG->pl_type == (id == 0x45 ? 3 : id - 0x3F)) {
             name->be_flag |= 8;
         }
     }
@@ -192,7 +194,7 @@ void LifeMeter::move()
     f32 rate;
     int i;
 
-    if (pSUB && pSUB->id == 3) {
+    if (pSUB && pSUB->id == 3 && pG->stage_no != 5) {   // PSP port: stage 5 as on the PS2 (0x1AE0FC)
         ID_UNIT* p = IdSys.unitPtr(1, IDC_LIFE_METER);
         p->be_flag |= 8;
         p = IdSys.unitPtr(3, IDC_LIFE_METER);
@@ -586,6 +588,9 @@ void BulletInfo::move()
         digit[i] = num % 10;
         num /= 10;
     }
+    if (itemType(im->weaponId()) == 1 && ItemEndless(im->weapon())) {   // PS2 0x1AF598: endless = three times frame 13
+        digit[0] = digit[1] = digit[2] = 13;
+    }
     empty = IdSys.unitPtr(0x3F, IDC_LIFE_METER);
     empty->be_flag &= ~8;
     u[0] = IdSys.unitPtr(0xB, IDC_LIFE_METER);
@@ -671,6 +676,7 @@ static int dispBulletDigit(u8 no)
     case 0x17:
     case 0x19:
     case 0x1C:
+    case 0x30:   // PSP port: Ada's crossbow
     case 0x1D:
     case 0x1F:
     case 0x20:
@@ -729,6 +735,11 @@ u8 dispBulletIconMarkNo(u8 weapon_no)
     case 0x1F:
     case 0x20:
         return 0x3A;
+#if RE4_PSP
+    case 0x1C:
+    case 0x30:
+        return 0x3B;   // Krauser's bow: the arrow icon of the PS2 file
+#endif
     }
     return 0xFF;
 }

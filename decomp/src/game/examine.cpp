@@ -521,6 +521,23 @@ void ItemExamine::idSet()
         m_pIdSys->set((ID_FILE_HEADER*) SS_ARC_PTR(wk->pExam, 7), 0xFF, IDC_EXAMINE, 0x13, 0, 0);
         break;
     }
+#if RE4_PSP
+    // The background is three panels edge to edge (texture 0x19, 0x0A, 0x19): at 480 x 272 a one-pixel line showed
+    // between two of them. The middle one overlaps its neighbours, whose texture stays off its outermost texels.
+    for (j = 0; j < m_pIdSys->maxId(); j++) {
+        ID_UNIT* u = m_pIdSys->m_IdUnit + j;
+        if (u->be_flag == 0xFF || u->classNo != IDC_EXAMINE) {
+            continue;
+        }
+        if (u->texId == 0x0A && u->size_W == 124.0f) {
+            u->size_W = 130.0f;
+        } else if (u->texId == 0x19 && u->size_W == 266.0f) {
+            u->size_W = 270.0f;
+            u->u0 = 0.008f;
+            u->u1 = 0.992f;
+        }
+    }
+#endif
 }
 
 // Starts examining `model_` of item `id_` in mode `mode_`: saves the model's flags/pos/ang/ot and

@@ -259,6 +259,39 @@ FileTblEntry FileTbl[] = {
     {"em/wep46.das", 0},
     {"em/wep47.das", 0},
     {"rel/wep47.rel", 0},
+    {"rel/st5_0.rel", 0},   // 254: PSP port, Separate Ways (to the end)
+    {"em/pl16.das", 0},     // 255 0xFF
+    {"em/wep54.das", 0},    // 256 0x100
+    {"rel/wep54.rel", 0},
+    {"em/wep48.das", 0},    // 258 0x102
+    {"rel/wep48.rel", 0},
+    {"em/em42.das", 0},     // 260 0x104: Separate Ways enemies
+    {"rel/em42.rel", 0},
+    {"em/em43.das", 0},     // 262
+    {"rel/em43.rel", 0},
+    {"em/em44.das", 0},     // 264
+    {"rel/em44.rel", 0},
+    {"em/em4e.das", 0},     // 266
+    {"rel/em4e.rel", 0},
+    {"em/em3f.das", 0},     // 268
+    {"rel/em3f.rel", 0},
+    {"em/wep49.das", 0},    // 270 0x10E: Ada's Chicago Typewriter and crossbow
+    {"rel/wep49.rel", 0},
+    {"em/wep50.das", 0},    // 272 0x110
+    {"rel/wep50.rel", 0},
+    // 274 0x112: the enemies with Ada's own melee and damage motions, as on the PS2 (EmFileTbl_Ada)
+    {"em/ema0.das", 0},
+    {"em/ema1.das", 0},
+    {"em/ema2.das", 0},
+    {"em/ema3.das", 0},
+    {"em/ema4.das", 0},
+    {"em/ema5.das", 0},
+    {"em/ema7.das", 0},
+    {"em/ema9.das", 0},
+    {"em/emaa.das", 0},
+    {"em/emab.das", 0},
+    {"em/emae.das", 0},
+    {"em/em71.das", 0},
 };
 
 #include "global.h"
@@ -423,12 +456,20 @@ void MemorySwap(void* mram, void* aram, u32 size)
     DCFlushRange(mram, size);
 }
 
+#if RE4_PSP
+extern "C" void glue_tex_range_written(const void* p, u32 len);
+#endif
 // Part transfer: copies the read piece from the DVD buffer to its MRAM destination.
 void cDvdQueue::trans2mram(void* buf, u32 addr, u32 size)
 {
     memcpy((void*) addr, buf, size);
     mramSize += size;
     DCFlushRange((void*) addr, size);
+#if RE4_PSP
+    // PSP port: the read reported only DVD_BUFF, so the texture caches kept the picture that was at this address (every page of
+    // the files screen showed the first one, user 2026-12-23)
+    glue_tex_range_written((void*) addr, size);
+#endif
 }
 
 // ARQ callback: the queue's MRAM -> ARAM DMA finished (clears busy bit 0x01000000).

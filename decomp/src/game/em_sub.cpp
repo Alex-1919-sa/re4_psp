@@ -1977,6 +1977,8 @@ int LifeDownSet2(cEm* pEm, int dm_val, int rnd, int flag)
         switch (pEm->id) {
         case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
         case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F:
+        case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66:
+        case 0x67: case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D:   // PSP port: Separate Ways
         case 0x20: case 0x21: case 0x22: case 0x23: case 0x24: case 0x25: case 0x26:
         case 0x28: case 0x29: case 0x2A: case 0x2B: case 0x2C: case 0x2D:
         case 0x2F: case 0x30: case 0x31: case 0x32:
@@ -1989,7 +1991,7 @@ int LifeDownSet2(cEm* pEm, int dm_val, int rnd, int flag)
                 rate = 2.0f - (f32) pG->Game_level * 0.2f;
             }
             dm_val = (int) ((f32) dm_val * rate);
-            if (pEm->id >= 0x10 && pEm->id <= 0x3F && dm_val > 100) {
+            if (((pEm->id >= 0x10 && pEm->id <= 0x3F) || EM_ID_SW(pEm->id)) && dm_val > 100) {
                 GameAddPoint(LVADD_EM_DAMAGE);
             }
             break;
@@ -2005,7 +2007,7 @@ int LifeDownSet2(cEm* pEm, int dm_val, int rnd, int flag)
             pEm->hp = 1;
         }
         ret = pEm->hp;
-        if (ret <= 0 && (u32) (pEm->id - 0x10) <= 0x2F) {
+        if (ret <= 0 && ((u32) (pEm->id - 0x10) <= 0x2F || EM_ID_SW(pEm->id))) {
             GameAddPoint(LVADD_EM_DIE);
         }
     }
@@ -2891,6 +2893,11 @@ void GetDropBullet(int* ret_id, int* ret_num)
                 i = 0xE;
                 break;
             }
+            if (SysFlagChk(pG, SYS_SEPARATE_WAYS) && ItemMgr.num(0x10) && Rnd() % 100 < 75) {   // PSP port: PS2, a crossbow bolt
+                *ret_id = 0x11;
+                *ret_num = 1;
+                return;
+            }
             *ret_id = i;
             // Codeless launder: keeps the zero and its store from being cross-jumped two insns deep
             // into the fallback's else arm (see `fallback:`); the `*num` input is an anti-dependence
@@ -3146,10 +3153,12 @@ int RandomItemCk(int em_id, int* ret_id, int* ret_num, int ctrl_flag)
     switch (em_id) {
     case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
     case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F:
+    case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: case 0x65: case 0x66:
+    case 0x67: case 0x68: case 0x69: case 0x6A: case 0x6B: case 0x6C: case 0x6D:   // PSP port: Separate Ways
     case 0x20:
     case 0x22:
     case 0x36:
-        if (r <= 0x13) {
+        if (r <= (SysFlagChk(pG, SYS_SEPARATE_WAYS) ? 0x10 : 0x13)) {   // PSP port: PS2 17 / 20
             if (SysFlagChk(pG, SYS_OMAKE_ADA_GAME)) {
                 return 0;
             }
@@ -3177,7 +3186,7 @@ int RandomItemCk(int em_id, int* ret_id, int* ret_num, int ctrl_flag)
         }
         /* fallthrough */
     case 0x25:
-        if (r <= 0x3B || (No_drop_cnt > 2 && Rnd() % 10 > 4) || No_drop_cnt > 5 || (ctrl_flag & 1)) {
+        if (r <= (SysFlagChk(pG, SYS_SEPARATE_WAYS) ? 0x2E : 0x3B) || (No_drop_cnt > 2 && Rnd() % 10 > 4) || No_drop_cnt > 5 || (ctrl_flag & 1)) {
             No_drop_cnt = 0;
         } else {
             No_drop_cnt++;

@@ -565,7 +565,6 @@ void PPCMtpmc4(u32 v) { (void)v; }
  * PSP-2000 with ARK 6.61), so the three buffers above live in user-partition blocks taken at start. RE4_LATE_KB is
  * their total (port/src/psp/gcram.c declares the pointers): link.py adds it to the stub's memory need. */
 #define RE4_LATE_KB 22956
-#define CARD_SCREEN_BYTES 0x20000 /* etc/memcard.das, 82 KB: all that this buffer holds */
 unsigned *ge_command_lists[2]; /* gx.c: 512 KB each */
 extern unsigned char *re4_core_buf, *re4_snd_sub_buf;
 static unsigned char *late_alloc(const char *name, unsigned size)
@@ -578,17 +577,60 @@ static unsigned char *late_alloc(const char *name, unsigned size)
     glue_mm_note(name, p, size);
     return p;
 }
+/* PRO CFW: the core and sound archives go to the firmware's partition 11 (port/devtest/p11mem); 0 = user memory */
+#include "p11mem.h"
+static P11Request p11;
+#define P11_SND_BYTES 0x20000u /* etc/memcard.das, 82 KB: all that the 1 MB sound buffer held (author, 2026-12-22) */
+#define RE4_LOW_BYTES 0xA0000u
+static void p11_alloc(void)
+{
+    char path[160];
+    int start = 0;
+    P11Request *arg = &p11;
+    snprintf(path, sizeof path, "%sp11mem.prx", glue_root);
+    p11.size[0] = 0x280000;
+    p11.size[1] = 0x180000; /* all the rest: P11_SND_BYTES, then re4_low */
+    SceUID m = sceKernelLoadModule(path, 0, 0);
+    int r = m < 0 ? m : sceKernelStartModule(m, sizeof arg, &arg, &start, 0);
+    if (r >= 0 && !start) {
+        for (int i = 0; i < 1000 && !p11.done; i++) {
+            sceKernelDelayThread(1000);
+        }
+    }
+    if (p11.done) { /* the blocks stay when the module goes */
+        sceKernelDelayThread(2000);
+        sceKernelStopModule(m, 0, 0, &start, 0);
+        sceKernelUnloadModule(m);
+    }
+    for (int i = 0; i < P11_BLOCKS && p11.done; i++) {
+        volatile u32 *w = (volatile u32 *)p11.addr[i]; /* really there and writable? both ends, past the cache */
+        if (w) {
+            volatile u32 *u = (volatile u32 *)(p11.addr[i] | 0x40000000u), n = p11.size[i] / 4 - 1;
+            u[0] = 0x5245340Au + i;
+            u[n] = 0x11C0FFEEu + i;
+            if (u[0] != 0x5245340Au + i || u[n] != 0x11C0FFEEu + i) {
+                p11.addr[i] = 0;
+            }
+        }
+    }
+    glue_log("p11: module %08x start %08x done %d | free %d KB (largest %d KB) | core %08x (%08x) snd %08x (%08x)\n",
+             (unsigned)m, (unsigned)r, p11.done, p11.total_free >> 10, p11.max_free >> 10, p11.addr[0],
+             (unsigned)p11.id[0], p11.addr[1], (unsigned)p11.id[1]);
+    glue_log_flush();
+}
 int re4_bufs_init(void)
 {
+    p11_alloc();
     /* biggest first; +0xC000: the font address past the heap end */
     re4_m_main = late_alloc("re4_main", RE4_OPT_EXTRA + 0x817F4000u - 0x807AC000u + RE4_HEAP_EXTRA + 0xC000);
-    re4_m_low = late_alloc("re4_low", 0xA0000);
+    int rest = p11.done && p11.addr[1];
+    re4_m_low = rest ? (unsigned char *)p11.addr[1] + P11_SND_BYTES : late_alloc("re4_low", RE4_LOW_BYTES);
     if (!re4_m_main || !re4_m_low) {
         return 0;
     }
     re4_m_main += RE4_OPT_EXTRA;
-    re4_core_buf = late_alloc("re4_core", RE4_CORE_BYTES);
-    re4_snd_sub_buf = late_alloc("re4_snd", CARD_SCREEN_BYTES);
+    re4_core_buf = p11.done && p11.addr[0] ? (unsigned char *)p11.addr[0] : late_alloc("re4_core", RE4_CORE_BYTES);
+    re4_snd_sub_buf = rest ? (unsigned char *)p11.addr[1] : late_alloc("re4_snd", P11_SND_BYTES);
     ge_command_lists[0] = (unsigned *)late_alloc("ge_list0", 0x80000);
     ge_command_lists[1] = (unsigned *)late_alloc("ge_list1", 0x80000);
     return re4_core_buf && re4_snd_sub_buf && ge_command_lists[0] && ge_command_lists[1];

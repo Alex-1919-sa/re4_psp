@@ -36,6 +36,7 @@
 #include <dolphin/os.h>
 #include "player.h"
 #include "pl_npc.h"
+#include "pl_body.h"
 #include "gx_sub.h"
 #include "trans_lit.h"
 #include "shape.h"
@@ -1319,12 +1320,22 @@ extern "C" int nr_cull(const f32 mv[3][4], const void* d, const void* tpl, const
 extern "C" int nr_draw(const f32 v[3][4], const f32 pm[3][4], const f32 mv[3][4], const void* d, const void* tpl, const void* atpl, u32 color, int scale, const void* pal);
 extern "C" void nr_model_state(int zmode, int cull, int blend);   // port/glue/gx.c: z, cull, blend straight on the GE
 extern "C" void nr_model_blend(int blend);
+extern "C" void nr_model_cull(int cull);
+// A head is a shell, open at the neck. The PS2 draws both sides of it: with its inside culled, the gap between Leon's neck and collar
+// showed the dark inside of the jacket (a black spot in the nape).
+static inline int headShell(cModel* m, cModelInfo* info)
+{
+    return (info->be_flag & 2) || (m == (cModel*) pPL && pPL->Body != NULL && info == pPL->Body->m_pFace);
+}
+extern "C" void nr_depth_level(int level);   // port/glue/gx/ge_state.inl
+int ScrDepthLevel(cModel* m);                 // scroll.cpp
 extern "C" f32 re4_cs_fac[2];   // the cut's PS2 colour factors, TevScaleGroup 0 / 1 (light.cpp setEnv)
 extern "C" void nr_model_done(void);
 static int NatModelRender(cModel* m)
 {
     nr_enabled();   // the per-120-frame log
     CameraCurrentProjection();
+    nr_depth_level(ScrDepthLevel(m));
     int g = m->TevScaleGroup;
     int scale = (int) ((g == 0 || g == 1 ? re4_cs_fac[g] : g == 5 ? 1.0f : g == 6 ? 2.0f : 0.5f) * 4.0f);   // PS2 calc_src_col
     // PSP: GE state, no GX setters
@@ -1378,7 +1389,14 @@ static int NatModelRender(cModel* m)
         GXColor c = (info->be_flag & 0x20) ? *(GXColor*) info->color : *(GXColor*) m->pModelInfo->color;
         u32 rgba = c.r | (u32) c.g << 8 | (u32) c.b << 16 | (u32) c.a << 24;
         nr_model_blend(info->blend_mode <= 5 ? info->blend_mode : 0);   // PSP: 5 = multiply (shadow decals)
+        int shell = headShell(m, info);
+        if (shell) {
+            nr_model_cull(0);
+        }
         drawn += nr_draw(pG->Camera.v_mat, pm, mv, d, info->tpl_addr, info->pAddTpl, rgba, scale, dyn ? 0 : pal);
+        if (shell) {
+            nr_model_cull(DbgFlagChk(pG, DBG_BACK_CLIP) ? 1 : m->CullMode == 0 ? 1 : m->CullMode == 1 ? 2 : 0);
+        }
         }
     glue_model_end(1);
     nr_model_done();
@@ -1695,6 +1713,7 @@ void ModelBatchDraw()
         return;
     }
     u32 tm0 = RE4_TM();
+    nr_depth_level(ScrDepthLevel(m));
     if (r->mode == 3) {   // distant scenery (ModelBatchAdd)
         NbInfo* q = &nb_i[r->i0];
         if (!nb_proj) {
@@ -1749,7 +1768,14 @@ void ModelBatchDraw()
         nr_model_blend(info->blend_mode <= 5 ? info->blend_mode : 0);   // PSP: 5 = multiply (shadow decals)
         nr_cull_put(q->mesh, q->depth);
         const u32* pal = q->sk ? (const u32*) info->pNrmBuf[pG->DblBufIdx] : 0;
+        int shell = headShell(m, info);
+        if (shell) {
+            nr_model_cull(0);
+        }
         nr_draw(pG->Camera.v_mat, q->pm, q->mv, d, info->tpl_addr, info->pAddTpl, rgba, scale, pal);
+        if (shell) {
+            nr_model_cull(cull);
+        }
     }
     glue_model_end(1);
     nr_model_done();

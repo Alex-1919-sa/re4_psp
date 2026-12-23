@@ -17,6 +17,8 @@ typedef struct NrMesh {
     const void *d, *tpl, *atpl;
     GeometryHeader box; /* all parts: model-space box (lights_select) */
     u8 frac, col, nrm, bad, skin, vc, dyn;
+    u8 tries;  /* bad: how often it was built */
+    u32 retry; /* bad: the frame of the next try */
     /* hash of the model's texture-change table the fragments were built with */ /* vc: 0 not drawn yet, 1 vertex
                                                                                     colours, 2 plain (nr_plain) */
     u32 tchg;
@@ -131,6 +133,42 @@ static u32 nr_clip_mask_parts[2];
 #define NR_GROUP_MIN 4
 #define NR_GROUP_CELL 24000.0f
 
+static void nr_free_mesh(NrMesh *m)
+{
+    for (u32 i = 0; m->frag && i < NR_LEVELS * m->np; i++) {
+        if (i % NR_LEVELS == 0 ||
+            (m->frag[i] != m->frag[i - 1] && (i % NR_LEVELS < 2 || m->frag[i] != m->frag[i - 2]))) {
+            free_late(m->frag[i]);
+        }
+    }
+    for (u32 i = 0; m->sfrag && i < m->np; i++) {
+        free_late(m->sfrag[i]);
+    }
+    for (int l = 0; l < NR_LEVELS; ++l) {
+        free_late(m->packet[l].list);
+    }
+    for (u32 g = 0; g < m->ngrp; g++) {
+        for (int l = 0; l < NR_LEVELS; ++l) {
+            free_late(m->grp[g].list[l]);
+        }
+    }
+    free(m->grp);
+    free(m->order);
+    free_late(m->billboard_state[0]);
+    free_late(m->billboard_state[1]);
+    free_late(m->bb);
+    free_late(m->crown);
+    free(m->sfrag);
+    free(m->frag);
+    free(m->ent);
+    free(m->ptri);
+    free(m->draw);
+    free(m->state_id);
+    free(m->pbox);
+    free(m->sunp);
+    free(m->resident);
+    free(m);
+}
 /* room change / sidecar entries freed: the lists point into them */
 static void nr_flush(void)
 {
@@ -141,39 +179,7 @@ static void nr_flush(void)
         NrMesh *m = nr_mesh_table[i];
         while (m) {
             NrMesh *n = m->next;
-            for (u32 i = 0; m->frag && i < NR_LEVELS * m->np; i++) {
-                if (i % NR_LEVELS == 0 ||
-                    (m->frag[i] != m->frag[i - 1] && (i % NR_LEVELS < 2 || m->frag[i] != m->frag[i - 2]))) {
-                    free_late(m->frag[i]);
-                }
-            }
-            for (u32 i = 0; m->sfrag && i < m->np; i++) {
-                free_late(m->sfrag[i]);
-            }
-            for (int l = 0; l < NR_LEVELS; ++l) {
-                free_late(m->packet[l].list);
-            }
-            for (u32 g = 0; g < m->ngrp; g++) {
-                for (int l = 0; l < NR_LEVELS; ++l) {
-                    free_late(m->grp[g].list[l]);
-                }
-            }
-            free(m->grp);
-            free(m->order);
-            free_late(m->billboard_state[0]);
-            free_late(m->billboard_state[1]);
-            free_late(m->bb);
-            free_late(m->crown);
-            free(m->sfrag);
-            free(m->frag);
-            free(m->ent);
-            free(m->ptri);
-            free(m->draw);
-            free(m->state_id);
-            free(m->pbox);
-            free(m->sunp);
-            free(m->resident);
-            free(m);
+            nr_free_mesh(m);
             m = n;
         }
         nr_mesh_table[i] = 0;

@@ -335,6 +335,9 @@ cObj* EfmSetObj04(cObj* obj, cEspSeqTbl* gen, cEffectCore* info, u32* seed, cMod
     w->Eff_core = *info;
     w->Parts_no = gen->Parts_no;
     w->Tool_flg = gen->Tool_flg;
+    if (gen->Tex_id == 0x25) {
+        w->Tool_flg |= 0x40000000;   // PSP port: the light column of a dropped item (obj04.cpp)
+    }
     obj->pos = gen->Pos;
     obj->pos.x += gen->R_pos.x * fRandSeed1_1(seed);
     obj->pos.y += gen->R_pos.y * fRandSeed1_1(seed);

@@ -95,6 +95,7 @@ const Vec vecZero = {0.0f, 0.0f, 0.0f};
 
 GLOBAL_WK Global;
 SYSTEM_SAVE_WORK SystemSave;
+static u8 report_keep;   // PSP port: the last of Ada's reports that can be read, kept over a soft reset like pRK
 JOY Joy[4];
 KEY Key;
 u32 MainOt[5];
@@ -112,8 +113,121 @@ s8 system_vcnt;
 static void systemScreenInit();
 #if RE4_PSP
 extern "C" void re4_mov_draw_band(void);   // port/glue/mov.c
+extern "C" int re4_mov_started(void);
 extern "C" void glue_band_force(void);     // port/glue/gx/gx_transform.inl
 int EvtMovieOn();                       // event.cpp
+void EvtBlackMove();
+extern int re4_chapter_end;             // sce_com.cpp
+extern int re4_title_band;              // title.cpp
+#include "ge_imm.h"
+int re4_now_loading;                    // game.cpp: a room is being read; 2: the title / extras data (title.cpp)
+// PSP port: "Loading..." (80 x 15) as runs: x, y, length, alpha 1..15
+static const u8 loadRun[308][4] = {
+    { 0, 0, 1, 13 }, { 1, 0, 1, 11 }, { 36, 0, 1, 10 }, { 37, 0, 1, 12 }, { 41, 0, 1, 15 }, { 42, 0, 1, 7 },
+    { 0, 1, 1, 13 }, { 1, 1, 1, 11 }, { 36, 1, 1, 10 }, { 37, 1, 1, 12 }, { 0, 2, 1, 13 }, { 1, 2, 1, 11 },
+    { 36, 2, 1, 10 }, { 37, 2, 1, 12 }, { 0, 3, 1, 13 }, { 1, 3, 1, 11 }, { 11, 3, 1, 7 }, { 12, 3, 1, 13 },
+    { 13, 3, 1, 15 }, { 14, 3, 1, 13 }, { 15, 3, 1, 6 }, { 21, 3, 1, 8 }, { 22, 3, 1, 13 }, { 23, 3, 1, 15 },
+    { 24, 3, 1, 14 }, { 25, 3, 1, 9 }, { 32, 3, 1, 9 }, { 33, 3, 1, 14 }, { 34, 3, 1, 15 }, { 35, 3, 1, 9 },
+    { 36, 3, 1, 11 }, { 37, 3, 1, 12 }, { 41, 3, 1, 15 }, { 42, 3, 1, 7 }, { 46, 3, 1, 15 }, { 47, 3, 1, 7 },
+    { 48, 3, 1, 11 }, { 49, 3, 1, 15 }, { 50, 3, 1, 14 }, { 51, 3, 1, 9 }, { 57, 3, 1, 9 }, { 58, 3, 2, 14 },
+    { 60, 3, 1, 10 }, { 61, 3, 1, 9 }, { 62, 3, 1, 13 }, { 0, 4, 1, 13 }, { 1, 4, 1, 11 }, { 10, 4, 1, 10 },
+    { 11, 4, 1, 14 }, { 12, 4, 1, 4 }, { 14, 4, 1, 5 }, { 15, 4, 1, 15 }, { 16, 4, 1, 7 }, { 20, 4, 1, 9 },
+    { 21, 4, 1, 13 }, { 22, 4, 1, 2 }, { 24, 4, 1, 3 }, { 25, 4, 1, 14 }, { 26, 4, 1, 7 }, { 31, 4, 1, 10 },
+    { 32, 4, 1, 13 }, { 33, 4, 1, 3 }, { 34, 4, 1, 1 }, { 35, 4, 1, 9 }, { 36, 4, 1, 15 }, { 37, 4, 1, 12 },
+    { 41, 4, 1, 15 }, { 42, 4, 1, 7 }, { 46, 4, 2, 15 }, { 48, 4, 1, 6 }, { 50, 4, 1, 4 }, { 51, 4, 1, 15 },
+    { 52, 4, 1, 7 }, { 56, 4, 1, 10 }, { 57, 4, 1, 14 }, { 58, 4, 1, 3 }, { 59, 4, 1, 1 }, { 60, 4, 1, 9 },
+    { 61, 4, 1, 15 }, { 62, 4, 1, 13 }, { 0, 5, 1, 13 }, { 1, 5, 1, 11 }, { 9, 5, 1, 2 }, { 10, 5, 1, 15 },
+    { 11, 5, 1, 5 }, { 15, 5, 1, 8 }, { 16, 5, 1, 15 }, { 20, 5, 1, 15 }, { 21, 5, 1, 5 }, { 25, 5, 1, 10 },
+    { 26, 5, 1, 11 }, { 30, 5, 1, 2 }, { 31, 5, 1, 15 }, { 32, 5, 1, 5 }, { 36, 5, 1, 13 }, { 37, 5, 1, 12 },
+    { 41, 5, 1, 15 }, { 42, 5, 1, 7 }, { 46, 5, 1, 15 }, { 47, 5, 1, 10 }, { 51, 5, 2, 11 }, { 55, 5, 1, 2 },
+    { 56, 5, 1, 15 }, { 57, 5, 1, 5 }, { 61, 5, 2, 13 }, { 0, 6, 1, 13 }, { 1, 6, 1, 11 }, { 9, 6, 1, 6 },
+    { 10, 6, 1, 15 }, { 11, 6, 1, 1 }, { 15, 6, 1, 4 }, { 16, 6, 1, 15 }, { 17, 6, 1, 3 }, { 21, 6, 1, 2 },
+    { 22, 6, 1, 6 }, { 23, 6, 1, 9 }, { 24, 6, 1, 12 }, { 25, 6, 1, 15 }, { 26, 6, 1, 12 }, { 30, 6, 1, 5 },
+    { 31, 6, 1, 15 }, { 32, 6, 1, 1 }, { 36, 6, 1, 9 }, { 37, 6, 1, 12 }, { 41, 6, 1, 15 }, { 42, 6, 1, 7 },
+    { 46, 6, 1, 15 }, { 47, 6, 1, 7 }, { 51, 6, 1, 9 }, { 52, 6, 1, 12 }, { 55, 6, 1, 6 }, { 56, 6, 1, 15 },
+    { 57, 6, 1, 1 }, { 61, 6, 1, 9 }, { 62, 6, 1, 13 }, { 0, 7, 1, 13 }, { 1, 7, 1, 11 }, { 9, 7, 1, 7 },
+    { 10, 7, 1, 15 }, { 15, 7, 1, 2 }, { 16, 7, 1, 15 }, { 17, 7, 1, 4 }, { 20, 7, 1, 8 }, { 21, 7, 1, 15 },
+    { 22, 7, 1, 12 }, { 23, 7, 1, 8 }, { 24, 7, 1, 4 }, { 25, 7, 1, 10 }, { 26, 7, 1, 12 }, { 30, 7, 1, 6 },
+    { 31, 7, 1, 15 }, { 36, 7, 1, 8 }, { 37, 7, 1, 12 }, { 41, 7, 1, 15 }, { 42, 7, 1, 7 }, { 46, 7, 1, 15 },
+    { 47, 7, 1, 7 }, { 51, 7, 1, 9 }, { 52, 7, 1, 12 }, { 55, 7, 1, 7 }, { 56, 7, 1, 15 }, { 61, 7, 1, 8 },
+    { 62, 7, 1, 13 }, { 0, 8, 1, 13 }, { 1, 8, 1, 11 }, { 9, 8, 1, 6 }, { 10, 8, 1, 15 }, { 11, 8, 1, 1 },
+    { 15, 8, 1, 4 }, { 16, 8, 1, 15 }, { 17, 8, 1, 3 }, { 19, 8, 1, 3 }, { 20, 8, 1, 15 }, { 21, 8, 1, 6 },
+    { 25, 8, 1, 11 }, { 26, 8, 1, 12 }, { 30, 8, 1, 5 }, { 31, 8, 1, 15 }, { 32, 8, 1, 1 }, { 36, 8, 1, 10 },
+    { 37, 8, 1, 12 }, { 41, 8, 1, 15 }, { 42, 8, 1, 7 }, { 46, 8, 1, 15 }, { 47, 8, 1, 7 }, { 51, 8, 1, 9 },
+    { 52, 8, 1, 12 }, { 55, 8, 1, 5 }, { 56, 8, 1, 15 }, { 57, 8, 1, 1 }, { 61, 8, 1, 9 }, { 62, 8, 1, 13 },
+    { 0, 9, 1, 13 }, { 1, 9, 1, 11 }, { 9, 9, 1, 2 }, { 10, 9, 1, 15 }, { 11, 9, 1, 6 }, { 15, 9, 1, 8 },
+    { 16, 9, 1, 15 }, { 19, 9, 1, 6 }, { 20, 9, 1, 15 }, { 21, 9, 1, 1 }, { 25, 9, 1, 14 }, { 26, 9, 1, 12 },
+    { 30, 9, 1, 1 }, { 31, 9, 1, 15 }, { 32, 9, 1, 6 }, { 36, 9, 1, 13 }, { 37, 9, 1, 12 }, { 41, 9, 1, 15 },
+    { 42, 9, 1, 7 }, { 46, 9, 1, 15 }, { 47, 9, 1, 7 }, { 51, 9, 1, 9 }, { 52, 9, 1, 12 }, { 55, 9, 1, 2 },
+    { 56, 9, 1, 15 }, { 57, 9, 1, 5 }, { 61, 9, 2, 13 }, { 0, 10, 1, 13 }, { 1, 10, 1, 11 }, { 10, 10, 1, 10 },
+    { 11, 10, 1, 14 }, { 12, 10, 1, 4 }, { 14, 10, 1, 5 }, { 15, 10, 1, 15 }, { 16, 10, 1, 7 }, { 19, 10, 1, 2 },
+    { 20, 10, 1, 15 }, { 21, 10, 1, 8 }, { 23, 10, 1, 1 }, { 24, 10, 1, 10 }, { 25, 10, 1, 15 }, { 26, 10, 1, 13 },
+    { 31, 10, 1, 9 }, { 32, 10, 1, 14 }, { 33, 10, 1, 3 }, { 34, 10, 1, 1 }, { 35, 10, 1, 8 }, { 36, 10, 1, 15 },
+    { 37, 10, 1, 12 }, { 41, 10, 1, 15 }, { 42, 10, 1, 7 }, { 46, 10, 1, 15 }, { 47, 10, 1, 7 }, { 51, 10, 1, 9 },
+    { 52, 10, 1, 12 }, { 56, 10, 1, 9 }, { 57, 10, 1, 13 }, { 58, 10, 1, 3 }, { 59, 10, 1, 1 }, { 60, 10, 1, 8 },
+    { 61, 10, 1, 15 }, { 62, 10, 1, 13 }, { 0, 11, 1, 13 }, { 1, 11, 6, 15 }, { 7, 11, 1, 5 }, { 11, 11, 1, 8 },
+    { 12, 11, 1, 14 }, { 13, 11, 1, 15 }, { 14, 11, 1, 13 }, { 15, 11, 1, 6 }, { 20, 11, 1, 5 }, { 21, 11, 1, 13 },
+    { 22, 11, 1, 15 }, { 23, 11, 1, 13 }, { 24, 11, 1, 8 }, { 25, 11, 1, 7 }, { 26, 11, 1, 15 }, { 27, 11, 1, 1 },
+    { 32, 11, 1, 8 }, { 33, 11, 1, 14 }, { 34, 11, 1, 15 }, { 35, 11, 2, 10 }, { 37, 11, 1, 12 }, { 41, 11, 1, 15 },
+    { 42, 11, 1, 7 }, { 46, 11, 1, 15 }, { 47, 11, 1, 7 }, { 51, 11, 1, 9 }, { 52, 11, 1, 12 }, { 57, 11, 1, 9 },
+    { 58, 11, 2, 14 }, { 60, 11, 1, 9 }, { 61, 11, 1, 10 }, { 62, 11, 1, 12 }, { 66, 11, 1, 8 }, { 67, 11, 1, 15 },
+    { 68, 11, 1, 1 }, { 72, 11, 1, 8 }, { 73, 11, 1, 15 }, { 74, 11, 1, 1 }, { 77, 11, 1, 8 }, { 78, 11, 1, 15 },
+    { 79, 11, 1, 1 }, { 61, 12, 1, 11 }, { 62, 12, 1, 10 }, { 55, 13, 1, 1 }, { 56, 13, 1, 15 }, { 57, 13, 1, 8 },
+    { 60, 13, 1, 5 }, { 61, 13, 1, 15 }, { 62, 13, 1, 3 }, { 56, 14, 1, 5 }, { 57, 14, 1, 12 }, { 58, 14, 2, 15 },
+    { 60, 14, 1, 12 }, { 61, 14, 1, 4 },
+};
+// The PS2's "Loading...": brown, bottom right, pulsing about once a second, on the black screen between two rooms.
+static void loadingDraw()
+{
+    static int cnt;
+    if (!re4_now_loading || StaFlagChk(pG, STA_SUB_SCRN) || (StaFlagChk(pG, STA_TITLE) && re4_now_loading != 2) || EvtMovieOn()) {
+        cnt = 0;
+        return;
+    }
+    if (++cnt < 5) {
+        return;
+    }
+    static const GeMode m = { GE_ALPHA, GE_NOZ, GE_NOAT, GE_T_MODA, GE_NT };
+    const int num = sizeof(loadRun) / sizeof(loadRun[0]);
+    Mtx44 proj;
+    f32 sx = (f32) Rmode.fbWidth / 480.0f, sy = ((f32) Rmode.xfbHeight - 111.0f) / 272.0f;   // one PSP pixel
+    int k = cnt % 28;
+    int level = 4 + (k < 14 ? k : 28 - k) * 13 / 14;   // 4..17
+    glue_band_force();
+    C_MTXOrtho(proj, 0.0f, (f32) Rmode.xfbHeight, 0.0f, (f32) Rmode.fbWidth, 0.0f, -10000.0f);
+    GXSetProjection(proj, 1);
+    for (int i = 0; i < num; i += 64) {
+        int n = num - i < 64 ? num - i : 64;
+        GeVtx* v = ge_imm(&m, GE_QUADS, n * 4, 0, 0);
+        for (int j = 0; j < n; j++, v += 4) {
+            const u8* r = loadRun[i + j];
+            f32 x0 = (356 + r[0]) * sx, x1 = (356 + r[0] + r[2]) * sx;
+            f32 y0 = 56.0f + (250 + r[1]) * sy, y1 = 56.0f + (251 + r[1]) * sy;
+            u32 c = ge_rgba(176, 148, 104, r[3] * level);
+            ge_v(&v[0], x0, y0, 0.0f, 0.0f, 0.0f, c);
+            ge_v(&v[1], x1, y0, 0.0f, 0.0f, 0.0f, c);
+            ge_v(&v[2], x1, y1, 0.0f, 0.0f, 0.0f, c);
+            ge_v(&v[3], x0, y1, 0.0f, 0.0f, 0.0f, c);
+        }
+    }
+}
+
+extern "C" int glue_switch_present(const char* name);   // port/glue: 1 when the switch file exists
+static int real_time_debt;    // vsyncs the game is behind the real time
+static int real_time_steps = 1;
+
+// 1 in plain play with tempo.txt next to the EBOOT: no menu, title, cutscene, movie, door or load.
+static int realTimeOk()
+{
+    static int on = -1;
+    if (on < 0) {
+        on = glue_switch_present("tempo.txt");
+    }
+    return on && pG->Rno0 == 3 && GetSystemVcnt() == 2 && !re4_now_loading && !re4_chapter_end && !EvtMovieOn() &&
+           !SysFlagChk(pG, SYS_TRANS_STOP) && !StaFlagChk(pG, STA_SUB_SCRN) && !StaFlagChk(pG, STA_TITLE) &&
+           !StaFlagChk(pG, STA_EVENT) && !StaFlagChk(pG, STA_EVENT_SYSYTEM) && !StaFlagChk(pG, STA_MOVIE_ON) &&
+           !StaFlagChk(pG, STA_DIEDEMO);
+}
 #endif
 
 // Program entry: systemStartInit, then on every soft reset restores the reset-keep block (pRK),
@@ -134,6 +248,8 @@ RESTART:
             pSys->eff_country = pRK->eff_country;
             pG->game_country = pRK->game_country;
             pSys->Extra_flg = pRK->Extra_flg;
+            pSys->__ssd_padding0[0] = report_keep;
+            pG->System_flg |= pRK->System_flg & 3;   // SYS_MOVIE_BROWSER / SYS_ADA_REPORT: back to the EXTRAS list (title.cpp)
             for (i = 0; i < 16; i += 4) {
                 U32SetOfs(pSys->MercSysRoom, i, U32GetOfs(pRK->MercSysRoom, i));
             }
@@ -142,6 +258,9 @@ RESTART:
             }
             if (FlagChkSignW(pRK->System_flg, SYS_OMAKE_ADA_GAME)) {
                 SysFlagOn(pG, SYS_OMAKE_ADA_GAME);
+            }
+            if (FlagChk(&pRK->System_flg, SYS_SEPARATE_WAYS)) {
+                SysFlagOn(pG, SYS_SEPARATE_WAYS);
             }
             if (FlagChk(&pRK->System_flg, SYS_OMAKE_ETC_GAME)) {
                 SysFlagOn(pG, SYS_OMAKE_ETC_GAME);
@@ -168,6 +287,25 @@ RESTART:
             ProcessTickGet(4, "RENDER SETUP");
             SetPrimBuffPtr();
             ClearOt();
+#if RE4_PSP
+            // Real time (switch file tempo.txt): the game runs one step a picture and slows down below 30 fps. When at least a
+            // step (2 vsyncs) is missing, play runs one more step here that is not drawn. Only in plain play, at most one a picture.
+            real_time_steps = 1;
+            if (real_time_debt >= 2 && realTimeOk()) {
+                pG->Frame_cnt++;
+                TaskScheduler();
+                if (realTimeOk()) {   // a step that opened a menu, a door or a cutscene is drawn as it is by the normal one
+                    IdSys.move();
+                    SndWatcher();
+                    cMes.Move();
+                    CinescoMove();
+                }
+                ClearOTagR(MainOt, 5);
+                ClearOt();   // what the step queued; its part of the primitive buffer stays used (me.c may still write there)
+                PadRead();   // the presses belong to the first step
+                real_time_steps = 2;
+            }
+#endif
             pG->Frame_cnt++;
             TaskScheduler();
             ProcessTickGet(5, "TaskScheduler");
@@ -188,6 +326,9 @@ RESTART:
             Dvd.Watcher();
             SndWatcher();
             ProcessTickGet(5, "SndWatcher");
+#if RE4_PSP
+            EvtBlackMove();
+#endif
             FadeControl(0);
             cMes.Move();
             cMes.Trans();
@@ -195,14 +336,37 @@ RESTART:
 #if RE4_PSP
             // The game's black bars frame this picture (play, item pick-up, fades): the part between them fills the PSP screen.
             // The bar frame ids are gone in the save screen; the menus cover the bars.
-            if (IdSys.setCk(IDC_CINESCO) && !StaFlagChk(pG, STA_SUB_SCRN)) {
+            // A movie of its own (menu, movie browser, new game) is a whole PSP picture: no bars over it, and nothing cut off (user, 2026-12-23)
+            bool own_movie = re4_mov_started() && !EvtMovieOn();
+            if (own_movie) {
+            } else if ((IdSys.setCk(IDC_CINESCO) && !StaFlagChk(pG, STA_SUB_SCRN)) || (re4_title_band && StaFlagChk(pG, STA_TITLE)) || re4_chapter_end) {
                 glue_band_force();
             }
+            // from the title into play: until the room's bar frame ids exist the bars were on the screen for a moment (user)
+            {
+                static int band_hold;
+                if (StaFlagChk(pG, STA_TITLE)) {
+                    band_hold = re4_title_band ? 1800 : 0;
+                } else if (IdSys.setCk(IDC_CINESCO)) {
+                    band_hold = 0;
+                } else if (band_hold > 0) {
+                    band_hold--;
+                    if (!own_movie) {
+                        glue_band_force();
+                    }
+                }
+            }
+#endif
+#if RE4_PSP
+            if (!own_movie)
 #endif
             if (!DbgFlagChk(pG, DBG_CINESCO_OFF)) {
                 Draw_cinesco();
             }
             FadeControl(1);
+#if RE4_PSP
+            loadingDraw();
+#endif
             DrawOTag(&MainOt[4]);
             if (pG->debug_mode != 7) {
                 pLog->disp();
@@ -219,6 +383,14 @@ RESTART:
             Render_swap();
             PPCSync();
             while (vsync_cnt < GetSystemVcnt()) {}
+#if RE4_PSP
+            real_time_debt += (int) vsync_cnt - 2 * real_time_steps;
+            if (real_time_debt < 0 || !realTimeOk()) {
+                real_time_debt = 0;
+            } else if (real_time_debt > 4) {
+                real_time_debt = 4;   // a load is not caught up
+            }
+#endif
             vsync_cnt = 0;
             systemVSyncPost();
             SysFlagOff(pG, SYS_RENDER_END);
@@ -520,6 +692,7 @@ void systemResetCommon()
     pRK->eff_country = pSys->eff_country;
     pRK->game_country = pG->game_country;
     pRK->Extra_flg = pSys->Extra_flg;
+    report_keep = pSys->__ssd_padding0[0];
     pRK->System_flg = pG->System_flg;
     for (i = 0; i < 4; i++) {
         U32SetOfs(pRK->MercSysRoom, i * 4, pSys->MercSysRoom[i]);

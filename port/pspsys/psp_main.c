@@ -23,6 +23,7 @@ void glue_thread_init_main(void); /* port/glue/thread.c: the game's main thread 
 
 void re4_fpu_noexc(void); /* port/glue/os.c */
 void me_exit(void);       /* port/glue/me.c: the ME worker loop ends */
+void me_leave(void);
 static int game_thread(SceSize args, void *argp)
 {
     (void)args;
@@ -42,8 +43,9 @@ void re4_exit(const char *why)
 {
     glue_log("re4: exit (%s)\n", why);
     glue_log_flush();
+    me_leave();
     glue_volatile_release();
-    me_exit();
+    glue_log("re4: leaving\n");
     glue_log_flush();
     sceKernelExitGame();
 }
@@ -105,6 +107,10 @@ int main(int argc, char **argv)
             return 1;
         }
     }
+    {
+        void glue_card_preload(void);
+        glue_card_preload();
+    }
     /* MIST first: it restarts the ME; the AV modules load after it (me.c) */
     {
         void me_init(void);
@@ -116,7 +122,7 @@ int main(int argc, char **argv)
         void glue_snd_init(void);
         glue_snd_init();
     } /* sound on unless nosound.txt (snd.c) */
-    SceUID cb = sceKernelCreateThread("re4_exit_cb", cb_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, 0);
+    SceUID cb = sceKernelCreateThread("re4_exit_cb", cb_thread, 0x11, 0x2000, PSP_THREAD_ATTR_USER, 0);
     if (cb >= 0) {
         sceKernelStartThread(cb, 0, 0);
     }

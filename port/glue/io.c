@@ -266,10 +266,50 @@ static void pad_script_load(void)
     glue_log("pad: %d scripted inputs\n", npad_evt);
 }
 
+/* the pad is sampled 60 times a second, the game reads it 20 to 30 times: a short press between two reads was lost. The
+ * newest sample, with every button seen since the last read */
+static void pad_merge(SceCtrlData *d, const SceCtrlData *h, int n, u32 *last)
+{
+    int now = 0;
+    for (int i = 1; i < n; i++) {
+        if ((s32)(h[i].TimeStamp - h[now].TimeStamp) > 0) {
+            now = i;
+        }
+    }
+    *d = h[now];
+    for (int i = 0; i < n; i++) { /* at most 0.1 s back (a load) */
+        if ((s32)(h[i].TimeStamp - *last) > 0 && d->TimeStamp - h[i].TimeStamp < 100000) {
+            d->Buttons |= h[i].Buttons;
+        }
+    }
+    *last = d->TimeStamp;
+}
+static void pad_sample(SceCtrlData *d)
+{
+    static u32 last;
+    SceCtrlData h[8];
+    int n = sceCtrlPeekBufferPositive(h, 8);
+    if (n < 1) {
+        sceCtrlPeekBufferPositive(d, 1);
+        return;
+    }
+    pad_merge(d, h, n > 8 ? 8 : n, &last);
+}
+/* the d-pad as a stick that a thumb moves: the view's angle follows the C stick's position (cam_qfps.cpp), so a jump
+ * from 0 to 59 made it snap. Three frames to the end (the user found the d-pad weak); under 12 the game reads 0 (pad.cpp: dead 10) */
+static int look_ramp(int v, int to)
+{
+    int back = to == 0 || (v ^ to) < 0, step = back ? 24 : 15;
+    if (to && v > -12 && v < 12) {
+        return to > 0 ? 30 : -30;
+    }
+    v = v < to ? (v + step > to ? to : v + step) : (v - step < to ? to : v - step);
+    return !to && v > -12 && v < 12 ? 0 : v;
+}
 u32 PADRead(PADStatus *st)
 {
     SceCtrlData d;
-    sceCtrlPeekBufferPositive(&d, 1);
+    pad_sample(&d);
     memset(st, 0, 4 * sizeof *st);
     u16 b = 0;
     /* the d-pad is the right analog stick and nothing else; menus use the analog nub */
@@ -390,11 +430,32 @@ u32 PADRead(PADStatus *st)
     }
     st[0].stickX = (s8)(x > 127 ? 127 : x < -128 ? -128 : x);
     st[0].stickY = (s8)(y > 127 ? 127 : y < -128 ? -128 : y);
+    /* title, options, inventory, map, files, save: the d-pad moves the cursor too */
+    int re4_menu_open(void);
+    int menu = re4_menu_open();
+    if (menu) {
+        st[0].button |= dp;
+        if (!st[0].stickX && !st[0].stickY) { /* and the analog nub pushed to its end: turning an item, moving the map */
+            int f = dp & (GC_LEFT | GC_RIGHT) && dp & (GC_UP | GC_DOWN) ? 90 : 127;
+            st[0].stickX = (s8)(dp & GC_RIGHT ? f : dp & GC_LEFT ? -f : 0);
+            st[0].stickY = (s8)(dp & GC_UP ? f : dp & GC_DOWN ? -f : 0);
+        }
+    }
     /* C stick (look / scope zoom); 59 = the game's C_RANGE (full GC deflection). A pad script's UP .. RIGHT are the
      * game's d-pad too */
     dp |= (u16)sb;
-    st[0].substickX = (dp & GC_RIGHT) ? 59 : (dp & GC_LEFT) ? -59 : 0;
-    st[0].substickY = (dp & GC_UP) ? 59 : (dp & GC_DOWN) ? -59 : 0;
+    {
+        static int look_x, look_y;
+        int tx = (dp & GC_RIGHT) ? 59 : (dp & GC_LEFT) ? -59 : 0, ty = (dp & GC_UP) ? 59 : (dp & GC_DOWN) ? -59 : 0;
+        if (tx && ty) { /* a stick's diagonal lies on its circle */
+            tx = tx * 45 / 59;
+            ty = ty * 45 / 59;
+        }
+        look_x = menu ? tx : look_ramp(look_x, tx);
+        look_y = menu ? ty : look_ramp(look_y, ty);
+        st[0].substickX = (s8)look_x;
+        st[0].substickY = (s8)look_y;
+    }
     st[0].analogA = (b & GC_A) ? 255 : 0;
     st[0].analogB = (b & GC_B) ? 255 : 0;
     for (int i = 1; i < 4; i++) {
@@ -656,6 +717,17 @@ void *TEXGet(void *pal, u32 id)
 {
     u8 *arr = *(u8 **)((u8 *)pal + 8);
     return arr + id * 8;
+}
+
+/* sw.txt next to the EBOOT: Assignment Ada starts in r501 (Separate Ways test start, title.cpp titleExit) */
+int glue_sw_flag(void)
+{
+    SceUID f = glue_switch_open("sw.txt");
+    if (f < 0) {
+        return 0;
+    }
+    sceIoClose(f);
+    return 1;
 }
 
 /* title.txt next to the EBOOT: boot through the logos / title / New Game instead of the developer room menu */

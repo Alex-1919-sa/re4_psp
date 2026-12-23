@@ -161,6 +161,17 @@ public:
     virtual void move();
 };
 
+// PSP port, Separate Ways: the player's gun of r513.
+class CameraBattery : public cCamera {
+public:
+    f32 (*m_mtx)[4];
+    int m_no;
+    int m_scope;
+    CameraBattery(Mtx m, int no, int scope);
+    virtual ~CameraBattery();
+    virtual void move();
+};
+
 class CameraLookAt : public cCamera {
 public:
     u8 pad_FC[4];

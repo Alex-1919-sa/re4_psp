@@ -390,7 +390,7 @@ u32 emcap_attacks, emcap_hits, emcap_deaths, emcap_active, emcap_parked, emcap_p
 static u16 emcap_life = 0xFFFF;
 static u32 emcap_hit_frame, emcap_lost;
 
-static inline int EmCapGanado(cEm* em) { return em->id >= 0x10 && em->id <= 0x20; }
+static inline int EmCapGanado(cEm* em) { return EM_ID_GANADO(em->id); }
 static inline u32 EmCapSlot(cEm* em)
 {
     return (u32) ((u8*) em - (u8*) EmMgr.fastAt(0)) / (u32) ((u8*) EmMgr.fastAt(1) - (u8*) EmMgr.fastAt(0));

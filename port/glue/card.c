@@ -38,9 +38,10 @@ typedef struct {
 } FileInfo; /* CardFileInfo */
 
 static Ent dir[NFILES];
-static u8 *fdata[NFILES];     /* the contents of each used card file */
+static u8 *fdata[NFILES]; /* the contents of each used card file */
 static SceUID fblock[NFILES]; /* its partition block, 0 = from the C heap */
 static int loaded, dirty, last_result;
+static int no_memory; /* save.bin is there but did not fit into memory: never write over it */
 
 static void file_free(int i)
 {
@@ -70,6 +71,12 @@ static int file_alloc(int i, u32 size)
     return 1;
 }
 
+/* which card: 0 save.bin (+ save.tmp), 1 save_sw.bin (+ save_sw.tmp), the Separate Ways saves: a file of their own, so
+ * that nothing of that mode is ever written into the game's saves */
+static int card_sw;
+#define CARD_BIN (card_sw ? "save_sw.bin" : "save.bin")
+#define CARD_TMP (card_sw ? "save_sw.tmp" : "save.tmp")
+
 static void save_path(char *p, int n, const char *name) { snprintf(p, n, "%s%s", glue_root, name); }
 
 /* save.tmp first, then in place of save.bin: a full stick or a pulled battery leaves the old save. 0 = written */
@@ -78,9 +85,13 @@ static int card_flush(void)
     if (!dirty) {
         return OK;
     }
+    if (no_memory) {
+        glue_log("card: not saved: the old save.bin was not read (memory)\n");
+        return IOERROR;
+    }
     char tmp[160], bin[160];
-    save_path(tmp, sizeof tmp, "save.tmp");
-    save_path(bin, sizeof bin, "save.bin");
+    save_path(tmp, sizeof tmp, CARD_TMP);
+    save_path(bin, sizeof bin, CARD_BIN);
     SceUID f = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
     int ok = f >= 0 && sceIoWrite(f, dir, sizeof dir) == sizeof dir;
     u32 n = sizeof dir;
@@ -119,11 +130,15 @@ static int card_read(const char *name)
         if (!dir[i].used) {
             continue;
         }
-        ok = dir[i].length <= BLOCKS * SECTOR && file_alloc(i, dir[i].length) &&
-             sceIoRead(f, fdata[i], dir[i].length) == (int)dir[i].length;
+        ok = dir[i].length <= BLOCKS * SECTOR;
+        if (ok && !file_alloc(i, dir[i].length)) {
+            no_memory = 1;
+            ok = 0;
+        }
+        ok = ok && sceIoRead(f, fdata[i], dir[i].length) == (int)dir[i].length;
     }
     sceIoClose(f);
-    glue_log("card: %s %s\n", p, ok ? "loaded" : "is damaged");
+    glue_log("card: %s %s\n", p, ok ? "loaded" : no_memory ? "does not fit into memory" : "is damaged");
     if (!ok) {
         for (int i = 0; i < NFILES; i++) {
             file_free(i);
@@ -139,10 +154,34 @@ static void dir_load(void)
         return;
     }
     loaded = 1;
-    if (!card_read("save.bin")) {
-        card_read("save.tmp"); /* stopped between the two steps of card_flush */
+    no_memory = 0;
+    if (!card_read(CARD_BIN) && !no_memory) {
+        card_read(CARD_TMP); /* stopped between the two steps of card_flush */
+    }
+    if (no_memory) {
+        loaded = 0; /* the next call tries again */
     }
 }
+/* card.cpp CardMainTask: the card of the mode, before any call of a card screen */
+void re4_card_select(int sw)
+{
+    if (sw == card_sw) {
+        return;
+    }
+    if (dirty && card_flush() != OK) {
+        glue_log("card: the last change of %s is lost\n", CARD_BIN);
+    }
+    for (int i = 0; i < NFILES; i++) {
+        file_free(i);
+    }
+    memset(dir, 0, sizeof dir);
+    loaded = dirty = no_memory = 0;
+    card_sw = sw;
+    glue_log("card: now %s\n", CARD_BIN);
+    dir_load(); /* here: the title calls it (card.cpp), in play the C heap may be full */
+}
+/* psp_main.c, at start: the C heap is empty. In the village it was full and a good save.bin counted as damaged */
+void glue_card_preload(void) { dir_load(); }
 static int find(const char *name)
 {
     dir_load();
@@ -152,6 +191,16 @@ static int find(const char *name)
         }
     }
     return -1;
+}
+/* card.cpp CardFirstCheck: a card file's length and contents (kept here), -1 = not there */
+int re4_card_file(const char *name, u8 **data)
+{
+    int i = find(name);
+    if (i < 0 || !fdata[i]) {
+        return -1;
+    }
+    *data = fdata[i];
+    return (int)dir[i].length;
 }
 static s32 done(s32 r, void *cb, s32 chan)
 {

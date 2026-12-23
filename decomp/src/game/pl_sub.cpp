@@ -6,6 +6,7 @@
 #include "widget.h"
 #include "atari.h"
 #include "player.h"
+#include "pl_body.h"
 #include "pl_npc.h"
 #include "pl_sub.h"
 #include "pl14.h"
@@ -65,7 +66,8 @@ void PlSelect(int type)
 // is when the save system flags (System_flg bit31 / 0x40000000) are set. Returns the costume.
 int PlSetCostume()
 {
-    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || FlagChkSignW(pG->System_flg, SYS_OMAKE_ETC_GAME)) {
+    if (FlagChkSignW(pG->System_flg, SYS_OMAKE_ADA_GAME) || FlagChkSignW(pG->System_flg, SYS_OMAKE_ETC_GAME)
+        || SysFlagChk(pG, SYS_SEPARATE_WAYS)) {
         return pG->pl_costume;
     }
     if (pG->pl_type == 0) {
@@ -80,6 +82,11 @@ int PlSetCostume()
         } else {
             pG->pl_costume = 3;
         }
+#if RE4_PSP
+        if (pG->game_mode == 6) {
+            pG->pl_costume = 3;   // Professional: Leon in the police uniform (user, 2026-12-23); Ashley keeps hers (game_costume)
+        }
+#endif
     } else {
         pG->pl_costume = pG->game_costume;
     }
@@ -799,10 +806,10 @@ int joyKamae()
         switch (pG->pl_type) {
         case 0:
         case 4:
+        case 2:   // PSP port: PS2 (joyLKamae: Ada only in Separate Ways)
             if (joyLKamae() != 0) {
                 return 0;
             }
-        case 2:
         case 3:
         case 5:
             break;
@@ -853,15 +860,17 @@ ng:
 int joyLKamae()
 {
     cPlayer* pl = pPL;
+    // PSP port: PS2, Ada has the knife too, only in Separate Ways (user, 2026-12-23)
+    int ada = pG->pl_type == 2 && SysFlagChk(pG, SYS_SEPARATE_WAYS);
 
     if (CfgFlagChk(pSys, CFG_KNIFE_MODE) == 0) {
-        if (pG->pl_type == 0 || pG->pl_type == 4) {
+        if (pG->pl_type == 0 || pG->pl_type == 4 || ada) {
             if (Key.on & 0x800) {
                 return 1;
             }
         }
     } else {
-        if (pG->pl_type == 0 || pG->pl_type == 4) {
+        if (pG->pl_type == 0 || pG->pl_type == 4 || ada) {
             if (pl->stat.check(cPlayer::F_KNIFE)) {
                 if (Key.on & 0x10) {
                     return 1;
@@ -931,6 +940,12 @@ void PlMotionReset()
     }
     if (pl->r_no_1 == 0x11) {
         return;
+    }
+    if (pG->pl_type == 2 && SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port: PS2, the weapon back in the hand
+        pl->setRightHand(1);
+        if (VALID_PTR(pl->Body->m_pKnife)) {
+            pl->Body->m_pKnife->be_flag &= ~8;
+        }
     }
     pl->m_Frame = 0;
     pl->m_Hokan = 0;

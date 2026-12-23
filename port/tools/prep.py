@@ -531,7 +531,7 @@ PATCHES = {
     # PSP port: GCC drops the base-class vptr store at the end of a destructor (lifetime DSE), so a deleted camera
     # (m_Free, ~CameraMotion poisons it with 9s) keeps a poisoned vptr; the next `delete m_pProc` on the stale
     # pointer jumped into 0x09090909 (r222, r229). Clear the pointer after each delete.
-    "src/game/cam_ctrl.cpp": [("delete m_pProc;", "delete m_pProc; m_pProc = NULL;   // PSP port: stale pointer", 9)],
+    "src/game/cam_ctrl.cpp": [("delete m_pProc;", "delete m_pProc; m_pProc = NULL;   // PSP port: stale pointer", 10)],
     # streamed music (port/glue/snd.c): the stream state machine runs as is; DVD reads, ARAM DMA and the AX voices are replaced
     "src/game/snd_str0.cpp": [
         ("u32 Snd_str_prepare(u16 blk_no, u16 req_no, char* name, s8 no)\n{\n",

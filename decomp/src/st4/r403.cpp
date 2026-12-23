@@ -212,11 +212,17 @@ static int em_reset(int no, int chk)
     if (chk == 1 && r403_work->cnt > 9) {
         return 0;
     }
-    if (pG->Em_list[no].be_flag & 2) {
+    if (RE4_PSP) {   // PSP port: endless refills
+        if (!MercEntryFree(no)) {
+            return 0;
+        }
+    } else if (pG->Em_list[no].be_flag & 2) {
         return 0;
     }
     cEmWrap em;
-    em.setEm(no, -1, 1, 1, 1);
+    if (!em.setEm(no, -1, 1, 1, 1) || em.getPtr() == errEm) {
+        return 0;   // PSP port: not created, not counted
+    }
     em.setGoto(&pPL->pos, 0xC);
     r403_work->base++;
     r403_work->cnt++;
@@ -543,9 +549,14 @@ void R403Main()
             r403_work->timer = 1;
             em_destroy();
         }
+        if (cEm* far = MercFarEnemy()) {   // PSP port: makes room for an enemy near the player; no kill (base follows)
+            ((cEmGanado*) far)->setLost();
+            EmMgr.destroy(far);
+            r403_work->base--;
+        }
         r403_work->cnt = SceCountEmAlive(0x10, 0x20);
         SceDebugDisp("EM_NUM[%d/%d]", r403_work->cnt, r403_work->base);
-        if (r403_work->timer > 1800) {
+        if (RE4_PSP || r403_work->timer > 1800) {   // the timer never passes 300: these zones stayed empty
             if (pG->Room_flg[2] & 0x80000000) {
                 reset_40();
             }
@@ -595,7 +606,7 @@ void R403Main()
         if (pG->Room_flg[2] & 0x00010000) {
             reset_4f();
         }
-        if (r403_work->timer > 1800) {
+        if (RE4_PSP || r403_work->timer > 1800) {   // the timer never passes 300: these zones stayed empty
             if (pG->Room_flg[2] & 0x8000) {
                 reset_50();
             }

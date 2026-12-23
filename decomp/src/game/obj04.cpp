@@ -115,6 +115,15 @@ void cObj04::move()
     pModelInfo->color[2] = (u8) w->Col_b;
     pModelInfo->color[3] = 0xFF;
     invisible_factor = w->Col_a * (1.0f / 255.0f);
+    if (w->Tool_flg & 0x40000000) {
+        // PSP port: between the camera and the player the column covered him in its colour (a blue Wesker): it fades out there
+        f32 dx = mat[0][3] - pG->Camera.param.Campos.x, dz = mat[2][3] - pG->Camera.param.Campos.z;
+        f32 d2 = dx * dx + dz * dz;
+        if (d2 < 1900.0f * 1900.0f) {
+            f32 t = (d2 - 1100.0f * 1100.0f) / (1900.0f * 1900.0f - 1100.0f * 1100.0f);
+            invisible_factor *= t < 0.0f ? 0.0f : t;
+        }
+    }
     scale.y = w->Size_base_y * w->Size_mul;
     scale.z = scale.x = w->Size_base_x * w->Size_mul;
     if (!(w->Flg & 1)) {

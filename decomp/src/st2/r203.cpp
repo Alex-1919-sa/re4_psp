@@ -317,7 +317,7 @@ static void r203_StreamCheck()
         for (i = 0; i < EmMgr.getArrayNum(); i++) {
             cEm* em = EmMgr.fastAt(i);
 
-            if (em->id >= 0x10 && em->id <= 0x20 && em->checkStatus(EM_STATUS_ACTIVE) != 0 && em->hp > 0 && em->isAlive()
+            if (EM_ID_GANADO(em->id) && em->checkStatus(EM_STATUS_ACTIVE) != 0 && em->hp > 0 && em->isAlive()
                 && ((cEmGanado*) em)->ckFindPL() == 1 && em->l_pl < lim) {
                 find = 1;
             }

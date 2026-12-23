@@ -89,6 +89,33 @@ void CameraMove()
         }
     }
     CamDbg.move(cam, &Joy[1], 0);
+#if RE4_PSP
+    {   // PSP: a camera that is not a number gives a black screen and stays so: back to the last good one
+        static CAMERA good;
+        static int have, said;
+        const u32* c = (const u32*) &cam->param;
+        const u32* u = (const u32*) &cam->Up;
+        int bad = 0;
+        for (int i = 0; i < 8; i++) {
+            bad |= (c[i] & 0x7F800000) == 0x7F800000;
+        }
+        for (int i = 0; i < 3; i++) {
+            bad |= (u[i] & 0x7F800000) == 0x7F800000;
+        }
+        if (!bad) {
+            good = *cam;
+            have = 1;
+        } else if (have) {
+            if (said < 8) {
+                said++;
+                OSReport("camera NaN: undone (room %x)\n", pG->room_id);
+            }
+            *cam = good;
+            CamCtrl.camera = good;
+            CamCtrl.Comeback(0);
+        }
+    }
+#endif
     if (cam->param.Fovy == 0.0f) {
         pLog->err(0, 0, "CameraMove(): Fovy = 0.0f");
         cam->param.Fovy = 50.0f;

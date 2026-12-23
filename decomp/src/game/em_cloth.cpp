@@ -7,6 +7,7 @@
 #include "model.h"
 #include "math_sub.h"
 #include "em_cloth.h"
+#include <string.h>
 
 u8 em34ClothP[2] = {124, 125};
 u8 em34ClothUp[2] = {0xFF, 124};
@@ -651,6 +652,75 @@ void Em30ClothMove2(cModel* pEm, CLOTH_INFO* pCloth)
 
 // Clears the model's cloth-state bits.
 void Em30ClothReset(cModel* pEm)
+{
+    pEm->be_flag &= ~0x00E00000;
+}
+
+
+// Separate Ways, enemy 3f (the last boss): the two halves of the cape, and the hair / belts.
+static const u8 em3fP1[6] = { 48, 49, 50, 51, 52, 53 };
+static const u8 em3fL1[6] = { 0xFF, 0xFF, 0xFF, 48, 49, 50 };
+static const u8 em3fR1[6] = { 51, 52, 53, 0xFF, 0xFF, 0xFF };
+static const u8 em3fU1[6] = { 0xFF, 48, 49, 0xFF, 51, 52 };
+static const u8 em3fD1[6] = { 49, 50, 0xFF, 52, 53, 0xFF };
+static const f32 em3fMax[10] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+static const f32 em3fWindS[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+static const f32 em3fWindR[6] = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
+static const u8 em3fP2[10] = { 38, 39, 40, 41, 42, 43, 44, 45, 46, 47 };
+static const u8 em3fL2[10] = { 0xFF, 0xFF, 0xFF, 0xFF, 45, 46, 47, 0xFF, 0xFF, 0xFF };
+static const u8 em3fR2[10] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 42, 43, 44 };
+static const u8 em3fU2[10] = { 0xFF, 38, 0xFF, 40, 0xFF, 42, 43, 0xFF, 45, 46 };
+static const u8 em3fD2[10] = { 39, 0xFF, 41, 0xFF, 43, 44, 0xFF, 46, 47, 0xFF };
+
+void Em3fClothSet1(cModel* pEm, CLOTH_INFO* pCloth)
+{
+    memset(pCloth, 0, sizeof(CLOTH_INFO));
+    pCloth->Num = 6;
+    pCloth->pCloth = em3fP1;
+    pCloth->pLeft = em3fL1;
+    pCloth->pRight = em3fR1;
+    pCloth->pParent = em3fU1;
+    pCloth->pChild = em3fD1;
+    pCloth->pMax = em3fMax;
+    pCloth->pWindSin = em3fWindS;
+    pCloth->pWindRate = em3fWindR;
+    pCloth->Gravity = 30.0f;
+    pCloth->Rate = 0.9f;
+    pCloth->Bundle_num = 20;
+    pCloth->pEm_at = pEm;
+    pCloth->Stretchy = 1.0f;
+    pCloth->Flag = 0x100;
+    PenClothSet(pEm, pCloth, 100.0f);
+}
+
+void Em3fClothMove1(cModel* pEm, CLOTH_INFO* pCloth)
+{
+    PenClothMove3(pEm, pCloth);
+}
+
+void Em3fClothSet2(cModel* pEm, CLOTH_INFO* pCloth)
+{
+    memset(pCloth, 0, sizeof(CLOTH_INFO));
+    pCloth->Num = 10;
+    pCloth->pCloth = em3fP2;
+    pCloth->pLeft = em3fL2;
+    pCloth->pRight = em3fR2;
+    pCloth->pParent = em3fU2;
+    pCloth->pChild = em3fD2;
+    pCloth->pMax = em3fMax;
+    pCloth->Gravity = 10.0f;
+    pCloth->Rate = 0.5f;
+    pCloth->pEm_at = pEm;
+    pCloth->Stretchy = 0.05f;
+    PenClothSet(pEm, pCloth, 100.0f);
+}
+
+void Em3fClothMove2(cModel* pEm, CLOTH_INFO* pCloth)
+{
+    PenClothMove3(pEm, pCloth);
+}
+
+void Em3fClothReset(cModel* pEm)
 {
     pEm->be_flag &= ~0x00E00000;
 }

@@ -339,6 +339,9 @@ enum ESP_OWNER {
     EFF_ET6D = 193,
     EFF_ET6E = 194,
     EFF_ET6F = 195,
+    EFF_EM3F = 193,   // PSP port, Separate Ways: 52..54 on the PS2, the weapons' here
+    EFF_EM4E_GAT = 194,
+    EFF_EM4E_CAN = 195,
     EFF_EV00 = 196,
     EFF_EV01 = 197,
     EFF_EV02 = 198,

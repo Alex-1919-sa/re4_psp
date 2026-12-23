@@ -6,6 +6,6 @@
 // Weapon damage tables (game/em_dm_val.cpp): GetWepDmVal (declared in em10.h) combines them for a hit.
 
 // Firepower multiplier per weapon (0..0x2D) and upgrade level (item.cpp shows the tune-up ratio from it).
-extern f32 WeaponLevelTbl[0x2E][7];
+extern f32 WeaponLevelTbl[0x31][7];
 
 #endif

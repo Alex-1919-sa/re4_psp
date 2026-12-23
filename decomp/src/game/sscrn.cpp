@@ -144,6 +144,12 @@ void sscrnSetLanguage(SubScreenWork* pSscrn, int language)
 // Replaces the file name part of wk->path.
 void sscrnDataFilename(SubScreenWork* pSscrn, const char* name)
 {
+#if RE4_PSP
+    // The PS2 disc has a second attache case archive for the bonus characters (Krauser's bow and arrows, HUNK's TMP...).
+    if (pG->pl_type >= 2 && strcmp(name, "ss_pzzl.dat") == 0) {
+        name = "omk_pzzl.dat";
+    }
+#endif
     strcpy(strrchr(pSscrn->filename, '/') + 1, name);
 }
 
@@ -277,6 +283,7 @@ u16 sscrnRoomNo(u16 room_no)
 // bit0 = inside an event (SceEventStart), else the game is frozen (Stop_flg saved, keys stopped);
 // bit1 is added when Ashley is carried. Returns 0 when one is already requested (Status_flg[2]
 // 0x04000000).
+void EvtBlackEnd();   // event.cpp
 int SubScreenOpen(int type, int flags)
 {
     SubScreenWork* wk = &SubScreenWk;
@@ -425,6 +432,9 @@ void SubScreenExec()
             systemVISetBlack(0);
             DpfFlagOn(pG, DPF_TEX_RENDER);
             FadeKill(FADE_NO_SCENARIO);
+#if RE4_PSP
+            EvtBlackEnd();   // event.cpp: black since the chapter's movie
+#endif
             switch (wk->open_flag) {
             case 2:
             case 0x10:

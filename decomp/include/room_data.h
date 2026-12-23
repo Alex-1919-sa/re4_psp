@@ -1,6 +1,7 @@
 #ifndef ROOM_DATA_H
 #define ROOM_DATA_H
 
+#include "global.h"
 #include "types.h"
 #include "cFlag.h"
 
@@ -103,5 +104,15 @@ extern ROOM_DATA St1_data_tbl[33];
 extern ROOM_DATA St2_data_tbl[46];
 extern ROOM_DATA St3_data_tbl[52];
 extern ROOM_DATA St4_data_tbl[18];
+extern ROOM_DATA St5_data_tbl[64];   // PSP port: Separate Ways
+
+// PSP port: the key bits of the stage 5 doors (game/roomdata.cpp).
+extern u32 St5KeyFlg[8];
+// and the "item found" bits of the stage 5 items (their numbers go past the 128 of Item_flg[4..7])
+extern u32 St5FindFlg[8];
+void St5KeyOn(int no);
+int St5KeyChk(int no);
+static inline void St5KeyOff(int no) { St5KeyFlg[no >> 5] &= ~(0x80000000 >> (no & 31)); }
+static inline u32* KeyFlgTbl() { return pG->stage_no == 5 ? St5KeyFlg : pG->Key_flg; }
 
 #endif

@@ -1251,9 +1251,18 @@ void IdCommonTrans(ID_UNIT* u)
     PSMTXConcat(IDSystem::m_scrn_mat, u->mat, m);
     GeVtx* v = ge_imm(&s_id_mode[u->blend_type], GE_QUADS, 4, tex, mask);
     u32 c = IdGeCol(u);
-    const f32 uv[4][2] = { { u->u0, u->v0 }, { u->u1, u->v0 }, { u->u1, u->v1 }, { u->u0, u->v1 } };
+    // PSP: the main menu's background is three pictures (900 wide) side by side. Their textures repeat, so the filter mixed
+    // each picture's edge with its other edge: an upright line where two meet (user, 2026-12-22). Half a texel in, and
+    // half a point of overlap.
+    f32 in = 0.0f, over = 0.0f;
+    if (StaFlagChk(pG, STA_TITLE) && u->size_W == 900.0f) {
+        in = 0.5f / 512.0f;
+        over = 0.5f;
+    }
+    f32 us = u->u1 > u->u0 ? in : -in, xs = u->ver[1].x > u->ver[0].x ? over : -over;
+    const f32 uv[4][2] = { { u->u0 + us, u->v0 }, { u->u1 - us, u->v0 }, { u->u1 - us, u->v1 }, { u->u0 + us, u->v1 } };
     for (int i = 0; i < 4; i++) {
-        ge_xf(&v[i], m, u->ver[i].x, u->ver[i].y, u->ver[i].z);
+        ge_xf(&v[i], m, u->ver[i].x + (i == 1 || i == 2 ? xs : -xs), u->ver[i].y, u->ver[i].z);
         v[i].u = uv[i][0];
         v[i].v = uv[i][1];
         v[i].c = c;

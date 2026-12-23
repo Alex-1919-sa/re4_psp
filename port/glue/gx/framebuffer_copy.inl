@@ -129,7 +129,7 @@ static void copy_mask_draw(void)
 static int copy_make(const void *dst)
 {
     ge_ext_gen++; /* nr_model_state: depth / fog / blend no longer known */
-    if (!(efb_copies | glue_codec_copy) || !efb_copy_vram_offset || !frame_open ||
+    if (!(efb_copies | glue_codec_copy | glue_door_copy) || !efb_copy_vram_offset || !frame_open ||
         (efb_copy_dst[2] != 4 && efb_copy_dst[2] != 5 && efb_copy_dst[2] != 6) || !efb_copy_src[2] ||
         !efb_copy_src[3]) {
         return 0;
@@ -223,7 +223,7 @@ static int copy_make(const void *dst)
  * one only when the values change. 0: not done */
 /* filter00's contrast and glow, soft like the GC (user 2026-12-20: "textures too contrasty, make it softer"). GX takes both
  * terms from a half-size copy of the frame: they add low-frequency light and leave the texture detail alone. Here: the
- * frame filtered down into a 240 x 136 8888 copy (in the depth buffer's memory),
+ * frame filtered down into a 240 x 136 8888 copy (after the GXCopyTex target),
  * the curve applied per channel at that size into a second copy (CLUT), which is added back stretched with bilinear
  * filtering in one pass. curve(c) = k (c - bias)+ + g (c - power)+. The old pass applied the curve to the full-resolution frame. */
 static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
@@ -250,9 +250,7 @@ static int draw_contrast_filter(f32 k, int bias, f32 g, int power)
         sceKernelDcacheWritebackRange(curve[cur], sizeof curve[cur]);
     }
     imm_batch_flush();
-    /* the depth buffer's memory: the scene is drawn, nothing after it tests depth (gedump counts what does). Two
-     * 256 x 136 x 4 copies fit exactly */
-    u32 tgt = RE4_FB_DEPTH;
+    u32 tgt = RE4_FB_END + FILTER_MAP_OFFSET; /* two 256 x 136 x 4 copies */
     enum { CW = SCR_W / 2, CH = SCR_H / 2 };
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_BLEND);

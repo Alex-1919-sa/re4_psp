@@ -25,6 +25,8 @@
 #include "rnd.h"
 #include "em_sub.h"
 
+void PlKnifeInHand(cPlayer* pl, bool on);   // pl_knife.cpp
+
 
 int actWallCheck(cPlayer* pl);
 int fanceCheck(cPlayer* pl);
@@ -61,7 +63,7 @@ inline void cPlayer::subCharLiveCheck()
     }
 }
 
-const f32 PlReloadSpeedTbl[45][3] = {
+const f32 PlReloadSpeedTbl[49][3] = {
     { 1.0f, 1.0f, 1.0f },
     { 51.0f, 44.0f, 25.0f },
     { 52.0f, 44.0f, 26.0f },
@@ -107,9 +109,13 @@ const f32 PlReloadSpeedTbl[45][3] = {
     { 1.0f, 1.0f, 1.0f },
     { 52.0f, 44.0f, 26.0f },
     { 110.0f, 86.0f, 55.0f },
+    { 1.0f, 1.0f, 1.0f },
+    { 1.0f, 1.0f, 1.0f },
+    { 1.0f, 1.0f, 1.0f },
+    { 60.0f, 60.0f, 60.0f },   // PSP port: 0x30 Ada's crossbow
 };
 
-const f32 PlReloadEndTbl[45][3] = {
+const f32 PlReloadEndTbl[49][3] = {
     { 1.0f, 1.0f, 1.0f },
     { 36.0f, 32.0f, 18.0f },
     { 36.0f, 32.0f, 18.0f },
@@ -155,9 +161,13 @@ const f32 PlReloadEndTbl[45][3] = {
     { 1.0f, 1.0f, 1.0f },
     { 36.0f, 32.0f, 18.0f },
     { 36.0f, 32.0f, 18.0f },
+    { 1.0f, 1.0f, 1.0f },
+    { 1.0f, 1.0f, 1.0f },
+    { 1.0f, 1.0f, 1.0f },
+    { 51.0f, 51.0f, 51.0f },
 };
 
-const f32 PlShotFrameTbl[45][5] = {
+const f32 PlShotFrameTbl[49][5] = {
     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
     { 14.0f, 12.0f, 10.0f, 10.0f, 10.0f },
     { 14.0f, 12.0f, 10.0f, 10.0f, 10.0f },
@@ -203,6 +213,10 @@ const f32 PlShotFrameTbl[45][5] = {
     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
     { 16.0f, 16.0f, 16.0f, 16.0f, 16.0f },
     { 16.0f, 16.0f, 16.0f, 16.0f, 16.0f },
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+    { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+    { 73.0f, 73.0f, 73.0f, 73.0f, 73.0f },
 };
 
 int PlKeyReloadType = 0;
@@ -1118,7 +1132,7 @@ void cPlayer::interrupt()
             break;
         }
     }
-    Body->setKnife(false);
+    PlKnifeInHand(this, false);
     if (pG->pl_type == 4 && (StaFlagChk(pG, STA_KLAUSER_TRANSFORM))) {
         StaFlagOff(pG, STA_KLAUSER_TRANSFORM);
         x890 = 0;

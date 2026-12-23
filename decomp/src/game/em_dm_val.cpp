@@ -61,7 +61,7 @@ static int Dmg_tbl_sml[0x2E] = {
 };
 
 // damage rate per weapon (row) and weapon level (0..6)
-f32 WeaponLevelTbl[0x2E][7] = {
+f32 WeaponLevelTbl[0x31][7] = {
     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
     { 0.9f, 1.1f, 1.3f, 1.5f, 1.7f, 1.9f, 1.9f },
     { 1.0f, 1.2f, 1.4f, 1.6f, 1.8f, 2.0f, 2.0f },
@@ -108,6 +108,9 @@ f32 WeaponLevelTbl[0x2E][7] = {
     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
     { 100.0f, 100.0f, 100.0f, 100.0f, 100.0f, 100.0f, 100.0f },
     { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f },
+    {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
+    {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f},
+    {16.6f, 16.6f, 16.6f, 16.6f, 16.6f, 16.6f, 16.6f},
 };
 
 // shotgun rates when flag == 0: rows for weapon 7, 8, 0x21
@@ -116,6 +119,34 @@ f32 WeaponLevelTblShotGun[3][7] = {
     { 2.0f, 2.4f, 2.7f, 3.0f, 3.5f, 4.0f, 4.0f },
     { 2.5f, 2.8f, 3.0f, 3.3f, 3.5f, 4.0f, 8.0f },
 };
+
+#include "em_dm_val_sw.h"
+
+// Separate Ways: the table of enemy `id` (the PS2 switch).
+static const int* swDmgTbl(int id)
+{
+    switch (id) {
+    case 0x23: case 0x24: case 0x27: case 0x28: case 0x29: case 0x2A: case 0x2E:
+        return SwDmg_sml;
+    case 0x2B:
+        return SwDmg_em2b;
+    case 0x2C:
+        return SwDmg_em2c;
+    case 0x2D:
+        return SwDmg_em2d;
+    case 0x31:
+        return SwDmg_em31;
+    case 0x3F:
+        return SwDmg_em3f;
+    case 0x32: case 0x35: case 0x38: case 0x3C:
+        return SwDmg_em3c;
+    case 0x36:
+        return SwDmg_em36;
+    case 0x39:
+        return SwDmg_em39;
+    }
+    return SwDmg_em10;
+}
 
 // Damage of weapon `wep` hitting enemy `em`: the enemy class table value x the firepower level
 // multiplier (pG->weapon_lv_power, 0..7). flag == 0 is a body hit (shotguns 7 / 8 / 0x21 use
@@ -127,6 +158,21 @@ int GetWepDmVal(cEm* pEm, u32 wep_no, int near)
     u32 lv;
     f32 rate;
 
+    if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port
+        if (wep_no > 0x30) {
+            wep_no = 2;
+        }
+        val = swDmgTbl(pEm->id)[wep_no];
+        lv = pG->weapon_lv_power;
+        rate = SwLevelTbl[wep_no][lv > 6 ? 6 : lv];
+        if (near == 0 && (wep_no == 7 || wep_no == 8 || wep_no == 0x21)) {
+            rate = WeaponLevelTblShotGun[wep_no == 7 ? 0 : wep_no == 8 ? 1 : 2][lv > 6 ? 6 : lv];
+        }
+        if (wep_no == 0x14) {
+            val *= 2;
+        }
+        return (int) ((f32) val * rate + 0.5f);
+    }
     if (wep_no > 0x2D) {
         wep_no = 2;
     }

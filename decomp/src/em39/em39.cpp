@@ -239,7 +239,7 @@ void em39DmCk(cEm39* em)
                 if (em->hp <= 0) {
                     EmSetDie(em);
                     EmSetDieCnt(em);
-                    if (pG->room_id == 0x31C) {
+                    if ((pG->room_id == 0x31C || pG->room_id == 0x51C)) {
                         return;
                     }
                     em->setRno(3, 1, 0, 0);
@@ -290,7 +290,7 @@ void em39DmCk(cEm39* em)
     if (em->hp <= 0) {
         EmSetDie(em);
         EmSetDieCnt(em);
-        if (pG->room_id == 0x31C) {
+        if ((pG->room_id == 0x31C || pG->room_id == 0x51C)) {
             return;
         }
         em->setRno(3, 1, 0, 0);
@@ -603,7 +603,7 @@ void cEm39::move()
     }
     em39FootEff(this);
     em39PLVoiceCk(this);
-    if (pG->room_id != 0x31C) {
+    if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
         (&pG->Em_list[emset_no])->hp = hp;
     }
     {
@@ -8537,7 +8537,7 @@ void em39FootEff(cEm39* em)
         if (em->r_no_0 == 1 && em->r_no_1 == 9) {
             EstSet(0, -1, &em->getPartsPtr(0x15)->world, &em->ang, EFF_EM39, 0x2E, 0, ESP_CORE_KIND_NONE, 0, 0);
         }
-        if (pG->room_id != 0x31C) {
+        if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
             no = 0x61;
         }
         break;
@@ -8545,27 +8545,27 @@ void em39FootEff(cEm39* em)
         if (em->r_no_0 == 1 && em->r_no_1 == 9) {
             EstSet(0, -1, &em->getPartsPtr(0x19)->world, &em->ang, EFF_EM39, 0x2E, 0, ESP_CORE_KIND_NONE, 0, 0);
         }
-        if (pG->room_id != 0x31C) {
+        if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
             no = 0x62;
         }
         break;
     case 0:
-        if (pG->room_id != 0x31C) {
+        if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
             no = 0x5F;
         }
         break;
     case 1:
-        if (pG->room_id != 0x31C) {
+        if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
             no = 0x60;
         }
         break;
     case 0xE:
-        if (pG->room_id != 0x31C) {
+        if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
             no = 0x63;
         }
         break;
     case 0x39:
-        if (pG->room_id != 0x31C) {
+        if ((pG->room_id != 0x31C && pG->room_id != 0x51C)) {
             no = 0x64;
         }
         break;

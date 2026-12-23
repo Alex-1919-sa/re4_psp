@@ -59,6 +59,21 @@ int checkEmListNo(u16 room_no)
     int stage = room_no >> 8;
     u32 flags = pG->System_flg;
 
+    if (stage == 5) {   // PSP port: Separate Ways, the PS2 lists 13..18 (omake03..08; its list 10 is our 8)
+        if (room_no < 0x504) {
+            return 11;
+        }
+        if (room_no < 0x50C) {
+            return 12;
+        }
+        if (room_no < 0x511) {
+            return 13;
+        }
+        if (room_no < 0x518) {
+            return 14;
+        }
+        return room_no < 0x51F ? 15 : 16;
+    }
     if (flags & 0x80000000) {
         return 8;
     }
@@ -133,14 +148,16 @@ int checkEmListNo(u16 room_no)
     return -1;
 }
 
-static const char* emlist_name[11] = {
+static const char* emlist_name[17] = {
     "etc/emleon00.esl", "etc/emleon01.esl", "etc/emleon02.esl", "etc/emleon03.esl",
     "etc/emleon04.esl", "etc/emleon05.esl", "etc/emleon06.esl", "etc/emleon07.esl",
     "etc/omake00.esl",  "etc/omake01.esl",  "etc/omake02.esl",
+    "etc/omake03.esl",  "etc/omake04.esl",  "etc/omake05.esl",  "etc/omake06.esl",  "etc/omake07.esl",  "etc/omake08.esl",
 };
 
-static const char* emlist_dbg_name[11] = {
+static const char* emlist_dbg_name[17] = {
     "1st-1", "1st-2", "2st-1", "2st-2", "2st-3", "2st-4", "3st-1", "3st-2", "ada", "etc", "etc2",
+    "sw-1", "sw-2", "sw-3", "sw-4", "sw-5", "sw-6",
 };
 
 // File name of enemy list `no` (0..10).
@@ -148,7 +165,7 @@ const char* getEmListName(u32 no)
 {
     const char* name;
 
-    if (no <= 10) {
+    if (no <= 16) {
         name = emlist_name[no];
     } else {
         name = "...no string";
@@ -162,7 +179,7 @@ const char* getEmListDbgName(int no)
     const char* name;
 
     if (no >= 0) {
-        if ((u32) no <= 10) {
+        if ((u32) no <= 16) {
             name = emlist_dbg_name[no];
         } else {
             name = "...no string";
@@ -175,7 +192,7 @@ const char* getEmListDbgName(int no)
 // Number of enemy list files (11).
 int getEmListNum()
 {
-    return 11;
+    return 17;
 }
 
 // Room change: replaces the stage heap when the stage changed or a reload is flagged, replaces the
@@ -246,6 +263,13 @@ void readEmList(int proc)
         }
         if (result == 0) {
             memclr_asm(pG->Em_list, 0x2000);
+        }
+        if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port: the PS2 enemy ids 0x40..0x4F are objects here (em.h EM_ID_SW)
+            for (int i = 0; i < 255; i++) {
+                if (pG->Em_list[i].id >= 0x40 && pG->Em_list[i].id <= 0x4F) {
+                    pG->Em_list[i].id += 0x20;
+                }
+            }
         }
     }
 }

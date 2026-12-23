@@ -280,6 +280,16 @@ void EspRoomInit()
         pt++;
     }
     EspDataLoad((u32) CORE_ARC(CORE_EFFECT), EFF_CORE, 0);
+#if RE4_PSP
+    {   // the light over the Mercenaries' hourglass (sce_at.cpp item effect 9): orange on the disc, reddish in r403's sunset; yellow
+        cEspSeqHead* e = EspGetEstAddr(EFF_CORE, 0x4D, 1);
+        for (int i = 0; e != NULL && i < e->num; i++) {
+            e->SeqTbl[i].Col_start_r = 255;
+            e->SeqTbl[i].Col_start_g = 225;
+            e->SeqTbl[i].Col_start_b = 50;
+        }
+    }
+#endif
     EspDataLoad((u32) CORE_ARC(CORE_ITEM_EFFECT), EFF_ITM, 0);
     g_nLoop = 200;
     sys->pEspBufSave = NULL;

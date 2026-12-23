@@ -43,6 +43,32 @@ static void blend_factor(int f, int is_src, int *gf, u32 *fix)
     (void)is_src;
 }
 
+/* Layers of the scenery that lie on each other (dirt, shadows, trims, patches): the PS2 drew them at (nearly) the same depth
+ * with 24 bits; with 16 bits and simplified meshes they flickered. scroll.cpp knows from a table (scr_depth.inc) how many
+ * layers lie over a model; it is drawn that many small steps further away: 1.5 depth units +
+ * 0.03 % a step (2 units + 0.12 %, until 2026-12-23, put surfaces that really lie apart into the wrong order: at 5 m the step was
+ * 20 units; r402's hall and r404 flickered. PC simulation of r402-r405: 40 to 85 % fewer wrong pixels). */
+static int depth_level;
+static void depth_level_send(void)
+{
+    if (ge_depth_range_mode == 2) {
+        return; /* the close part of a character */
+    }
+    f32 full = ge_depth_range_mode ? (f32)NEAR_PASS_DEPTH : 65535.0f, half = 0.5f * full * (1.0f - 0.0003f * depth_level);
+    sceGuSendCommandf(0x44, -half);
+    sceGuSendCommandf(0x47, half - 1.5f * depth_level);
+}
+void nr_depth_level(int level)
+{
+    if (level == depth_level) {
+        return;
+    }
+    GX_ENTER(); /* ends an immediate batch */
+    frame_begin();
+    depth_level = level;
+    depth_level_send();
+}
+
 static NR_COLD void apply_view_slow(void) /* projection / viewport changed: rare per draw */
 {
     if (proj_dirty) {
@@ -65,6 +91,12 @@ static NR_COLD void apply_view_slow(void) /* projection / viewport changed: rare
                 p2[2] = -nc / (f - nc);
                 p2[3] = -f * nc / (f - nc);
                 zmode = near_pass_drawing ? 2 : near_pass_on;
+                if (zmode != 2) { /* peek_capture */
+                    peek_near = n;
+                    peek_far = f;
+                    peek_clip_near = nc;
+                    peek_scale = zmode ? (f32)NEAR_PASS_DEPTH : 65535.0f;
+                }
             }
         }
         for (int k = 0; k < 4; k++) {
@@ -103,6 +135,9 @@ static NR_COLD void apply_view_slow(void) /* projection / viewport changed: rare
                 sceGuSendCommandf(0x44, sc);
                 sceGuSendCommandf(0x47, 65535.0f + sc);
                 sceGuSendCommandi(0xD6, NEAR_PASS_DEPTH);
+            }
+            if (depth_level) {
+                depth_level_send();
             }
         }
     }
@@ -301,6 +336,15 @@ static void model_state_set_blend(int b)
         sceGuDisable(GU_BLEND);
     }
 }
+static int model_fog_on; /* the last nr_model_state: fog on (not the sky), and its line */
+static f32 model_fog_start, model_fog_end;
+/* Assignment Ada rooms with a sky dome (model_culling.inl nr_backdrop) */
+static int backdrop_room(void)
+{
+    extern unsigned char *pG;
+    u32 r = pG ? *(u16 *)(pG + 0x4F9C) : 0;
+    return r == 0x405 || r == 0x406 || r == 0x40a;
+}
 /* the 18 m limit hides its cut in solid fog, sky included; the look view and every other room show the sky's own fog */
 static int sky_in_solid_fog(void) { return re4_w1_on && !re4_look_view; }
 /* zmode: cModel z_mode (0 test + write, 1 test, 2 always, else the current GX depth state); cull: GX cull mode; blend:
@@ -323,7 +367,9 @@ void nr_model_state(int zmode, int cull, int blend)
     static int nms_key = -1;
     static f32 nms_fs, nms_fe;
     /* W1: the sky stays in the fog that hides the cut */
-    int fogon = fog_on && projection_type == 0 && (zmode != 3 || sky_in_solid_fog() || sky_fog_strength > 0.0f);
+    int fogon = fog_on && projection_type == 0 && (zmode != 3 || sky_in_solid_fog() || sky_fog_strength > 0.0f) &&
+                /* the night dome of Assignment Ada: no haze, as in a PS2 recording (user, 2026-12-23: still too light with a tenth) */
+                !(zmode == 3 && backdrop_room());
     /* W1: backdrops without depth write need the short fog too, else they stand dark behind fully fogged houses (r103)
      */
     int ramp = en && (upd || (re4_w1_on && (zmode == 1 || zmode == 3)));
@@ -335,6 +381,9 @@ void nr_model_state(int zmode, int cull, int blend)
         fc = sky_fog_color;
     }
     model_state_additive = 0;
+    model_fog_on = fogon && zmode != 3;
+    model_fog_start = fs;
+    model_fog_end = fe;
     int key = (en && !(gx_dbg & 4)) | (fn & 7) << 1 | (en && upd) << 4 | (color_write_on != 0) << 5 | fogon << 6;
     int same = nms_gen == ge_ext_gen && key == nms_key &&
                (!fogon || (fs == nms_fs && fe == nms_fe && fc == nms_fc)) && !(re4_r2off & 0x40000);
@@ -374,13 +423,23 @@ void nr_model_state(int zmode, int cull, int blend)
     state_shadow_valid = 0;
     nr_state_native = 1;
 }
+/* between nr_model_state and a draw: only the culling */
+void nr_model_cull(int cull)
+{
+    if ((cull == 1 || cull == 2) && !(gx_dbg & 8)) {
+        sceGuEnable(GU_CULL_FACE);
+        sceGuFrontFace((cull == 1) ^ cull_flip ? GU_CCW : GU_CW);
+    } else {
+        sceGuDisable(GU_CULL_FACE);
+    }
+}
 void nr_model_blend(int blend)
 {
     /* additive: fades to black in the fog, as under the PS2's picture filter; multiply (2): to white, no change */
     int add = fog_on && projection_type == 0 ? (blend == 1 || blend == 2 ? 1 : blend == 5 ? 2 : 0) : 0;
     model_state_set_blend(blend);
     if (add != model_state_additive) {
-        sceGuSendCommandi(207, add == 1 ? 0 : add == 2 ? 0xFFFFFF : model_state_depth == 3 && !sky_in_solid_fog() ? sky_fog_color : fog_color);
+        sceGuSendCommandi(207, add == 1 ? 0 : add == 2 ? 0xFFFFFF : model_state_depth == 3 && !sky_in_solid_fog() && !backdrop_room() ? sky_fog_color : fog_color);
         model_state_additive = add;
         ge_ext_gen += add;
     }

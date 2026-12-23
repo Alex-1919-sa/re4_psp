@@ -31,5 +31,10 @@ void Em30ClothMove1(cModel* pEm, CLOTH_INFO* pCloth);
 void Em30ClothSet2(cModel* pEm, CLOTH_INFO* pCloth);
 void Em30ClothMove2(cModel* pEm, CLOTH_INFO* pCloth);
 void Em30ClothReset(cModel* pEm);
+void Em3fClothSet1(cModel* pEm, CLOTH_INFO* pCloth);   // PSP port: Separate Ways
+void Em3fClothMove1(cModel* pEm, CLOTH_INFO* pCloth);
+void Em3fClothSet2(cModel* pEm, CLOTH_INFO* pCloth);
+void Em3fClothMove2(cModel* pEm, CLOTH_INFO* pCloth);
+void Em3fClothReset(cModel* pEm);
 
 #endif

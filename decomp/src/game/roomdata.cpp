@@ -66,9 +66,80 @@ ROOM_DATA St4_data_tbl[18] = {
     {1, 0, 186, 0, 0}, {1, 0, 186, 0, 0}, {1, 0, 186, 0, 0}, {1, 0, 186, 0, 0}, {1, 0, 186, 0, 0}, {1, 0, 186, 0, 0},
 };
 
+// PSP port: Separate Ways (PS2 St5_data_tbl: 64 rooms, r500-r51e and r530-r532 have a save record). save_flg 2: the
+// record is in St5SaveData below, not in the save buffer: the card layout holds exactly the 150 records of stages 1-4
+// (SAVE_ROOM .. SAVE_SSCRN, card.cpp), more of them would overwrite the sub screen and merchant data.
+#define ST5_ROOM_NUM 64
+ROOM_DATA St5_data_tbl[ST5_ROOM_NUM] = {
+    {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0},
+    {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0},
+    {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0},
+    {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0},
+    {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0},
+    {2, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0},
+    {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0},
+    {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0},
+    {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {2, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0},
+    {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0},
+    {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0}, {0, 0, 254, 0, 0},
+};
+static ROOM_SAVE_DATA St5SaveData[ST5_ROOM_NUM];
+static ROOM_SAVE_DATA St5SaveBak[ST5_ROOM_NUM];   // copy for GameContinue (cRoomData::save / load)
+
+// The stage 5 rooms use enemy lists 11..16 and key numbers 128..152: the PS2 has room for them in Em_flg / Key_flg, the
+// GC layout of GLOBAL_WK (12 lists, 64 keys) has not. Reached through EM_FLG_ROW (global.h) and KeyFlgTbl (room_data.h).
+struct St5Flags {
+    u32 emFlg[6][8];
+    u32 keyFlg[8];
+    u32 findFlg[8];
+};
+static St5Flags St5FlagsBak;
+// The stage 5 part of a Separate Ways save image (14 KB), where the 150 records of stages 1-4 (32 KB) are in a normal one
+#define ST5_IMAGE_ID 0x53573031   // "SW01"
+struct St5Image {
+    u32 id;
+    ROOM_SAVE_DATA room[ST5_ROOM_NUM];
+    St5Flags flags;
+};
+u32 St5EmFlg[6][8];
+u32 St5KeyFlg[8];
+u32 St5FindFlg[8];   // item numbers 128..150: the find bits past Item_flg[7] would be Scenario_flg
+
+static void St5FlagsSave()
+{
+    memcpy(St5FlagsBak.emFlg, St5EmFlg, sizeof(St5EmFlg));
+    memcpy(St5FlagsBak.keyFlg, St5KeyFlg, sizeof(St5KeyFlg));
+    memcpy(St5FlagsBak.findFlg, St5FindFlg, sizeof(St5FindFlg));
+}
+
+void St5KeyOn(int no)
+{
+    St5KeyFlg[no >> 5] |= 0x80000000 >> (no & 31);
+}
+
+int St5KeyChk(int no)
+{
+    return (St5KeyFlg[no >> 5] & (0x80000000 >> (no & 31))) != 0;
+}
+
+static void St5SaveClear()
+{
+    memset(St5SaveData, 0, sizeof(St5SaveData));
+    for (int i = 0; i < ST5_ROOM_NUM; i++) {
+        St5SaveData[i].Stage = 5;
+        St5SaveData[i].Room = i;
+    }
+    memcpy(St5SaveBak, St5SaveData, sizeof(St5SaveBak));
+    memset(St5EmFlg, 0, sizeof(St5EmFlg));
+    memset(St5KeyFlg, 0, sizeof(St5KeyFlg));
+    memset(St5FindFlg, 0, sizeof(St5FindFlg));
+    St5KeyOn(128);   // DoorFlagInit
+    St5FlagsSave();
+}
+
 static StageTbl Room_data_tbl[10] = {
     {St0_data_tbl, 67, 0}, {St1_data_tbl, 33, 0}, {St2_data_tbl, 46, 0}, {St3_data_tbl, 52, 0}, {St4_data_tbl, 18, 0},
-    {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0},
+    {St5_data_tbl, ST5_ROOM_NUM, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0},
 };
 
 
@@ -84,6 +155,7 @@ void cRoomData::init()
     u32 ofs;
     u8* rec;
 
+    St5SaveClear();   // PSP port
     m_pModule = 0;
     m_pModule_bss = 0;
     m_RelNo = 0;
@@ -133,7 +205,20 @@ void cRoomData::save(void* p)
 {
     RoomSaveHdr* h = (RoomSaveHdr*) p;
 
+    if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port: no record of stages 1-4 in there, stage 5's in their place
+        St5Image* im = (St5Image*) ((u8*) p + sizeof(RoomSaveHdr));
+        *h = *m_pRoomSaveHead;
+        h->num = 0;
+        im->id = ST5_IMAGE_ID;
+        memcpy(im->room, St5SaveData, sizeof(St5SaveData));
+        memcpy(im->flags.emFlg, St5EmFlg, sizeof(St5EmFlg));
+        memcpy(im->flags.keyFlg, St5KeyFlg, sizeof(St5KeyFlg));
+        memcpy(im->flags.findFlg, St5FindFlg, sizeof(St5FindFlg));
+        return;
+    }
     memcpy(h, m_pRoomSaveHead, m_SaveNum * sizeof(ROOM_SAVE_DATA) + sizeof(RoomSaveHdr));
+    memcpy(St5SaveBak, St5SaveData, sizeof(St5SaveBak));   // PSP port
+    St5FlagsSave();
 }
 
 // Restores the room records from a save game image, matched by id (records of rooms the build no
@@ -146,6 +231,16 @@ void cRoomData::load(void* p)
     u32 j;
     int i;
 
+    if (SysFlagChk(pG, SYS_SEPARATE_WAYS)) {   // PSP port
+        St5Image* im = (St5Image*) rec;
+        if (im->id == ST5_IMAGE_ID) {
+            memcpy(St5SaveData, im->room, sizeof(St5SaveData));
+            memcpy(St5EmFlg, im->flags.emFlg, sizeof(St5EmFlg));
+            memcpy(St5KeyFlg, im->flags.keyFlg, sizeof(St5KeyFlg));
+            memcpy(St5FindFlg, im->flags.findFlg, sizeof(St5FindFlg));
+        }
+        return;
+    }
     for (j = 0; j < h->num; j++, rec++) {
         for (i = 0; i < m_SaveNum; i++) {
             dst = (ROOM_SAVE_DATA*) (i * sizeof(ROOM_SAVE_DATA) + (u32) m_pRoomSaveData);
@@ -155,6 +250,10 @@ void cRoomData::load(void* p)
             }
         }
     }
+    memcpy(St5SaveData, St5SaveBak, sizeof(St5SaveData));   // PSP port
+    memcpy(St5EmFlg, St5FlagsBak.emFlg, sizeof(St5EmFlg));
+    memcpy(St5KeyFlg, St5FlagsBak.keyFlg, sizeof(St5KeyFlg));
+    memcpy(St5FindFlg, St5FlagsBak.findFlg, sizeof(St5FindFlg));
 }
 
 // Zeroes the records named in the image (keeping their ids) — the "new game from this data" case.
@@ -167,6 +266,7 @@ void cRoomData::clear(void* p)
     int i;
     u16 id;
 
+    St5SaveClear();   // PSP port
     for (j = 0; j < h->num; j++, rec++) {
         // The loop with the call in its body is only rotated (entry test + bottom test) when written
         // as an explicitly guarded do/while; a `for` keeps the initial jump to the test.
@@ -214,6 +314,14 @@ u8* cRoomData::getRoomSavePtr(u16 room_no)
     }
     if (Room_data_tbl[stage].tbl[no].save_flg == 0) {
         return 0;
+    }
+    if (Room_data_tbl[stage].tbl[no].save_flg == 2) {   // PSP port: stage 5
+#ifdef __psp__
+        if (mp != 0) {
+            *mp = 0;
+        }
+#endif
+        return (u8*) &St5SaveData[no];
     }
     k = 0;
     p = Room_data_tbl;

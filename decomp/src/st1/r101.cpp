@@ -939,7 +939,7 @@ static inline void r101_setEmSuspend(int on)
     for (i = 0; i < EmMgr.getArrayNum(); i++) {
         cEm* em = EmMgr.fastAt(i);
 
-        if (em->id >= 0x10 && em->id <= 0x20 && em->isAlive()) {
+        if (EM_ID_GANADO(em->id) && em->isAlive()) {
             em->setNoSuspend(on);
         }
     }

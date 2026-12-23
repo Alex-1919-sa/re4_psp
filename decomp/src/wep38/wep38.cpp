@@ -217,9 +217,9 @@ void cObjRuger::setMotion(cPlayer* pl)
     WEP_MOT(pl, 0x3F, 0x19);
     WEP_MOT(pl, 0x40, 0x1A);
     PLA_MOT(pl, 0x3D, 0x5E);
-    pl->Body->initWepHand((u32) WEP_ARC_PTR(0xA));
+    pl->Body->initWepHand((u32) (pG->pl_costume == 3 ? WEP_ARC_PTR(71) : WEP_ARC_PTR(0xA)));   // PSP port: 3 = the Separate Ways dress
     pl->setRightHand(1);
-    pl->setLeftHand(0);
+    pl->setLeftHand(pG->pl_costume == 3 ? 4 : 0);
 }
 
 // ObjInitFunc[0x21]: placement-constructs the class in the work cObjMgr::construct hands over.
